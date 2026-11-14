@@ -3,8 +3,9 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
+# shellcheck source=../lib/registry.sh
+source "$SCRIPT_DIR/lib/registry.sh"
 
 usage() {
   cat <<EOF
@@ -65,75 +66,85 @@ done
 OUTREACH_CERT_NAME="outreach_${DOMAIN}"
 TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-python3 - << PYEOF
-import json, sys
+if ! [[ "$APP_PORT" =~ ^[0-9]+$ ]] || (( APP_PORT < 1 || APP_PORT > 65535 )); then
+  echo "[✗] --app-port must be a number between 1 and 65535"
+  exit 1
+fi
 
-with open("$REGISTRY") as f:
-    data = json.load(f)
+# Route and cert names become filenames under /etc/certs on the nodes
+for v in "$NAME" "$DOMAIN" "$APP_CERT_NAME"; do
+  if ! [[ "$v" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "[✗] Invalid name '$v' — use letters, digits, '.', '_' or '-'"
+    exit 1
+  fi
+done
 
-# Validate both nodes are enrolled
-nodes_by_name = {n["name"]: n for n in data.get("nodes", [])}
+registry_require
+registry_lock
 
-if "$OUTREACH" not in nodes_by_name:
-    print("[✗] Outreach node '$OUTREACH' not enrolled — run: ca add-node --name $OUTREACH ...")
-    sys.exit(1)
+if ! registry_has 'any(.nodes[]?; .name == $n)' --arg n "$OUTREACH"; then
+  echo "[✗] Outreach node '$OUTREACH' not enrolled — run: ca add-node --name $OUTREACH ..."
+  exit 1
+fi
 
-if "$APP" not in nodes_by_name:
-    print("[✗] App node '$APP' not enrolled — run: ca add-node --name $APP ...")
-    sys.exit(1)
+if ! registry_has 'any(.nodes[]?; .name == $n)' --arg n "$APP"; then
+  echo "[✗] App node '$APP' not enrolled — run: ca add-node --name $APP ..."
+  exit 1
+fi
 
-# Check route name not already taken
-routes = data.setdefault("routes", [])
-if any(r["name"] == "$NAME" for r in routes):
-    print("[✗] Route '$NAME' already exists")
-    sys.exit(1)
+if registry_has 'any(.routes[]?; .name == $r)' --arg r "$NAME"; then
+  echo "[✗] Route '$NAME' already exists"
+  exit 1
+fi
 
-routes.append({
-    "name":              "$NAME",
-    "domain":            "$DOMAIN",
-    "outreach_node":     "$OUTREACH",
-    "app_node":          "$APP",
-    "app_ip":            "$APP_IP",
-    "app_port":          int("$APP_PORT"),
-    "app_cert_name":     "$APP_CERT_NAME",
-    "outreach_cert":     "$OUTREACH_CERT_NAME",
-    "created_at":        "$TIMESTAMP",
-    "last_renewed":      None
-})
+registry_write '
+  .routes = ((.routes // []) + [{
+    name:          $name,
+    domain:        $domain,
+    outreach_node: $outreach,
+    app_node:      $app,
+    app_ip:        $app_ip,
+    app_port:      $app_port,
+    app_cert_name: $app_cert,
+    outreach_cert: $outreach_cert,
+    created_at:    $ts,
+    last_renewed:  null
+  }])' \
+  --arg name "$NAME" --arg domain "$DOMAIN" --arg outreach "$OUTREACH" \
+  --arg app "$APP" --arg app_ip "$APP_IP" --argjson app_port "$APP_PORT" \
+  --arg app_cert "$APP_CERT_NAME" --arg outreach_cert "$OUTREACH_CERT_NAME" \
+  --arg ts "$TIMESTAMP"
 
-with open("$REGISTRY", "w") as f:
-    json.dump(data, f, indent=2)
+OUTREACH_IP="$(registry_query '.nodes[] | select(.name == $n) | .ip' --arg n "$OUTREACH")"
 
-outreach_node = nodes_by_name["$OUTREACH"]
-app_node      = nodes_by_name["$APP"]
+cat <<SUMMARY
+[✓] Route '$NAME' registered
 
-print(f"[✓] Route '$NAME' registered")
-print(f"")
-print(f"  Domain:        $DOMAIN")
-print(f"  Outreach:      $OUTREACH ({outreach_node['ip']})")
-print(f"  App:           $APP ($APP_IP:$APP_PORT)")
-print(f"")
-print(f"  Cert pair that will be generated:")
-print(f"  outreach cert: $OUTREACH_CERT_NAME.crt  → pushed to $OUTREACH")
-print(f"  app cert:      $APP_CERT_NAME.crt        → pushed to $APP")
-print(f"  root CA:       root_ca.crt               → pushed to both")
-print(f"")
-print(f"  Issue now:  ca renew --route $NAME")
-print(f"  Or wait for the next scheduled renewal.")
-print(f"")
-print(f"  Nginx snippets for reference:")
-print(f"")
-print(f"  [outreach nginx — proxy block]")
-print(f"    proxy_ssl_certificate     /etc/certs/$OUTREACH_CERT_NAME.crt;")
-print(f"    proxy_ssl_certificate_key /etc/certs/$OUTREACH_CERT_NAME.key;")
-print(f"    proxy_ssl_trusted_certificate /etc/certs/root_ca.crt;")
-print(f"    proxy_ssl_verify          on;")
-print(f"    proxy_ssl_name            \"$APP_CERT_NAME\";")
-print(f"    proxy_ssl_server_name     on;")
-print(f"")
-print(f"  [app nginx — server block listening on $APP_PORT]")
-print(f"    ssl_certificate           /etc/certs/$APP_CERT_NAME.crt;")
-print(f"    ssl_certificate_key       /etc/certs/$APP_CERT_NAME.key;")
-print(f"    ssl_client_certificate    /etc/certs/root_ca.crt;")
-print(f"    ssl_verify_client         on;")
-PYEOF
+  Domain:        $DOMAIN
+  Outreach:      $OUTREACH ($OUTREACH_IP)
+  App:           $APP ($APP_IP:$APP_PORT)
+
+  Cert pair that will be generated:
+  outreach cert: $OUTREACH_CERT_NAME.crt  → pushed to $OUTREACH
+  app cert:      $APP_CERT_NAME.crt        → pushed to $APP
+  root CA:       root_ca.crt               → pushed to both
+
+  Issue now:  ca renew --route $NAME
+  Or wait for the next scheduled renewal.
+
+  Nginx snippets for reference:
+
+  [outreach nginx — proxy block]
+    proxy_ssl_certificate         /etc/certs/$OUTREACH_CERT_NAME.crt;
+    proxy_ssl_certificate_key     /etc/certs/$OUTREACH_CERT_NAME.key;
+    proxy_ssl_trusted_certificate /etc/certs/root_ca.crt;
+    proxy_ssl_verify              on;
+    proxy_ssl_name                "$APP_CERT_NAME";
+    proxy_ssl_server_name         on;
+
+  [app nginx — server block listening on $APP_PORT]
+    ssl_certificate           /etc/certs/$APP_CERT_NAME.crt;
+    ssl_certificate_key       /etc/certs/$APP_CERT_NAME.key;
+    ssl_client_certificate    /etc/certs/root_ca.crt;
+    ssl_verify_client         on;
+SUMMARY

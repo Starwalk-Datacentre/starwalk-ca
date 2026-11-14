@@ -4,8 +4,9 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
+# shellcheck source=../lib/registry.sh
+source "$SCRIPT_DIR/lib/registry.sh"
 
 usage() {
   cat <<EOF
@@ -41,39 +42,31 @@ done
 [[ -z "$NODE"       ]] && echo "[✗] --node required"    && exit 1
 [[ -z "$SERVICE"    ]] && echo "[✗] --service required" && exit 1
 [[ -z "$RELOAD_CMD" ]] && echo "[✗] --reload required"  && exit 1
-[[ ! -f "$REGISTRY" ]] && echo "[✗] Registry not found" && exit 1
 
-python3 - << PYEOF
-import json, sys
+registry_require
+registry_lock   # held until exit: nothing can change between check and write
 
-with open("$REGISTRY") as f:
-    data = json.load(f)
+if ! registry_has 'any(.nodes[]?; .name == $n)' --arg n "$NODE"; then
+  echo "[✗] Node '$NODE' not found — enroll it first with: ca add-node"
+  exit 1
+fi
 
-node = next((n for n in data["nodes"] if n["name"] == "$NODE"), None)
-if not node:
-    print("[✗] Node '$NODE' not found — enroll it first with: ca add-node")
-    sys.exit(1)
+if registry_has 'any(.nodes[]? | select(.name == $n) | .services[]?; .name == $s)' \
+     --arg n "$NODE" --arg s "$SERVICE"; then
+  echo "[✗] Service '$SERVICE' already exists on '$NODE'"
+  echo "    Add certs to it: ca add-cert --node $NODE --service $SERVICE ..."
+  exit 1
+fi
 
-existing = next((s for s in node.get("services", []) if s["name"] == "$SERVICE"), None)
-if existing:
-    print(f"[✗] Service '$SERVICE' already exists on '$NODE'")
-    print(f"    Add certs to it: ca add-cert --node $NODE --service $SERVICE ...")
-    sys.exit(1)
+registry_write '
+  (.nodes[] | select(.name == $n) | .services) |=
+    ((. // []) + [{name: $s, reload_cmd: $r, certs: []}])' \
+  --arg n "$NODE" --arg s "$SERVICE" --arg r "$RELOAD_CMD"
 
-node.setdefault("services", []).append({
-    "name":       "$SERVICE",
-    "reload_cmd": "$RELOAD_CMD",
-    "certs":      []
-})
-
-with open("$REGISTRY", "w") as f:
-    json.dump(data, f, indent=2)
-
-print(f"[✓] Service '$SERVICE' added to '$NODE'")
-print(f"")
-print(f"    Add a cert to it:")
-print(f"    ca add-cert --node $NODE --service $SERVICE ")
-print(f"                --domain <domain> --type server ")
-print(f"                --san <ip-or-hostname> [--san <more>]")
-print(f"                [--peer <nodename>]")
-PYEOF
+echo "[✓] Service '$SERVICE' added to '$NODE'"
+echo ""
+echo "    Add a cert to it:"
+echo "    ca add-cert --node $NODE --service $SERVICE \\"
+echo "                --domain <domain> --type server \\"
+echo "                --san <ip-or-hostname> [--san <more>] \\"
+echo "                [--peer <nodename>]"

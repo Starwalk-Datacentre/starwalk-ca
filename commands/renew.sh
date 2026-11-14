@@ -4,25 +4,35 @@
 # ca renew --route <name>
 # ca renew --domain <domain>
 # ca renew --all
+#
+# Each route renews in its own subshell: a failure (unreachable node, scp
+# error, failed reload) is recorded and the run moves on to the next route.
+# Exit codes: 0 all routes renewed · 1 some failed · 2 all failed
+#             3 precondition failed (config, CA key, lock, unknown target)
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
 CA_CONF="$SCRIPT_DIR/config/ca.conf"
+RENEW_LOCK="$SCRIPT_DIR/config/.renew.lock"
+# shellcheck source=../lib/registry.sh
+source "$SCRIPT_DIR/lib/registry.sh"
 
-[[ ! -f "$CA_CONF"  ]] && echo "[✗] CA config not found — has install.sh been run?" && exit 1
-[[ ! -f "$REGISTRY" ]] && echo "[✗] Registry not found" && exit 1
+[[ ! -f "$CA_CONF"  ]] && echo "[✗] CA config not found — has install.sh been run?" && exit 3
+[[ ! -f "$REGISTRY" ]] && echo "[✗] Registry not found" && exit 3
 
+# shellcheck source=/dev/null
 source "$CA_CONF"
 
 usage() {
   cat <<USAGE_EOF
 Usage:
   ca renew --route <name>      Renew the mTLS cert pair for a route
-  ca renew --node <name>       Renew all certs (routes) touching a node
-  ca renew --domain <domain>   Renew cert pair for a domain
-  ca renew --all               Renew everything
+  ca renew --node <name>       Renew all routes touching a node
+  ca renew --domain <domain>   Renew the route for a domain
+  ca renew --all               Renew every route
+
+Exit codes: 0 all renewed, 1 some failed, 2 all failed, 3 precondition failed
 USAGE_EOF
   exit 0
 }
@@ -42,17 +52,29 @@ done
 
 [[ -z "$NODE" && -z "$ROUTE" && -z "$DOMAIN" && "$ALL" == false ]] && usage
 
-# Required config values from /opt/ca/config/ca.conf
+# Only one renew at a time — a cron run overlapping a manual run would
+# otherwise issue and push the same certs twice, racing each other.
+command -v flock >/dev/null 2>&1 || { echo "[✗] flock (util-linux) is required"; exit 3; }
+exec {RENEW_LOCK_FD}>"$RENEW_LOCK"
+if ! flock -n "$RENEW_LOCK_FD"; then
+  echo "[✗] Another 'ca renew' is already running — exiting"
+  exit 3
+fi
+
+# Required config values from ca.conf.
+# CA_CHAIN is what nodes receive as root_ca.crt. Installs before v0.1.1 never
+# wrote it, so fall back to the CA certificate that signs the leaves.
 : "${CA_KEY_ENC:?CA_KEY_ENC is not set in $CA_CONF}"
 : "${CA_PASS_FILE:?CA_PASS_FILE is not set in $CA_CONF}"
 : "${CA_CERT:?CA_CERT is not set in $CA_CONF}"
 : "${LOCAL_CERT_DIR:?LOCAL_CERT_DIR is not set in $CA_CONF}"
 : "${REMOTE_CERT_DIR:?REMOTE_CERT_DIR is not set in $CA_CONF}"
-: "${CA_CHAIN:? CA_CHAIN is not set in $CA_CONF}"
-[[ ! -f "$CA_KEY_ENC" ]] && echo "[✗] Encrypted CA key not found: $CA_KEY_ENC" && exit 1
-[[ ! -f "$CA_PASS_FILE" ]] && echo "[✗] CA password file not found: $CA_PASS_FILE" && exit 1
-[[ ! -f "$CA_CERT" ]] && echo "[✗] CA certificate not found: $CA_CERT" && exit 1
-[[ ! -f "$CA_CHAIN" ]] && echo "[] CA Chain certificate not found: $CA_CHAIN" && exit 1
+CA_CHAIN="${CA_CHAIN:-$CA_CERT}"
+[[ ! -f "$CA_KEY_ENC"   ]] && echo "[✗] Encrypted CA key not found: $CA_KEY_ENC" && exit 3
+[[ ! -f "$CA_PASS_FILE" ]] && echo "[✗] CA password file not found: $CA_PASS_FILE" && exit 3
+[[ ! -f "$CA_CERT"      ]] && echo "[✗] CA certificate not found: $CA_CERT" && exit 3
+[[ ! -f "$CA_CHAIN"     ]] && echo "[✗] CA chain certificate not found: $CA_CHAIN" && exit 3
+
 # Decrypt the custom openssl-enc encrypted CA key blob into a temporary key,
 # then normalize it into an unencrypted PEM private key that step can read.
 # This avoids all interactive password prompts.
@@ -70,7 +92,7 @@ if ! openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d \
   -out "$PLAINTEXT_KEY_RAW" \
   -pass "file:$CA_PASS_FILE" 2>/dev/null; then
   echo "[✗] Failed to decrypt root CA key. Check CA_PASS_FILE and CA_KEY_ENC."
-  exit 1
+  exit 3
 fi
 
 if ! openssl pkey \
@@ -79,29 +101,28 @@ if ! openssl pkey \
   -out "$PLAINTEXT_KEY"; then
   echo "[✗] Decrypted CA key is not a valid private key PEM after openssl enc decrypt."
   echo "    CA_KEY_ENC may not contain a PEM private key encrypted with openssl enc."
-  exit 1
+  exit 3
 fi
 
 if ! openssl pkey -in "$PLAINTEXT_KEY" -noout >/dev/null 2>&1; then
   echo "[✗] Temporary CA key validation failed."
-  exit 1
+  exit 3
 fi
 
 echo "[✓] Root CA key decrypted and normalized for this run only"
 
 get_node() {
-  local node_name="$1"
-  python3 - "$REGISTRY" "$node_name" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((n for n in data["nodes"] if n["name"] == sys.argv[2]), None)
-if not match:
-    print(f"[✗] Node '{sys.argv[2]}' not found in registry", file=sys.stderr)
-    sys.exit(1)
-print(json.dumps(match))
-PYEOF
+  local node_json
+  node_json="$(registry_query '.nodes[] | select(.name == $n)' -c --arg n "$1")"
+  if [[ -z "$node_json" ]]; then
+    echo "[✗] Node '$1' not found in registry" >&2
+    return 1
+  fi
+  printf '%s\n' "$node_json"
 }
+
+# jf <json> <jq-filter> — pull one raw field out of a JSON string
+jf() { jq -r "$2" <<< "$1"; }
 
 issue_and_push() {
   local cert_name="$1"
@@ -121,14 +142,14 @@ issue_and_push() {
   local san_flags=()
   while IFS= read -r san; do
     san_flags+=(--san "$san")
-  done < <(python3 -c "import json,sys; [print(s) for s in json.loads(sys.argv[1])]" "$sans_json")
+  done < <(jq -r '.[]' <<< "$sans_json")
 
   local eku
   case "$type" in
     server) eku="serverAuth" ;;
     client) eku="clientAuth" ;;
     both)   eku="serverAuth,clientAuth" ;;
-    *) echo "[✗] Unknown cert type: $type"; exit 1 ;;
+    *) echo "[✗] Unknown cert type: $type"; return 1 ;;
   esac
 
   step certificate create "$cn" \
@@ -148,24 +169,28 @@ issue_and_push() {
   scp -i "$node_key" \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 \
     -P "$node_port" \
     "$cert_file" "${cert_user}@${node_ip}:${REMOTE_CERT_DIR}/${cert_name}.crt.tmp"
 
   scp -i "$node_key" \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 \
     -P "$node_port" \
     "$key_file" "${cert_user}@${node_ip}:${REMOTE_CERT_DIR}/${cert_name}.key.tmp"
 
   scp -i "$node_key" \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 \
     -P "$node_port" \
     "$CA_CHAIN" "${cert_user}@${node_ip}:${REMOTE_CERT_DIR}/root_ca.crt"
 
   ssh -i "$node_key" \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 \
     -o BatchMode=yes \
     -p "$node_port" \
     "${cert_user}@${node_ip}" \
@@ -178,23 +203,19 @@ issue_and_push() {
 reload_nginx() {
   local node_json="$1"
   local ip port cert_user node_key name reload_cmd
-  ip=$(echo "$node_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['ip'])")
-  port=$(echo "$node_json"      | python3 -c "import sys,json; print(json.load(sys.stdin).get('ssh_port',22))")
-  cert_user=$(echo "$node_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['cert_user'])")
-  node_key=$(echo "$node_json"  | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
-  name=$(echo "$node_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
-
-  reload_cmd=$(echo "$node_json" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-svc = next((s for s in data.get('services',[]) if s['name']=='nginx'), None)
-print(svc['reload_cmd'] if svc else 'sudo /bin/systemctl reload nginx')
-")
+  ip=$(jf "$node_json" '.ip')
+  port=$(jf "$node_json" '.ssh_port // 22')
+  cert_user=$(jf "$node_json" '.cert_user')
+  node_key=$(jf "$node_json" '.key')
+  name=$(jf "$node_json" '.name')
+  reload_cmd=$(jf "$node_json" \
+    '(.services // [] | map(select(.name == "nginx")) | first | .reload_cmd) // "sudo /bin/systemctl reload nginx"')
 
   echo "    [reload]  nginx on $name ($ip)"
   ssh -i "$node_key" \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 \
     -o BatchMode=yes \
     -p "$port" \
     "${cert_user}@${ip}" \
@@ -205,14 +226,14 @@ renew_route() {
   local route_json="$1"
 
   local rname domain outreach_node app_node app_ip app_port app_cert outreach_cert
-  rname=$(echo "$route_json"         | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
-  domain=$(echo "$route_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['domain'])")
-  outreach_node=$(echo "$route_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['outreach_node'])")
-  app_node=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_node'])")
-  app_ip=$(echo "$route_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['app_ip'])")
-  app_port=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_port'])")
-  app_cert=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_cert_name'])")
-  outreach_cert=$(echo "$route_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['outreach_cert'])")
+  rname=$(jf "$route_json" '.name')
+  domain=$(jf "$route_json" '.domain')
+  outreach_node=$(jf "$route_json" '.outreach_node')
+  app_node=$(jf "$route_json" '.app_node')
+  app_ip=$(jf "$route_json" '.app_ip')
+  app_port=$(jf "$route_json" '.app_port')
+  app_cert=$(jf "$route_json" '.app_cert_name')
+  outreach_cert=$(jf "$route_json" '.outreach_cert')
 
   echo ""
   echo "[*] Route: $rname  ($domain)"
@@ -223,130 +244,95 @@ renew_route() {
   app_json=$(get_node "$app_node")
 
   local outreach_ip outreach_port outreach_user outreach_key
-  outreach_ip=$(echo "$outreach_json"   | python3 -c "import sys,json; print(json.load(sys.stdin)['ip'])")
-  outreach_port=$(echo "$outreach_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('ssh_port',22))")
-  outreach_user=$(echo "$outreach_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['cert_user'])")
-  outreach_key=$(echo "$outreach_json"  | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
+  outreach_ip=$(jf "$outreach_json" '.ip')
+  outreach_port=$(jf "$outreach_json" '.ssh_port // 22')
+  outreach_user=$(jf "$outreach_json" '.cert_user')
+  outreach_key=$(jf "$outreach_json" '.key')
 
   local app_ssh_port app_user app_key
-  app_ssh_port=$(echo "$app_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('ssh_port',22))")
-  app_user=$(echo "$app_json"     | python3 -c "import sys,json; print(json.load(sys.stdin)['cert_user'])")
-  app_key=$(echo "$app_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
+  app_ssh_port=$(jf "$app_json" '.ssh_port // 22')
+  app_user=$(jf "$app_json" '.cert_user')
+  app_key=$(jf "$app_json" '.key')
 
-  local outreach_node_ip
-  outreach_node_ip=$(echo "$outreach_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['ip'])")
-  local outreach_sans
-  outreach_sans=$(python3 -c "import json; print(json.dumps(['$domain', '$outreach_node_ip']))")
+  local outreach_sans app_sans
+  outreach_sans=$(jq -nc --arg a "$domain" --arg b "$outreach_ip" '[$a, $b]')
+  app_sans=$(jq -nc --arg a "$app_cert" --arg b "$app_ip" '[$a, $b]')
 
   echo ""
   echo "  -- Outreach client cert --"
   issue_and_push \
-    "$outreach_cert" \
-    "$domain" \
-    "$outreach_sans" \
-    "client" \
+    "$outreach_cert" "$domain" "$outreach_sans" "client" \
     "$outreach_ip" "$outreach_port" "$outreach_user" "$outreach_key"
-
-  local app_sans
-  app_sans=$(python3 -c "import json; print(json.dumps(['$app_cert', '$app_ip']))")
 
   echo ""
   echo "  -- App server cert --"
   issue_and_push \
-    "$app_cert" \
-    "$app_cert" \
-    "$app_sans" \
-    "server" \
+    "$app_cert" "$app_cert" "$app_sans" "server" \
     "$app_ip" "$app_ssh_port" "$app_user" "$app_key"
 
   echo ""
   reload_nginx "$outreach_json"
   reload_nginx "$app_json"
 
-  python3 - "$REGISTRY" "$rname" << 'PYEOF'
-import json, sys
-from datetime import datetime, timezone
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-for route in data.get("routes", []):
-    if route["name"] == sys.argv[2]:
-        route["last_renewed"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-with open(sys.argv[1], "w") as f:
-    json.dump(data, f, indent=2)
-PYEOF
+  registry_write '
+    (.routes[]? | select(.name == $r) | .last_renewed) = $ts
+    | (.nodes[]? | select(.name == $o or .name == $a) | .last_renewed) = $ts' \
+    --arg r "$rname" --arg o "$outreach_node" --arg a "$app_node" \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   echo ""
   echo "[✓] Route '$rname' cert pair renewed"
 }
 
-# Dispatch
+# ── Select routes ───────────────────────────────────────────────────────────
 echo ""
 echo "=== ca renew - $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
 
 if [[ "$ALL" == true ]]; then
   echo "[*] Renewing all routes..."
-
-  mapfile -t routes < <(python3 - "$REGISTRY" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-
-for route in data.get("routes", []):
-    print(json.dumps(route))
-PYEOF
-)
-
-  echo "[*] Found ${#routes[@]} route(s)"
-
-  for route_json in "${routes[@]}"; do
-    route_name=$(echo "$route_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
-    echo ""
-    echo "[*] Renewing route from --all: $route_name"
-
-    renew_route "$route_json"
-  done
+  mapfile -t routes < <(registry_query '.routes[]?' -c)
 elif [[ -n "$ROUTE" ]]; then
-  route_json=$(python3 - "$REGISTRY" "$ROUTE" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((r for r in data.get("routes",[]) if r["name"] == sys.argv[2]), None)
-if not match:
-    print(f"[✗] Route '{sys.argv[2]}' not found", file=sys.stderr)
-    sys.exit(1)
-print(json.dumps(match))
-PYEOF
-  )
-  renew_route "$route_json"
-
+  mapfile -t routes < <(registry_query '.routes[]? | select(.name == $r)' -c --arg r "$ROUTE")
+  [[ ${#routes[@]} -eq 0 ]] && echo "[✗] Route '$ROUTE' not found" && exit 3
 elif [[ -n "$NODE" ]]; then
   echo "[*] Renewing all routes touching node: $NODE"
-  python3 - "$REGISTRY" "$NODE" << 'PYEOF' | while IFS= read -r route_json; do
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-node_name = sys.argv[2]
-for route in data.get("routes", []):
-    if route["outreach_node"] == node_name or route["app_node"] == node_name:
-        print(json.dumps(route))
-PYEOF
-    renew_route "$route_json"
-  done
-
-elif [[ -n "$DOMAIN" ]]; then
-  route_json=$(python3 - "$REGISTRY" "$DOMAIN" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((r for r in data.get("routes",[]) if r["domain"] == sys.argv[2]), None)
-if not match:
-    print(f"[✗] No route found for domain '{sys.argv[2]}'", file=sys.stderr)
-    sys.exit(1)
-print(json.dumps(match))
-PYEOF
-  )
-  renew_route "$route_json"
+  mapfile -t routes < <(registry_query \
+    '.routes[]? | select(.outreach_node == $n or .app_node == $n)' -c --arg n "$NODE")
+  [[ ${#routes[@]} -eq 0 ]] && echo "[✗] No routes touch node '$NODE'" && exit 3
+else
+  mapfile -t routes < <(registry_query '.routes[]? | select(.domain == $d)' -c --arg d "$DOMAIN")
+  [[ ${#routes[@]} -eq 0 ]] && echo "[✗] No route found for domain '$DOMAIN'" && exit 3
 fi
 
+echo "[*] Found ${#routes[@]} route(s)"
+
+# ── Renew each route in isolation ───────────────────────────────────────────
+# The subshell re-enables errexit so any failing step aborts *that* route
+# only; the parent records the result and carries on with the next one.
+OK=() FAILED=()
+for route_json in "${routes[@]}"; do
+  route_name=$(jf "$route_json" '.name')
+  set +e
+  ( set -e; renew_route "$route_json" )
+  rc=$?
+  set -e
+  if (( rc == 0 )); then
+    OK+=("$route_name")
+  else
+    FAILED+=("$route_name")
+    echo ""
+    echo "[✗] Route '$route_name' failed (exit $rc) — continuing with remaining routes"
+  fi
+done
+
 echo ""
-echo "=== done ==="
+echo "=== summary: ${#OK[@]} renewed, ${#FAILED[@]} failed ==="
+for r in "${FAILED[@]}"; do echo "    [✗] $r"; done
+
+if (( ${#FAILED[@]} == 0 )); then
+  exit 0
+elif (( ${#OK[@]} > 0 )); then
+  exit 1
+else
+  exit 2
+fi

@@ -3,8 +3,9 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
+# shellcheck source=../lib/registry.sh
+source "$SCRIPT_DIR/lib/registry.sh"
 
 usage() {
   cat <<EOF
@@ -38,43 +39,40 @@ done
 [[ -z "$NODE"    ]] && echo "[✗] --node required"    && exit 1
 [[ -z "$SERVICE" ]] && echo "[✗] --service required" && exit 1
 [[ -z "$DOMAIN"  ]] && echo "[✗] --domain required"  && exit 1
-[[ ! -f "$REGISTRY" ]] && echo "[✗] Registry not found" && exit 1
 
-python3 - << PYEOF
-import json, sys
+registry_require
+registry_lock
 
-with open("$REGISTRY") as f:
-    data = json.load(f)
+if ! registry_has 'any(.nodes[]?; .name == $n)' --arg n "$NODE"; then
+  echo "[✗] Node '$NODE' not found"
+  exit 1
+fi
 
-# Find node
-node = next((n for n in data["nodes"] if n["name"] == "$NODE"), None)
-if not node:
-    print("[✗] Node '$NODE' not found")
-    sys.exit(1)
+if ! registry_has 'any(.nodes[]? | select(.name == $n) | .services[]?; .name == $s)' \
+       --arg n "$NODE" --arg s "$SERVICE"; then
+  echo "[✗] Service '$SERVICE' not found on '$NODE'"
+  echo "    Add it first with: ca add-service --node $NODE --service $SERVICE --reload '<cmd>'"
+  exit 1
+fi
 
-# Find service on node
-service = next((s for s in node.get("services", []) if s["name"] == "$SERVICE"), None)
-if not service:
-    print(f"[✗] Service '$SERVICE' not found on '$NODE'")
-    print(f"    Add it first with: ca add-service --node $NODE --service $SERVICE --reload '<cmd>'")
-    sys.exit(1)
+# A domain should only live on one service on one node
+owner="$(registry_query '
+  first(.nodes[]? as $node | $node.services[]? as $svc
+        | select(($svc.domains // []) | index($d))
+        | "\($node.name)\t\($svc.name)") // ""' --arg d "$DOMAIN")"
+if [[ -n "$owner" ]]; then
+  IFS=$'\t' read -r owner_node owner_svc <<< "$owner"
+  echo "[✗] Domain '$DOMAIN' already registered on node '$owner_node' service '$owner_svc'"
+  exit 1
+fi
 
-# Check domain not already registered anywhere in the registry
-# (a domain should only live on one service on one node)
-for n in data["nodes"]:
-    for s in n.get("services", []):
-        if "$DOMAIN" in s.get("domains", []):
-            print(f"[✗] Domain '$DOMAIN' already registered on node '{n['name']}' service '{s['name']}'")
-            sys.exit(1)
+registry_write '
+  (.nodes[] | select(.name == $n) | .services[] | select(.name == $s) | .domains) |=
+    ((. // []) + [$d])' \
+  --arg n "$NODE" --arg s "$SERVICE" --arg d "$DOMAIN"
 
-# Add domain
-service.setdefault("domains", []).append("$DOMAIN")
-
-with open("$REGISTRY", "w") as f:
-    json.dump(data, f, indent=2)
-
-print(f"[✓] Domain '$DOMAIN' added to $NODE → $SERVICE")
-print(f"")
-print(f"    It will be included in the next renewal.")
-print(f"    To renew now: ca renew --domain $DOMAIN")
-PYEOF
+echo "[✓] Domain '$DOMAIN' added to $NODE → $SERVICE"
+echo ""
+echo "[!] Note: 'ca renew' currently issues certificates for routes only."
+echo "    This domain is recorded but will not be issued until per-service"
+echo "    certificates land (planned for v0.3). For mTLS today use: ca add-route"

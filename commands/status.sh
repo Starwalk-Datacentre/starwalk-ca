@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
 REGISTRY="$SCRIPT_DIR/config/nodes.json"
 
 usage() {
@@ -31,7 +31,6 @@ done
 
 check_node() {
   local node_json="$1"
-  local expected_certs_json="${2:-[]}" 
 
   local name ip port cert_user node_key distro renewed
   name=$(echo "$node_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
@@ -95,7 +94,7 @@ REMOTE
   while IFS= read -r line; do
     [[ "$line" != CERT:* ]] && continue
     cert_found=true
-    IFS=: read -r _ cname hours expiry <<< "$line"
+    IFS=: read -r _ cname hours _ <<< "$line"
     if (( hours < 0 )); then
       tag="✗ EXPIRED"
     elif (( hours < 4 )); then

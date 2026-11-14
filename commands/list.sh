@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
 REGISTRY="$SCRIPT_DIR/config/nodes.json"
 
 [[ ! -f "$REGISTRY" ]] && echo "No registry found." && exit 0

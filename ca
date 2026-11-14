@@ -3,8 +3,8 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-VERSION="0.1.0"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
+VERSION="0.1.1"
 
 usage() {
   cat <<EOF
@@ -18,16 +18,14 @@ usage() {
     add-node      Enroll a new node into the CA
     remove        Remove a node from the registry
     add-service   Register a service on an enrolled node
-
-  Domain management:
-    add-service 
+    add-domain    Attach a domain to a service (recorded, not yet issued)
 
   mTLS routes:
     add-route     Register an mTLS route (outreach → app, generates cert pair)
 
   Certificate operations:
-    add-cert      Register a new certificate under a domain or service
-    renew         Renew certs  --route | --node | --domain | --all
+    add-cert      Register a cert under a service (recorded, not yet issued)
+    renew         Renew route certs  --route | --node | --domain | --all
     list          List all nodes and routes
     status        Live cert expiry and service health
 

@@ -15,8 +15,9 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+SCRIPT_DIR="${CA_HOME:-/opt/ca}"
+# shellcheck source=../lib/registry.sh
+source "$SCRIPT_DIR/lib/registry.sh"
 
 usage() {
   cat <<EOF
@@ -88,60 +89,48 @@ if [[ ${#SANS[@]} -eq 0 ]]; then
   exit 1
 fi
 
-[[ ! -f "$REGISTRY" ]] && echo "[✗] Registry not found" && exit 1
+registry_require
+registry_lock
 
-# Build JSON arrays from bash arrays
-SANS_JSON=$(python3 -c "import json,sys; print(json.dumps(sys.argv[1:]))" -- "${SANS[@]}")
-PEERS_JSON=$(python3 -c "import json,sys; print(json.dumps(sys.argv[1:]))" -- "${PEERS[@]:-}")
+if ! registry_has 'any(.nodes[]?; .name == $n)' --arg n "$NODE"; then
+  echo "[✗] Node '$NODE' not found"
+  exit 1
+fi
 
-python3 - << PYEOF
-import json, sys
+if ! registry_has 'any(.nodes[]? | select(.name == $n) | .services[]?; .name == $s)' \
+       --arg n "$NODE" --arg s "$SERVICE"; then
+  echo "[✗] Service '$SERVICE' not found on '$NODE'"
+  echo "    Add it: ca add-service --node $NODE --service $SERVICE --reload '<cmd>'"
+  exit 1
+fi
 
-with open("$REGISTRY") as f:
-    data = json.load(f)
+# A cert domain must be unique across the whole registry
+owner="$(registry_query '
+  first(.nodes[]? as $node | $node.services[]? as $svc | $svc.certs[]?
+        | select(.domain == $d)
+        | "\($node.name)\t\($svc.name)") // ""' --arg d "$DOMAIN")"
+if [[ -n "$owner" ]]; then
+  IFS=$'\t' read -r owner_node owner_svc <<< "$owner"
+  echo "[✗] Domain '$DOMAIN' already registered on node '$owner_node' service '$owner_svc'"
+  exit 1
+fi
 
-# Find node
-node = next((n for n in data["nodes"] if n["name"] == "$NODE"), None)
-if not node:
-    print("[✗] Node '$NODE' not found")
-    sys.exit(1)
+SANS_JSON="$(jq -nc '$ARGS.positional' --args "${SANS[@]}")"
+PEERS_JSON="$(jq -nc '$ARGS.positional | map(select(. != ""))' --args ${PEERS[@]+"${PEERS[@]}"})"
 
-# Find service
-service = next((s for s in node.get("services", []) if s["name"] == "$SERVICE"), None)
-if not service:
-    print(f"[✗] Service '$SERVICE' not found on '$NODE'")
-    print(f"    Add it: ca add-service --node $NODE --service $SERVICE --reload '<cmd>'")
-    sys.exit(1)
+registry_write '
+  (.nodes[] | select(.name == $n) | .services[] | select(.name == $s) | .certs) |=
+    ((. // []) + [{domain: $d, type: $t, sans: $sans, peers: $peers}])' \
+  --arg n "$NODE" --arg s "$SERVICE" --arg d "$DOMAIN" --arg t "$TYPE" \
+  --argjson sans "$SANS_JSON" --argjson peers "$PEERS_JSON"
 
-# Check domain not already registered anywhere in registry
-for n in data["nodes"]:
-    for s in n.get("services", []):
-        for c in s.get("certs", []):
-            if c["domain"] == "$DOMAIN":
-                print(f"[✗] Domain '$DOMAIN' already registered on node '{n['name']}' service '{s['name']}'")
-                sys.exit(1)
-
-sans  = $SANS_JSON
-peers = $PEERS_JSON
-
-service.setdefault("certs", []).append({
-    "domain": "$DOMAIN",
-    "type":   "$TYPE",
-    "sans":   sans,
-    "peers":  [p for p in peers if p]
-})
-
-with open("$REGISTRY", "w") as f:
-    json.dump(data, f, indent=2)
-
-print(f"[✓] Cert registered: $DOMAIN")
-print(f"    Node:    $NODE")
-print(f"    Service: $SERVICE")
-print(f"    Type:    $TYPE")
-print(f"    SANs:    {', '.join(sans)}")
-if peers:
-    print(f"    Peers:   {', '.join(p for p in peers if p)}")
-print(f"")
-print(f"    Issue now:  ca renew --domain $DOMAIN")
-print(f"    Or wait for the next scheduled renewal.")
-PYEOF
+echo "[✓] Cert registered: $DOMAIN"
+echo "    Node:    $NODE"
+echo "    Service: $SERVICE"
+echo "    Type:    $TYPE"
+echo "    SANs:    $(jq -r 'join(", ")' <<< "$SANS_JSON")"
+[[ ${#PEERS[@]} -gt 0 ]] && echo "    Peers:   $(jq -r 'join(", ")' <<< "$PEERS_JSON")"
+echo ""
+echo "[!] Note: 'ca renew' currently issues certificates for routes only."
+echo "    This cert is recorded but will not be issued until per-service"
+echo "    certificates land (planned for v0.3). For mTLS today use: ca add-route"
