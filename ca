@@ -1,59 +1,113 @@
 #!/bin/bash
 # ca — certificate authority control plane CLI
+#
+#   ca <noun> <verb> [args] [flags]      e.g.  ca node add web-01 --ip 10.0.0.5 ...
+#   ca renew | status | list | version | help
+#
+# The pre-0.2 verbs (add-node, add-route, remove, ...) still work and print a
+# deprecation notice pointing at the new form.
 
 set -euo pipefail
 
-SCRIPT_DIR="${CA_HOME:-/opt/ca}"
-VERSION="0.1.1"
+CA_CODE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export CA_CODE_DIR
+
+# shellcheck source=lib/core.sh
+source "$CA_CODE_DIR/lib/core.sh"
+# shellcheck source=lib/cli.sh
+source "$CA_CODE_DIR/lib/cli.sh"
+# shellcheck source=lib/registry.sh
+source "$CA_CODE_DIR/lib/registry.sh"
+# shellcheck source=lib/ssh.sh
+source "$CA_CODE_DIR/lib/ssh.sh"
 
 usage() {
-  cat <<EOF
+  cat <<USAGE_EOF
 
-  ca v$VERSION — certificate authority control plane
+  ca v$CA_VERSION — certificate authority control plane
 
   Usage:
-    ca <command> [flags]
+    ca <noun> <verb> [args] [flags]
 
-  Node management:
-    add-node      Enroll a new node into the CA
-    remove        Remove a node from the registry
-    add-service   Register a service on an enrolled node
-    add-domain    Attach a domain to a service (recorded, not yet issued)
+  Nodes:
+    node add <name>        Enroll a node (opens on the node's bootstrap window)
+    node rm <name>         Remove a node from the registry
+    node ls                List nodes
+    node show <name>       Node details: services, certs, routes, host key
+    node pin <name>        Pin (or --reset) a node's SSH host key
 
-  mTLS routes:
-    add-route     Register an mTLS route (outreach → app, generates cert pair)
+  Services, domains and certs on a node:
+    service add|rm|ls      Services whose certs get reloaded (e.g. nginx)
+    domain  add|rm         Domains attached to a service (recorded, not yet issued)
+    cert    add|rm|ls      Cert definitions on a service (recorded, not yet issued)
 
-  Certificate operations:
-    add-cert      Register a cert under a service (recorded, not yet issued)
-    renew         Renew route certs  --route | --node | --domain | --all
-    list          List all nodes and routes
-    status        Live cert expiry and service health
+  mTLS routes (outreach → app, issued as a cert pair):
+    route add|rm|ls|show
 
-  Run 'ca <command> --help' for flags.
+  Operations:
+    renew                  Issue and push route certs  --route|--node|--domain|--all
+    status                 Live cert expiry and service health
+    list                   Overview of nodes and routes
 
-EOF
-  exit 0
+  Global flags: --json  --dry-run  --yes/-y  --quiet/-q  --no-color  --help/-h
+  Exit codes:   0 ok · 1 failed (renew: some failed) · 2 all failed
+                3 precondition failed · 64 usage error
+
+  Run 'ca <noun> --help' or 'ca <noun> <verb> --help' for details.
+
+USAGE_EOF
 }
 
-[[ $# -eq 0 ]] && usage
+deprecated() { warn "'ca $1' is deprecated and will be removed in v1.0 — use 'ca $2'"; }
+
+run_noun() {
+  local noun="$1"; shift
+  # shellcheck source=/dev/null
+  source "$CA_CODE_DIR/commands/$noun.sh"
+  local verb="${1:-}"
+  case "$verb" in
+    ""|help|--help|-h) "${noun}_usage"; exit "$EX_OK" ;;
+    remove|delete) verb="rm" ;;
+    list)          verb="ls" ;;
+  esac
+  shift
+  local fn="${noun}_${verb//-/_}"
+  if ! declare -F "$fn" >/dev/null; then
+    err "Unknown command: ca $noun $verb"
+    "${noun}_usage" >&2
+    exit "$EX_USAGE"
+  fi
+  "$fn" "$@"
+}
+
+run_top() {
+  local cmd="$1"; shift
+  # shellcheck source=/dev/null
+  source "$CA_CODE_DIR/commands/$cmd.sh"
+  "cmd_$cmd" "$@"
+}
+
+(( $# )) || { usage; exit "$EX_OK"; }
 
 COMMAND="$1"; shift
 
 case "$COMMAND" in
-  status)      bash "$SCRIPT_DIR/commands/status.sh"      "$@" ;;
-  list)        bash "$SCRIPT_DIR/commands/list.sh"        "$@" ;;
-  add-node)    bash "$SCRIPT_DIR/commands/add-node.sh"    "$@" ;;
-  add-service) bash "$SCRIPT_DIR/commands/add-service.sh" "$@" ;;
-  add-domain)  bash "$SCRIPT_DIR/commands/add-domain.sh"  "$@" ;;
-  add-route)   bash "$SCRIPT_DIR/commands/add-route.sh"   "$@" ;;
-  add-cert)    bash "$SCRIPT_DIR/commands/add-cert.sh"    "$@" ;;
-  renew)       bash "$SCRIPT_DIR/commands/renew.sh"       "$@" ;;
-  remove)      bash "$SCRIPT_DIR/commands/remove.sh"      "$@" ;;
-  --version|-v) echo "ca v$VERSION" ;;
-  --help|-h)    usage ;;
+  node|service|domain|cert|route) run_noun "$COMMAND" "$@" ;;
+  renew|status|list)              run_top  "$COMMAND" "$@" ;;
+
+  # ── pre-0.2 verbs ──
+  add-node)    deprecated add-node    "node add";    run_noun node    add "$@" ;;
+  remove)      deprecated remove      "node rm";     run_noun node    rm  "$@" ;;
+  add-service) deprecated add-service "service add"; run_noun service add "$@" ;;
+  add-domain)  deprecated add-domain  "domain add";  run_noun domain  add "$@" ;;
+  add-cert)    deprecated add-cert    "cert add";    run_noun cert    add "$@" ;;
+  add-route)   deprecated add-route   "route add";   run_noun route   add "$@" ;;
+
+  version|--version|-v) echo "ca v$CA_VERSION" ;;
+  help|--help|-h)       usage ;;
   *)
-    echo "[✗] Unknown command: $COMMAND"
-    echo "    Run 'ca --help' for usage"
-    exit 1
+    err "Unknown command: $COMMAND"
+    echo "    Run 'ca help' for usage" >&2
+    exit "$EX_USAGE"
     ;;
 esac

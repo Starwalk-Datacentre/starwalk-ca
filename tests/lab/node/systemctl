@@ -1,0 +1,20 @@
+#!/bin/bash
+# Minimal systemctl stand-in for containers (tests only).
+action="$1"; unit="${2:-}"; unit="${unit%.service}"
+case "$action" in
+  reload|restart)
+    case "$unit" in
+      nginx)    nginx -t -q && { nginx -s reload 2>/dev/null || nginx; } ;;
+      ssh|sshd) /usr/sbin/sshd -t && kill -HUP "$(cat /run/sshd.pid)" ;;
+      *) echo "shim: unknown unit $unit" >&2; exit 5 ;;
+    esac ;;
+  is-active)
+    case "$unit" in
+      nginx)    pgrep -x nginx >/dev/null ;;
+      ssh|sshd) pgrep -x sshd  >/dev/null ;;
+      *) false ;;
+    esac && { echo active; exit 0; }
+    echo inactive; exit 3 ;;
+  cat) exit 1 ;;              # no unit files here
+  *)   exit 0 ;;              # start/stop/enable/reset-failed: nothing to do
+esac
