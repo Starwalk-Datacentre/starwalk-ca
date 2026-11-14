@@ -1,0 +1,29 @@
+# tests/lab — a control plane and two nodes on a private network.
+# The repo is mounted read-only at /src in every container; the tests run the
+# real install.sh on cp and the real node/install.sh on each node.
+name: calab
+
+networks:
+  lab:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+services:
+  cp:
+    build: ./cp
+    hostname: cp
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.10 } }
+
+  node1:
+    build: ./node
+    hostname: node1
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.11 } }
+
+  node2:
+    build: ./node
+    hostname: node2
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.12 } }

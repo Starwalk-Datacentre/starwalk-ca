@@ -1,226 +1,121 @@
 #!/bin/bash
-# commands/status.sh
-# ca status [--node <name>] [--route <name>]
+# commands/status.sh — ca status [--node <name>] [--route <name>]
+#
+# Probes each node once (even if several routes use it): reachability,
+# registered service state, and expiry of every cert in REMOTE_CERT_DIR.
+# Routes are then checked against what their nodes actually hold.
 
-set -euo pipefail
+cmd_status() {
+  local NODE ROUTE
+  cli_begin "status" "Live cert expiry and service health, per node and per route." "json"
+  cli_opt --node  name NODE  "Only this node"
+  cli_opt --route name ROUTE "Only this route (and its two nodes)"
+  cli_example "ca status"
+  cli_example "ca status --json | jq '.nodes[] | select(.reachable | not) | .name'"
+  cli_parse "$@"
 
-SCRIPT_DIR="/opt/ca"
-REGISTRY="$SCRIPT_DIR/config/nodes.json"
+  registry_require
+  REMOTE_CERT_DIR="/etc/certs"
+  [[ -f "$CA_CONF" ]] && core_load_config
 
-usage() {
-  cat <<EOF
-Usage:
-  ca status                   Full status — all nodes and routes
-  ca status --node <name>     Status for one node
-  ca status --route <name>    Status for one route (both nodes)
-EOF
-  exit 0
-}
-
-NODE="" ROUTE=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --node)    NODE="$2";  shift 2 ;;
-    --route)   ROUTE="$2"; shift 2 ;;
-    --help|-h) usage ;;
-    *) echo "[✗] Unknown flag: $1"; usage ;;
-  esac
-done
-
-[[ ! -f "$REGISTRY" ]] && echo "No registry found." && exit 0
-
-check_node() {
-  local node_json="$1"
-  local expected_certs_json="${2:-[]}" 
-
-  local name ip port cert_user node_key distro renewed
-  name=$(echo "$node_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
-  ip=$(echo "$node_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['ip'])")
-  port=$(echo "$node_json"      | python3 -c "import sys,json; print(json.load(sys.stdin).get('ssh_port',22))")
-  cert_user=$(echo "$node_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['cert_user'])")
-  node_key=$(echo "$node_json"  | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
-  distro=$(echo "$node_json"    | python3 -c "import sys,json; print(json.load(sys.stdin).get('distro_family','—'))")
-  renewed=$(echo "$node_json"   | python3 -c "import sys,json; print(json.load(sys.stdin).get('last_renewed') or 'never')")
-
-  echo ""
-  echo "  ┌─ $name  [$ip]  distro:$distro"
-  echo "  │  last renewed: $renewed"
-
-  if ! nc -z -w3 "$ip" "$port" 2>/dev/null; then
-    echo "  │  [✗] UNREACHABLE on port $port"
-    echo "  └──"
-    return
+  local nodes=() routes=()
+  if [[ -n "$ROUTE" ]]; then
+    route_exists "$ROUTE" || die "Route '$ROUTE' not found"
+    mapfile -t routes < <(registry_query '.routes[] | select(.name == $r)' -c --arg r "$ROUTE")
+    mapfile -t nodes  < <(jq -r '.outreach_node, .app_node' <<< "${routes[0]}" | sort -u)
+  elif [[ -n "$NODE" ]]; then
+    node_exists "$NODE" || die "Node '$NODE' not found"
+    nodes=("$NODE")
+    mapfile -t routes < <(registry_query '.routes[]? | select(.outreach_node == $n or .app_node == $n)' -c --arg n "$NODE")
+  else
+    mapfile -t nodes  < <(registry_query '.nodes[]?.name')
+    mapfile -t routes < <(registry_query '.routes[]?' -c)
   fi
 
-  remote_out=$(ssh \
-    -i "$node_key" \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
-    -o ConnectTimeout=8 \
-    -o BatchMode=yes \
-    -p "$port" \
-    "${cert_user}@${ip}" \
-    'bash -s' << 'REMOTE' 2>/dev/null
-# Check nginx
-nginx_st=$(systemctl is-active nginx 2>/dev/null || echo "inactive")
-echo "SVC:nginx:$nginx_st"
+  # Probe every node once → one JSON object per node
+  local n results=()
+  for n in "${nodes[@]}"; do results+=("$(_status_probe "$n")"); done
+  local nodes_json routes_json
+  nodes_json="$(printf '%s\n' "${results[@]}" | jq -sc '.')"
+  routes_json="$(printf '%s\n' "${routes[@]}" | jq -sc --argjson nodes "$nodes_json" '
+    map(. as $r
+      | ($nodes | map({key: .name, value: .}) | from_entries) as $by
+      | def cert($node; $c): ($by[$node].certs // [] | map(select(.name == $c)) | first)
+            // {name: $c, missing: true};
+      {name, domain, outreach_node, app_node, last_renewed,
+       certs: [cert($r.outreach_node; $r.outreach_cert) + {node: $r.outreach_node, role: "outreach"},
+               cert($r.app_node; $r.app_cert_name)      + {node: $r.app_node,      role: "app"}]})
+    | map(select(.name != null))')"
 
-# Check all certs
-for crt in /etc/certs/*.crt; do
-  [[ "$crt" == *"root_ca"* ]] && continue
-  [[ ! -f "$crt" ]] && continue
-  expiry=$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null | cut -d= -f2)
-  exp_epoch=$(date -d "$expiry" +%s 2>/dev/null || echo 0)
-  now_epoch=$(date +%s)
-  diff_hours=$(( (exp_epoch - now_epoch) / 3600 ))
-  echo "CERT:$(basename $crt .crt):$diff_hours:$expiry"
-done
-REMOTE
-  ) || {
-    echo "  │  [✗] SSH failed"
-    echo "  └──"
-    return
-  }
+  if [[ "$CA_JSON" == true ]]; then
+    json_out '{generated: $t, nodes: $n, routes: $r}' --arg t "$(now_utc)" --argjson n "$nodes_json" --argjson r "$routes_json"
+    return 0
+  fi
 
-  # Service status
-  while IFS= read -r line; do
-    [[ "$line" != SVC:* ]] && continue
-    IFS=: read -r _ unit st <<< "$line"
-    [[ "$st" == "active" ]] && echo "  │  ✓ $unit" || echo "  │  ✗ $unit ($st)"
-  done <<< "$remote_out"
+  say ""
+  say "══════════════════════════════════════════════════════════════════"
+  say "  CA Status — $(date -u '+%Y-%m-%d %H:%M UTC')"
+  say "══════════════════════════════════════════════════════════════════"
 
-  echo "  │"
+  if [[ "$routes_json" != "[]" ]]; then
+    say ""
+    say "  ROUTES"
+    jq -r '.[] | "", "  \(.name)  →  \(.domain)    renewed: \(.last_renewed // "never")",
+      (.certs[] | "    \(.role | (. + "        ")[0:9]) \(.node | (. + "                  ")[0:18]) \(.name | (. + "                                  ")[0:34]) " +
+        (if .missing then "✗ MISSING"
+         elif .hours_left < 0 then "✗ EXPIRED"
+         elif .hours_left < 4 then "⚠ CRITICAL \(.hours_left)h"
+         elif .hours_left < 12 then "⚠ \(.hours_left)h left"
+         else "✓ \(.hours_left)h left" end))' <<< "$routes_json"
+  fi
 
-  cert_found=false
-  while IFS= read -r line; do
-    [[ "$line" != CERT:* ]] && continue
-    cert_found=true
-    IFS=: read -r _ cname hours expiry <<< "$line"
-    if (( hours < 0 )); then
-      tag="✗ EXPIRED"
-    elif (( hours < 4 )); then
-      tag="⚠ CRITICAL ${hours}h"
-    elif (( hours < 12 )); then
-      tag="⚠ ${hours}h left"
-    else
-      tag="✓ ${hours}h left"
-    fi
-    printf "  │  %-45s %s\n" "$cname" "$tag"
-  done <<< "$remote_out"
-
-  $cert_found || echo "  │  no certs found in /etc/certs"
-  echo "  └──"
+  say ""
+  say "  NODES"
+  jq -r '.[] | "",
+    "  ┌─ \(.name)  [\(.ip)]  distro:\(.distro)",
+    (if .reachable | not then "  │  ✗ UNREACHABLE on port \(.port)"
+     elif .ssh_ok | not then "  │  ✗ SSH failed: \(.error)"
+     else
+       (.services[] | "  │  " + (if .state == "active" then "✓ " else "✗ " end) + .name + (if .state == "active" then "" else " (\(.state))" end)),
+       (if (.certs | length) == 0 then "  │  no certs found" else
+         (.certs[] | "  │  \(.name | (. + "                                             ")[0:45]) " +
+           (if .hours_left < 0 then "✗ EXPIRED"
+            elif .hours_left < 4 then "⚠ CRITICAL \(.hours_left)h"
+            elif .hours_left < 12 then "⚠ \(.hours_left)h left"
+            else "✓ \(.hours_left)h left" end)) end)
+     end),
+    "  └──"' <<< "$nodes_json"
+  say ""
 }
 
-check_route() {
-  local route_json="$1"
+# _status_probe <node> — prints one JSON object describing the node
+_status_probe() {
+  local name="$1" j ip port distro services=() out rc
+  j="$(node_json "$name")"
+  IFS=$'\t' read -r ip port distro < <(jq -r '[.ip, (.ssh_port // 22 | tostring), (.distro_family // "-")] | @tsv' <<< "$j")
+  mapfile -t services < <(jq -r '.services[]?.name' <<< "$j")
 
-  local rname domain outreach_node app_node app_ip app_port renewed
-  rname=$(echo "$route_json"         | python3 -c "import sys,json; print(json.load(sys.stdin)['name'])")
-  domain=$(echo "$route_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['domain'])")
-  outreach_node=$(echo "$route_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['outreach_node'])")
-  app_node=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_node'])")
-  app_ip=$(echo "$route_json"        | python3 -c "import sys,json; print(json.load(sys.stdin)['app_ip'])")
-  app_port=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_port'])")
-  app_cert=$(echo "$route_json"      | python3 -c "import sys,json; print(json.load(sys.stdin)['app_cert_name'])")
-  outreach_cert=$(echo "$route_json" | python3 -c "import sys,json; print(json.load(sys.stdin)['outreach_cert'])")
-  renewed=$(echo "$route_json"       | python3 -c "import sys,json; print(json.load(sys.stdin).get('last_renewed') or 'never')")
+  local base
+  base="$(jq -nc --arg n "$name" --arg ip "$ip" --argjson p "$port" --arg d "$distro" '{name: $n, ip: $ip, port: $p, distro: $d}')"
 
-  echo ""
-  echo "  Route: $rname  →  $domain"
-  echo "  Renewed: $renewed"
+  if ! tcp_probe "$ip" "$port" 3; then
+    jq -c '. + {reachable: false, ssh_ok: false, services: [], certs: []}' <<< "$base"
+    return 0
+  fi
 
-  local outreach_json app_json
+  set +e
+  out="$(node_ssh "$name" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" ${services[@]+"${services[@]}"})" \
+          < "$CA_CODE_DIR/lib/remote/status.sh" 2>&1)"
+  rc=$?
+  set -e
+  if (( rc != 0 )) || ! grep -q '^END$' <<< "$out"; then
+    jq -c --arg e "$(grep -v '^[[:space:]]*$' <<< "$out" | tail -1)" '. + {reachable: true, ssh_ok: false, error: $e, services: [], certs: []}' <<< "$base"
+    return 0
+  fi
 
-  outreach_json=$(python3 - "$REGISTRY" "$outreach_node" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((n for n in data["nodes"] if n["name"] == sys.argv[2]), None)
-if match: print(json.dumps(match))
-PYEOF
-  )
-
-  app_json=$(python3 - "$REGISTRY" "$app_node" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((n for n in data["nodes"] if n["name"] == sys.argv[2]), None)
-if match: print(json.dumps(match))
-PYEOF
-  )
-
-  echo ""
-  echo "  [outreach: $outreach_node — expects cert: $outreach_cert]"
-  check_node "$outreach_json"
-
-  echo ""
-  echo "  [app: $app_node ($app_ip:$app_port) — expects cert: $app_cert]"
-  check_node "$app_json"
+  jq -Rn --argjson base "$base" '
+    [inputs | split("|")] as $lines
+    | $base + {reachable: true, ssh_ok: true,
+        services: [$lines[] | select(.[0] == "SVC")  | {name: .[1], state: .[2]}],
+        certs:    [$lines[] | select(.[0] == "CERT") | {name: .[1], hours_left: (.[2] | tonumber), not_after: .[3]}]}' <<< "$out"
 }
-
-echo ""
-echo "══════════════════════════════════════════════════════════════════"
-echo "  CA Status — $(date -u '+%Y-%m-%d %H:%M UTC')"
-echo "══════════════════════════════════════════════════════════════════"
-
-if [[ -n "$ROUTE" ]]; then
-  route_json=$(python3 - "$REGISTRY" "$ROUTE" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((r for r in data.get("routes",[]) if r["name"] == sys.argv[2]), None)
-if not match:
-    print(f"[✗] Route '{sys.argv[2]}' not found", file=sys.stderr); sys.exit(1)
-print(json.dumps(match))
-PYEOF
-  )
-  check_route "$route_json"
-
-elif [[ -n "$NODE" ]]; then
-  node_json=$(python3 - "$REGISTRY" "$NODE" << 'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-match = next((n for n in data["nodes"] if n["name"] == sys.argv[2]), None)
-if not match:
-    print(f"[✗] Node '{sys.argv[2]}' not found", file=sys.stderr); sys.exit(1)
-print(json.dumps(match))
-PYEOF
-  )
-  check_node "$node_json"
-
-else
-  echo ""
-  echo "  ROUTES"
-  python3 - "$REGISTRY" << 'PYEOF' | while IFS= read -r route_json; do
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-for r in data.get("routes", []):
-    print(json.dumps(r))
-PYEOF
-    check_route "$route_json"
-  done
-
-  echo ""
-  echo "  NODES (not in any route)"
-  python3 - "$REGISTRY" << 'PYEOF' | while IFS= read -r node_json; do
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-route_nodes = set()
-for r in data.get("routes", []):
-    route_nodes.add(r["outreach_node"])
-    route_nodes.add(r["app_node"])
-for n in data.get("nodes", []):
-    if n["name"] not in route_nodes:
-        print(json.dumps(n))
-PYEOF
-    check_node "$node_json"
-  done
-fi
-
-echo ""
-echo "══════════════════════════════════════════════════════════════════"
-echo ""

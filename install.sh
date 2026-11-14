@@ -3,7 +3,6 @@
 
 set -euo pipefail
 
-DIR="$(pwd)"
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
 
@@ -32,6 +31,36 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CRON_FILE="/etc/cron.d/ca-renewal"
 LOG_FILE="$CA_DIR/logs/renewal.log"
 
+# Copy code into $CA_DIR. Old command files are removed first so commands
+# dropped in a release cannot linger and be run by mistake.
+install_cli_files() {
+  mkdir -p "$CA_DIR"/{commands,lib/remote}
+  rm -f "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
+  cp "$SCRIPT_DIR/ca"                "$CA_DIR/ca"
+  cp "$SCRIPT_DIR/commands/"*.sh     "$CA_DIR/commands/"
+  cp "$SCRIPT_DIR/lib/"*.sh          "$CA_DIR/lib/"
+  cp "$SCRIPT_DIR/lib/remote/"*.sh   "$CA_DIR/lib/remote/"
+  chmod 755 "$CA_DIR/ca" "$CA_DIR/commands" "$CA_DIR/lib" "$CA_DIR/lib/remote"
+  chmod 644 "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
+  ln -sfn "$CA_DIR/ca" "$BIN_DIR/ca"
+}
+
+# ── Existing install: update CLI files only, never re-initialise the CA ─────
+if [[ -f "$CA_DIR/config/ca.conf" ]]; then
+  heading "Existing CA found at $CA_DIR"
+  echo "  Updating CLI files only. The CA, keys, registry and cron are left untouched."
+  install_cli_files
+  mkdir -p "$CA_DIR/run" && chmod 700 "$CA_DIR/run"
+  if ! grep -q '^CA_CHAIN=' "$CA_DIR/config/ca.conf"; then
+    warn "ca.conf has no CA_CHAIN — renew will push CA_CERT as root_ca.crt"
+  fi
+  command -v flock &>/dev/null || apt-get install -y -q util-linux
+  ok "CLI updated to $("$CA_DIR/ca" --version)"
+  echo "  Nodes enrolled before v0.2 get their SSH host key pinned on first contact."
+  echo "  To pin them all now (after checking fingerprints): ca node pin --all"
+  exit 0
+fi
+
 echo ""
 echo -e "${BOLD}╔══════════════════════════════════════════════════════╗${RESET}"
 echo -e "${BOLD}║         CA Control Plane Installer                   ║${RESET}"
@@ -47,12 +76,11 @@ info "Installing required packages..."
 apt-get install -y -q \
   curl \
   jq \
-  python3 \
   sshpass \
-  netcat-openbsd \
-  acl \
   openssl \
-  openssh-client
+  openssh-client \
+  util-linux \
+  bsdextrautils
 
 ok "Dependencies installed"
 
@@ -93,7 +121,8 @@ while true; do
 done
 
 while true; do
-  DEFAULT_DNS="ca.$(hostname -d 2>/dev/null || echo internal)"
+  HOST_DOMAIN="$(hostname -d 2>/dev/null || true)"
+  DEFAULT_DNS="ca.${HOST_DOMAIN:-internal}"
   read -rp "  CA internal DNS hostname [$DEFAULT_DNS]: " CA_DNS
   CA_DNS="${CA_DNS:-$DEFAULT_DNS}"
   [[ -n "$CA_DNS" ]] && break
@@ -144,15 +173,17 @@ heading "Step 3 — Directory Structure"
 
 info "Creating CA directory structure at $CA_DIR..."
 
-mkdir -p "$CA_DIR"/{commands,lib,config,keys,logs}
+mkdir -p "$CA_DIR"/{commands,lib,config,keys,logs,run}
 chmod 700 "$CA_DIR"
 chmod 700 "$CA_DIR/keys"
 chmod 700 "$CA_DIR/config"
 chmod 755 "$CA_DIR/commands"
 chmod 755 "$CA_DIR/lib"
 chmod 755 "$CA_DIR/logs"
+chmod 700 "$CA_DIR/run"
 
-[[ ! -f "$CA_DIR/config/nodes.json" ]] && echo '{"nodes":[]}' > "$CA_DIR/config/nodes.json"
+[[ ! -f "$CA_DIR/config/nodes.json" ]] && echo '{"nodes":[],"routes":[]}' > "$CA_DIR/config/nodes.json"
+touch "$CA_DIR/config/known_hosts"
 chmod 600 "$CA_DIR/config/nodes.json"
 
 ok "Directory structure ready"
@@ -161,18 +192,7 @@ heading "Step 4 — Install CLI Files"
 
 info "Copying CLI files..."
 
-cp "$SCRIPT_DIR/ca"               "$CA_DIR/ca"
-cp "$SCRIPT_DIR/commands/"*.sh    "$CA_DIR/commands/"
-cp "$SCRIPT_DIR/lib/"*.sh         "$CA_DIR/lib/"
-
-sed -i "s|SCRIPT_DIR=\"\$(cd \"\$(dirname \"\$0\")/..\" && pwd)\"|SCRIPT_DIR=\"$CA_DIR\"|g" \
-  "$CA_DIR/commands/"*.sh 2>/dev/null || true
-
-chmod +x "$CA_DIR/ca"
-ln -s "$CA_DIR/ca" "$BIN_DIR/ca"
-chmod +x "$BIN_DIR/ca"
-chmod +x "$CA_DIR/commands/"*.sh
-chmod +x "$CA_DIR/lib/"*.sh
+install_cli_files
 
 ok "CLI installed to $BIN_DIR/ca"
 
@@ -245,6 +265,7 @@ CA_DNS="$CA_DNS"
 CA_PORT="$CA_PORT"
 CA_PROVISIONER="$CA_PROVISIONER"
 CA_CERT="$ROOT_CA_CERT"
+CA_CHAIN="$ROOT_CA_CERT"
 CA_KEY_ENC="$ENCRYPTED_KEY"
 CA_PASS_FILE="$CA_PASS_FILE"
 LOCAL_CERT_DIR="/etc/certs"
@@ -279,15 +300,10 @@ chmod 700 "$CA_DIR/keys"
 chmod 600 "$CA_DIR/keys/"* 2>/dev/null || true
 chmod 700 "$CA_DIR/config"
 chmod 600 "$CA_DIR/config/"*
-chmod 755 "$CA_DIR/commands/"*.sh
-chmod 755 "$CA_DIR/lib/"*.sh
+chmod 644 "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
+chmod 700 "$CA_DIR/run"
 
 ok "Permissions locked down"
-
-ok "Cleaning Up!"
-
-cd "../"
-rm -rf CA-Control-Panel
 
 heading "Done"
 
@@ -306,11 +322,16 @@ echo "  Renewal cron:    daily at ${RENEW_HOUR}:${JITTER} UTC → $LOG_FILE"
 echo ""
 echo "  Next steps:"
 echo ""
-echo "  1. On each node, run:    cert-node install"
-echo "  2. On this machine, run: ca add-node --name <name> --ip <ip> \\"
-echo "                                       --port 2222 --user <u> --pass <p>"
-echo "  3. Check status anytime: ca status"
+echo "  1. On each node, run the node installer (node/install.sh in this repo)"
+echo "  2. Enroll it with the values it prints:"
+echo "       ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>"
+echo "  3. Add a service and a route, then issue certs:"
+echo "       ca service add nginx --node <name> --reload 'sudo /usr/bin/systemctl reload nginx'"
+echo "       ca route add <route> --domain <d> --outreach <node> --app <node> --app-ip <ip>"
+echo "       ca renew --route <route>"
+echo "  4. Check status anytime: ca status"
 echo ""
+echo "  This source checkout is no longer needed: $SCRIPT_DIR"
 echo -e "  ${YELLOW}Keep the CA passphrase stored safely offline.${RESET}"
 echo -e "  ${YELLOW}It is the only thing that can sign new certificates.${RESET}"
 echo ""

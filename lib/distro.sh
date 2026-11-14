@@ -1,5 +1,7 @@
 #!/bin/bash
 # lib/distro.sh
+# Sets DISTRO_* / PKG_INSTALL / *_SERVICE globals for scripts that source it.
+# shellcheck disable=SC2034
 
 detect_distro() {
   if [[ ! -f /etc/os-release ]]; then

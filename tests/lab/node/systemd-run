@@ -1,0 +1,4 @@
+#!/bin/bash
+# systemd-run stand-in: the bootstrap TTL timer is not simulated in the lab.
+echo "shim: systemd-run $* (ignored)" >&2
+exit 0

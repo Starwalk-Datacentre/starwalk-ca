@@ -1,0 +1,39 @@
+# tests/unit/helpers.bash — shared setup for unit tests (no network needed)
+
+bats_require_minimum_version 1.5.0
+
+REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
+CA="$REPO_ROOT/ca"
+
+setup_ca_home() {
+  export CA_HOME="$BATS_TEST_TMPDIR/ca"
+  mkdir -p "$CA_HOME/config" "$CA_HOME/keys"
+  echo '{"nodes":[],"routes":[]}' > "$CA_HOME/config/nodes.json"
+  unset REGISTRY REGISTRY_LOCK CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED
+}
+
+# seed_nodes <name>... — enrolled-looking nodes on 10.0.0.x, each with nginx
+seed_nodes() {
+  local i=1 n
+  for n in "$@"; do
+    jq --arg n "$n" --arg ip "10.0.0.$i" \
+      '.nodes += [{name: $n, ip: $ip, ssh_port: 22, cert_user: "cert", key: "/nonexistent",
+                   services: [{name: "nginx", reload_cmd: "true", certs: []}]}]' \
+      "$CA_HOME/config/nodes.json" > "$CA_HOME/config/nodes.json.t"
+    mv "$CA_HOME/config/nodes.json.t" "$CA_HOME/config/nodes.json"
+    i=$((i + 1))
+  done
+}
+
+registry() { jq -c "$@" "$CA_HOME/config/nodes.json"; }
+
+# load_libs — source the libraries into the test shell
+# Same shell options as the real CLI, so pipefail/nounset bugs show up here
+load_libs() {
+  set -o pipefail -o nounset
+  # shellcheck source=../../lib/core.sh
+  source "$REPO_ROOT/lib/core.sh"
+  source "$REPO_ROOT/lib/cli.sh"
+  source "$REPO_ROOT/lib/registry.sh"
+  source "$REPO_ROOT/lib/ssh.sh"
+}
