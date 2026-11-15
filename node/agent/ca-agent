@@ -1,0 +1,226 @@
+#!/bin/bash
+# ca-agent — the only program the control plane can run on this node.
+#
+# Installed as the forced command of the control plane's key:
+#   command="/usr/local/lib/ca-agent/ca-agent",restrict ssh-ed25519 AAAA...
+# so whatever the control plane asks for arrives in $SSH_ORIGINAL_COMMAND and
+# is never seen by a shell. Request:  <epoch> <verb> [args...]
+#
+#   hello                         agent facts (version, time, distro, services)
+#   csr <id> <key-type> <cn>      new private key in staging (it never leaves the node); prints the CSR
+#   stage <id>                    stdin: signed cert (+chain); checked against the staged key and
+#                                 the trust bundle, then staged as <id>.crt.tmp/.key.tmp
+#   trust                         stdin: CA bundle, staged as root_ca.crt.tmp
+#   activate <svc> <tpl> <id>...  install staged files, validate, reload, health; rollback on failure
+#   rollback <svc> <tpl> <id>...  put the previous (.prev) files back and reload
+#   remove <id>                   delete a cert's files
+#   inventory [<svc>...]          certs on disk and service states
+#   self-update                   stdin: agent bundle (only if allowed in /etc/ca-agent/agent.conf)
+#
+# Epoch fencing: every request carries the control plane's epoch. A request
+# with a lower epoch than the highest one seen is refused ("fenced"), so an old
+# primary cannot change anything once a promoted standby has talked to this node.
+#
+# Validate/reload never come from the request: ca-agent-priv (the only command
+# the agent may sudo) reads them from root-owned service templates.
+
+set -uo pipefail
+umask 077
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ROOT=""
+# Tests may relocate everything — never over SSH
+[[ -z "${SSH_CONNECTION:-}" && -n "${CA_AGENT_TEST_ROOT:-}" ]] && ROOT="$CA_AGENT_TEST_ROOT"
+AGENT_DIR="$ROOT/usr/local/lib/ca-agent"
+CONF_DIR="$ROOT/etc/ca-agent"
+STATE_DIR="$ROOT/var/lib/ca-agent"
+STAGING="$STATE_DIR/staging"
+PRIV="$AGENT_DIR/ca-agent-priv"
+VERSION="$(cat "$AGENT_DIR/VERSION" 2>/dev/null || echo 0)"
+
+reply_err() { echo "ERR $1"; exit "${2:-1}"; }
+log() { logger -t ca-agent -- "$*" 2>/dev/null || true; }
+
+# conf_get <file> <key> — value of "key = value" (never sourced)
+conf_get() {
+  local line k v
+  [[ -f "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"
+    [[ "$k" == "$2" ]] || continue
+    v="${v%"${v##*[![:space:]]}"}"
+    [[ "$v" =~ ^[A-Za-z0-9\ ._:/=,@+-]*$ ]] || return 1
+    printf '%s\n' "$v"
+    return 0
+  done < "$1"
+  return 1
+}
+
+CERT_DIR="$ROOT$(conf_get "$CONF_DIR/agent.conf" cert_dir || echo /etc/certs)"
+
+# tpl_file <service> <template> — node-local service file first, then the shipped template
+tpl_file() {
+  local f
+  for f in "$CONF_DIR/services/$1.conf" "$AGENT_DIR/templates/services/$2.conf"; do
+    [[ -f "$f" ]] && { printf '%s\n' "$f"; return 0; }
+  done
+  return 1
+}
+
+ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+valid_id()   { [[ "$1" =~ $ID_RE && "$1" != root_ca && "$1" != *..* ]]; }
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+
+# read_stdin <file> — the request payload, capped at 256 KiB
+read_stdin() { head -c 262144 > "$1"; [[ -s "$1" ]]; }
+
+# ── request ──
+req="${SSH_ORIGINAL_COMMAND:-}"
+[[ -z "$req" && -z "${SSH_CONNECTION:-}" ]] && req="$*"
+[[ "$req" =~ ^[A-Za-z0-9\ ._:,*-]*$ ]] || reply_err "invalid characters in request" 64
+read -ra argv <<< "$req"
+epoch="${argv[0]:-}" verb="${argv[1]:-}"
+args=("${argv[@]:2}")
+[[ "$epoch" =~ ^[0-9]{1,9}$ ]] || reply_err "request must start with the control plane epoch" 64
+
+mkdir -p "$STAGING" 2>/dev/null
+seen="$(cat "$STATE_DIR/epoch" 2>/dev/null || echo 0)"
+[[ "$seen" =~ ^[0-9]+$ ]] || seen=0
+if (( 10#$epoch < 10#$seen )); then
+  log "fenced: request epoch $epoch < $seen ($verb)"
+  reply_err "fenced: this node follows control plane epoch $seen, request had $epoch" 3
+fi
+if (( 10#$epoch > 10#$seen )); then
+  printf '%s\n' "$((10#$epoch))" > "$STATE_DIR/epoch.tmp" && mv -f "$STATE_DIR/epoch.tmp" "$STATE_DIR/epoch"
+  log "epoch raised $seen -> $epoch"
+  seen=$((10#$epoch))
+fi
+log "$verb ${args[*]}"
+
+case "$verb" in
+  hello|version)
+    echo "AGENT|version|$VERSION"
+    echo "AGENT|epoch|$seen"
+    echo "AGENT|time|$(date +%s)"
+    echo "AGENT|distro|$(. /etc/os-release 2>/dev/null && echo "${ID:-unknown}")"
+    echo "AGENT|openssl|$(openssl version 2>/dev/null | awk '{print $2}')"
+    echo "AGENT|cert_dir|${CERT_DIR#"$ROOT"}"
+    svcs="$( { ls "$AGENT_DIR/templates/services" "$CONF_DIR/services" 2>/dev/null || true; } | sed -n 's/\.conf$//p' | sort -u | paste -sd, -)"
+    echo "AGENT|services|$svcs"
+    echo "AGENT|self_update|$(conf_get "$CONF_DIR/agent.conf" allow_self_update || echo no)"
+    echo "OK"
+    ;;
+
+  csr)
+    id="${args[0]:-}" kt="${args[1]:-}" cn="${args[2]:-}"
+    valid_id "$id" || reply_err "bad cert id" 64
+    [[ "$cn" =~ ^[A-Za-z0-9*][A-Za-z0-9.*_:-]{0,252}$ ]] || reply_err "bad common name" 64
+    case "$kt" in
+      ec-p256) gen=(-algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve) ;;
+      ec-p384) gen=(-algorithm EC -pkeyopt ec_paramgen_curve:P-384 -pkeyopt ec_param_enc:named_curve) ;;
+      rsa-2048|rsa-3072|rsa-4096) gen=(-algorithm RSA -pkeyopt "rsa_keygen_bits:${kt#rsa-}") ;;
+      ed25519) gen=(-algorithm ED25519) ;;
+      *) reply_err "bad key type" 64 ;;
+    esac
+    key="$STAGING/$id.key"
+    openssl genpkey "${gen[@]}" -out "$key.new" 2>/dev/null || reply_err "key generation failed"
+    mv -f "$key.new" "$key"
+    openssl req -new -key "$key" -subj "/CN=$cn" 2>/dev/null || reply_err "CSR generation failed"
+    echo "OK"
+    ;;
+
+  stage)
+    id="${args[0]:-}"
+    valid_id "$id" || reply_err "bad cert id" 64
+    key="$STAGING/$id.key" crt="$STAGING/$id.crt"
+    [[ -f "$key" ]] || reply_err "no staged key for $id — request a CSR first"
+    read_stdin "$crt" || reply_err "no certificate on stdin"
+    a="$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null)" || reply_err "stdin is not a certificate"
+    b="$(openssl pkey -in "$key" -pubout 2>/dev/null)"
+    [[ -n "$a" && "$a" == "$b" ]] || reply_err "certificate does not match the staged key"
+    trust="$CERT_DIR/root_ca.crt.tmp"
+    [[ -f "$trust" ]] || trust="$CERT_DIR/root_ca.crt"
+    [[ -f "$trust" ]] || reply_err "no trust bundle on this node — send 'trust' first"
+    openssl verify -CAfile "$trust" -untrusted "$crt" "$crt" >/dev/null 2>&1 \
+      || reply_err "certificate does not chain to the trust bundle"
+    install -m 0644 "$crt" "$CERT_DIR/$id.crt.tmp" && install -m 0600 "$key" "$CERT_DIR/$id.key.tmp" \
+      || reply_err "cannot write to $CERT_DIR"
+    rm -f -- "${STAGING:?}/${id:?}.key" "${STAGING:?}/${id:?}.crt"
+    echo "STAGED|$id|$(openssl x509 -in "$CERT_DIR/$id.crt.tmp" -noout -serial | cut -d= -f2)"
+    echo "OK"
+    ;;
+
+  trust)
+    b="$STAGING/trust.pem"
+    read_stdin "$b" || reply_err "no bundle on stdin"
+    n="$(grep -c 'BEGIN CERTIFICATE' "$b" || true)"
+    (( n >= 1 && n <= 16 )) || reply_err "bundle must hold 1-16 certificates"
+    openssl x509 -in "$b" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' \
+      || reply_err "first certificate in the bundle is not a CA"
+    install -m 0644 "$b" "$CERT_DIR/root_ca.crt.tmp" || reply_err "cannot write to $CERT_DIR"
+    rm -f -- "${STAGING:?}/trust.pem"
+    echo "OK"
+    ;;
+
+  activate|rollback)
+    svc="${args[0]:-}" tpl="${args[1]:-}"
+    { valid_name "$svc" && valid_name "$tpl"; } || reply_err "bad service/template name" 64
+    ids=("${args[@]:2}")
+    (( ${#ids[@]} )) || reply_err "no cert ids" 64
+    for id in "${ids[@]}"; do valid_id "$id" || reply_err "bad cert id: $id" 64; done
+    f="$(tpl_file "$svc" "$tpl")" || reply_err "no service template for '$svc' ('$tpl') on this node — add $CONF_DIR/services/$svc.conf" 3
+    fmt="$(conf_get "$f" format || echo separate)"
+    km="$(conf_get "$f" key_mode || echo 0600)" cm="$(conf_get "$f" cert_mode || echo 0644)"
+    health="$(conf_get "$f" health || true)"
+    validate="$(conf_get "$f" validate || true)"
+    [[ -n "$(conf_get "$f" reload || true)" ]] || reply_err "service template $f has no reload command" 3
+    [[ "$fmt" =~ ^(separate|combined)$ && "$km" =~ ^0?[0-7]{3}$ && "$cm" =~ ^0?[0-7]{3}$ ]] || reply_err "bad values in $f" 3
+    export CA_AGENT_PRIV="$PRIV" CA_AGENT_SERVICE="$svc" CA_AGENT_TEMPLATE="$tpl" CA_AGENT_SUDO="sudo -n"
+    [[ -n "$ROOT" ]] && CA_AGENT_SUDO=""   # tests: the root helper runs unprivileged
+    [[ -n "$(conf_get "$f" owner || true)" ]] && export CA_AGENT_OWN=1
+    [[ "$verb" == rollback ]] && export CA_ACTIVATE_MODE=rollback
+    exec bash "$AGENT_DIR/activate.sh" "$CERT_DIR" "$km" "$cm" "$fmt" "${validate:+@validate}" "@reload" "$health" "${ids[@]}"
+    ;;
+
+  remove)
+    id="${args[0]:-}"
+    valid_id "$id" || reply_err "bad cert id" 64
+    for ext in crt key pem; do
+      rm -f -- "${CERT_DIR:?}/${id:?}.$ext" "${CERT_DIR:?}/${id:?}.$ext.prev" "${CERT_DIR:?}/${id:?}.$ext.tmp"
+    done
+    rm -f -- "${STAGING:?}/${id:?}.key" "${STAGING:?}/${id:?}.crt"
+    echo "OK"
+    ;;
+
+  inventory)
+    for svc in "${args[@]}"; do
+      valid_name "$svc" || continue
+      echo "SVC|$svc|$(systemctl is-active "$svc" 2>/dev/null || true)"
+    done
+    now="$(date +%s)"
+    for crt in "$CERT_DIR"/*.crt; do
+      [[ -f "$crt" ]] || continue
+      name="$(basename "$crt" .crt)"
+      [[ "$name" == root_ca ]] && continue
+      end="$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null | cut -d= -f2)"
+      end_epoch="$(date -d "$end" +%s 2>/dev/null || echo 0)"
+      serial="$(openssl x509 -serial -noout -in "$crt" 2>/dev/null | cut -d= -f2)"
+      echo "CERT|$name|$(( (end_epoch - now) / 3600 ))|$end|$serial"
+    done
+    echo "TIME|$now"
+    echo "END"
+    ;;
+
+  self-update)
+    [[ "$(conf_get "$CONF_DIR/agent.conf" allow_self_update || echo no)" == yes ]] \
+      || reply_err "self-update is disabled on this node (set allow_self_update = yes in /etc/ca-agent/agent.conf)" 3
+    b="$STAGING/bundle.sh"
+    read_stdin "$b" || reply_err "no bundle on stdin"
+    sudo -n "$PRIV" self-update "$b" || reply_err "self-update failed"
+    rm -f -- "${STAGING:?}/bundle.sh"
+    echo "OK"
+    ;;
+
+  *) reply_err "unknown verb '$verb'" 64 ;;
+esac

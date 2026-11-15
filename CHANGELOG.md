@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 — node agent: keys stay on the nodes
+
+- **Node agent** (`node/agent/ca-agent`) is the forced command of the CA key on
+  every node (`command="…/ca-agent",restrict`): no shell, no scp, no port
+  forwarding. Verbs: hello, csr, stage, trust, activate, rollback, remove,
+  inventory, self-update. Requests are plain words; payloads go on stdin.
+- **Private keys are generated on the node.** The control plane only signs the
+  CSR (subject and SANs from the registry, never from the CSR) and sends the
+  cert back; the agent checks it matches the staged key and chains to the
+  trust bundle before staging it. Leftover CP-side keys are shredded.
+- **One sudo rule.** The cert user may only sudo `ca-agent-priv`, which runs
+  validate/reload/chown from root-owned service templates on the node; the
+  control plane picks the service, never the command. Node-local overrides in
+  `/etc/ca-agent/services/<service>.conf`.
+- **Epoch fencing.** Every request carries the control plane epoch; agents
+  refuse lower epochs (groundwork for HA promotion).
+- `ca node add` installs the agent through the bootstrap window; the node
+  installer no longer grants the cert user any sudo.
+- `ca node upgrade <node>|--all` converts legacy nodes in place: installs the
+  agent, forces every CA key to it, deletes `cert-ssh-mgmt` and `cert-nginx`.
+  Agent updates are pushed only where `allow_self_update = yes`.
+- `ca status` / `ca node ls|show` show each node's agent version.
+- Legacy nodes keep working (keys made on the CP) until upgraded.
+
 ## 0.4.0 — registry v2, templates, safe activation
 
 Upgrading is automatic: the first `ca` command after installing 0.4.0

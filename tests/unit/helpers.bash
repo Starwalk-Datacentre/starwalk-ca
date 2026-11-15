@@ -11,7 +11,7 @@ setup_ca_home() {
   echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.json"
   unset REGISTRY REGISTRY_LOCK CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR \
         CA_REGISTRY_LOCK CA_RENEW_LOCK CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_PASS_FD CREDENTIALS_DIRECTORY CA_PRIV_DROPPED \
-        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED
+        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED _CA_AGENT_LOADED
 }
 
 # seed_nodes <name>... — enrolled-looking nodes on 10.0.0.x, each with nginx
@@ -40,6 +40,7 @@ load_libs() {
   source "$REPO_ROOT/lib/ssh.sh"
   source "$REPO_ROOT/lib/templates.sh"
   source "$REPO_ROOT/lib/state.sh"
+  source "$REPO_ROOT/lib/agent.sh"
 }
 
 state() { jq -c "$@" "$CA_HOME/config/state.json"; }

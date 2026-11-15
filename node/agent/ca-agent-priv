@@ -1,0 +1,97 @@
+#!/bin/bash
+# ca-agent-priv — the root half of the node agent; the only command the cert
+# user may run with sudo:
+#   cert ALL=(root) NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv
+#
+#   validate <service> <template>     run the template's 'validate' (exit 125 = none defined)
+#   reload   <service> <template>     run the template's 'reload'
+#   own      <service> <template> <id>...   chown the key (and pem) to the template's owner/group
+#   self-update <bundle>              only if allow_self_update = yes in /etc/ca-agent/agent.conf
+#
+# The commands come from root-owned template files on this node only
+# (/etc/ca-agent/services/<service>.conf, then the shipped <template>.conf);
+# a caller chooses which service, never what runs. Templates that are not
+# owned by root or are writable by others are ignored.
+
+set -uo pipefail
+umask 022
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ROOT=""
+[[ -z "${SUDO_USER:-}" && -n "${CA_AGENT_TEST_ROOT:-}" ]] && ROOT="$CA_AGENT_TEST_ROOT"
+AGENT_DIR="$ROOT/usr/local/lib/ca-agent"
+CONF_DIR="$ROOT/etc/ca-agent"
+
+fail() { echo "ca-agent-priv: $1" >&2; exit "${2:-1}"; }
+
+conf_get() {
+  local line k v
+  [[ -f "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"
+    [[ "$k" == "$2" ]] || continue
+    v="${v%"${v##*[![:space:]]}"}"
+    [[ "$v" =~ ^[A-Za-z0-9\ ._:/=,@+-]*$ ]] || return 1
+    printf '%s\n' "$v"
+    return 0
+  done < "$1"
+  return 1
+}
+
+# trusted <file> — root-owned and not group/world-writable (skipped in tests)
+trusted() {
+  [[ -n "$ROOT" ]] && return 0
+  [[ -f "$1" && ! -L "$1" && "$(stat -c '%u' "$1")" == 0 ]] || return 1
+  (( ( 8#$(stat -c '%a' "$1") & 8#022 ) == 0 ))
+}
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+
+verb="${1:-}"
+case "$verb" in
+  validate|reload|own)
+    svc="${2:-}" tpl="${3:-}"
+    { valid_name "$svc" && valid_name "$tpl"; } || fail "bad service/template name" 64
+    f=""
+    for c in "$CONF_DIR/services/$svc.conf" "$AGENT_DIR/templates/services/$tpl.conf"; do
+      [[ -f "$c" ]] || continue
+      trusted "$c" || fail "$c is not root-owned or is writable by others — refusing" 3
+      f="$c"; break
+    done
+    [[ -n "$f" ]] || fail "no service template for '$svc' ('$tpl')" 3
+
+    if [[ "$verb" == own ]]; then
+      owner="$(conf_get "$f" owner || true)" group="$(conf_get "$f" group || true)"
+      [[ -n "$owner" ]] || exit 0
+      [[ "$owner" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "${group:-x}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail "bad owner/group in $f" 3
+      cert_dir="$ROOT$(conf_get "$CONF_DIR/agent.conf" cert_dir || echo /etc/certs)"
+      shift 3
+      for id in "$@"; do
+        [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && "$id" != *..* ]] || fail "bad cert id" 64
+        for ext in key pem; do
+          p="$cert_dir/$id.$ext"
+          [[ -f "$p" && ! -L "$p" ]] && chown "$owner${group:+:$group}" "$p"
+        done
+      done
+      exit 0
+    fi
+
+    cmd="$(conf_get "$f" "$verb")" || fail "unsafe '$verb' in $f" 3
+    if [[ -z "$cmd" ]]; then
+      [[ "$verb" == validate ]] && exit 125
+      fail "no reload command in $f" 3
+    fi
+    read -ra w <<< "$cmd"
+    exec "${w[@]}"
+    ;;
+
+  self-update)
+    [[ "$(conf_get "$CONF_DIR/agent.conf" allow_self_update || echo no)" == yes ]] || fail "self-update disabled" 3
+    b="${2:-}"
+    [[ -f "$b" && ! -L "$b" ]] || fail "no bundle" 64
+    exec bash "$b" --self-update
+    ;;
+
+  *) fail "usage: ca-agent-priv validate|reload|own <service> <template> [id...] | self-update <bundle>" 64 ;;
+esac

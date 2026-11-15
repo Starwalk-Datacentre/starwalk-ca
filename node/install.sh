@@ -7,8 +7,8 @@
 #   ca node add <name> --ip <ip> --port 2222 --user bootstrap-xxxxxxxx --pass-file <file>
 # and closes the window itself as soon as enrollment succeeds.
 #
-# Vendored from Starwalk-Datacentre/CA-CP and adapted; it is replaced by the
-# forced-command node agent in v0.4.
+# The control plane installs the node agent (node/agent) during enrollment;
+# this script only prepares the account, the cert directory and the window.
 
 set -euo pipefail
 
@@ -164,15 +164,10 @@ sudo -u "$CERT_USER" bash -c '
 '
 echo "[*] ~/.ssh configured for $CERT_USER"
 
-# reload + config test for nginx; 'ca renew' validates before it reloads and
-# restores the previous certs if either fails
-write_sudoers /etc/sudoers.d/cert-nginx \
-  "$CERT_USER ALL=(ALL) NOPASSWD: /usr/bin/systemctl reload nginx, /usr/sbin/nginx -t -q, /usr/bin/nginx -t -q"
+# No sudo rules for the cert user here: 'ca node add' installs the node agent
+# through the bootstrap window, and the agent's root helper is the only thing
+# the cert user may sudo (/etc/sudoers.d/ca-agent).
 
-write_sudoers /etc/sudoers.d/cert-ssh-mgmt \
-  "$CERT_USER ALL=(ALL) NOPASSWD: /usr/bin/tee, /usr/bin/chmod, /usr/bin/chown, /usr/bin/mkdir, /usr/bin/ssh-keygen, /usr/bin/systemctl, /usr/bin/rm, /bin/rm, /usr/bin/sed, /usr/sbin/sshd, /usr/bin/sshd, /usr/bin/cat, /usr/bin/test, /usr/bin/bash, /usr/bin/visudo"
-
-echo "[*] sudoers entries written for $CERT_USER"
 
 sudo useradd -m -s /bin/bash "$BOOTSTRAP_USER"
 echo "$BOOTSTRAP_USER:$BOOTSTRAP_PASS" | sudo chpasswd

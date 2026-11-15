@@ -16,7 +16,7 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
-          shellcheck -x -S warning ca install.sh node/install.sh lib/*.sh lib/remote/*.sh commands/*.sh packaging/*.sh packaging/scripts/*.sh
+          shellcheck -x -S warning ca install.sh node/install.sh node/agent/* lib/*.sh lib/remote/*.sh commands/*.sh packaging/*.sh packaging/scripts/*.sh
 
   unit:
     runs-on: ubuntu-24.04

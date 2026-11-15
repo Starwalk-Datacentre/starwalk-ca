@@ -19,20 +19,20 @@ setup() { setup_ca_home; load_libs; }
 @test "a failing filter leaves the registry untouched" {
   before="$(cat "$REGISTRY")"
   run registry_write '.nodes | error("boom")'
-  [ "$status" -ne 0 ] && [ "$(cat "$REGISTRY")" = "$before" ]
+  [ "$status" -ne 0 ]; [ "$(cat "$REGISTRY")" = "$before" ]
   [ -z "$(find "$CA_HOME/config" -name '.registry.json.*')" ]
 }
 
 @test "a filter producing a non-object is rejected" {
   run registry_write '.nodes'
-  [ "$status" -ne 0 ] && [ "$(registry -r 'type')" = object ]
+  [ "$status" -ne 0 ]; [ "$(registry -r 'type')" = object ]
 }
 
 @test "dry-run shows a diff and writes nothing" {
   CA_DRY_RUN=true
   before="$(cat "$REGISTRY")"
   run registry_write '.nodes += [{name: "x"}]'
-  [ "$status" -eq 0 ] && [ "$(cat "$REGISTRY")" = "$before" ]
+  [ "$status" -eq 0 ]; [ "$(cat "$REGISTRY")" = "$before" ]
   [[ "$output" == *'+    "name": "x"'* ]] || [[ "$output" == *'"name": "x"'* ]]
 }
 
@@ -47,5 +47,5 @@ setup() { setup_ca_home; load_libs; }
 @test "corrupt registry is detected (exit 3)" {
   echo '{"nodes": [' > "$REGISTRY"
   run registry_require
-  [ "$status" -eq 3 ] && [[ "$output" == *"not valid JSON"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"not valid JSON"* ]]
 }

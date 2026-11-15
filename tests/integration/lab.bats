@@ -30,6 +30,21 @@ enroll() {
   cpca node add "$svc" --ip "$ip" --port 2222 --user "$user" --pass-file "/root/$svc.pass" "$@"
 }
 
+# as_ca <cmd> — run a command on the cp as the 'ca' user
+as_ca() { on cp "setpriv --reuid=ca --regid=ca --init-groups -- $*"; }
+node_ssh_raw() { as_ca "ssh -i /var/lib/ca/keys/$1_ed25519 -o UserKnownHostsFile=/var/lib/ca/known_hosts -o BatchMode=yes cert@$2 $3"; }
+
+# make_legacy <node> — turn an agent node back into what the pre-agent installer left
+make_legacy() {
+  on "$1" 'sed -i "s/^command=\"[^\"]*\",restrict //" /home/cert/.ssh/authorized_keys \
+    && rm -rf /usr/local/lib/ca-agent /etc/sudoers.d/ca-agent \
+    && echo "cert ALL=(ALL) NOPASSWD: /usr/bin/systemctl reload nginx" > /etc/sudoers.d/cert-nginx \
+    && echo "cert ALL=(ALL) NOPASSWD: /usr/bin/tee, /usr/bin/chmod, /usr/bin/systemctl, /usr/bin/rm, /usr/bin/bash" > /etc/sudoers.d/cert-ssh-mgmt \
+    && chmod 440 /etc/sudoers.d/cert-nginx /etc/sudoers.d/cert-ssh-mgmt'
+  on cp "jq '(.nodes[] | select(.name == \"$1\")) |= del(.agent)' /var/lib/ca/registry.json > /tmp/r \
+    && install -o ca -g ca -m 600 /tmp/r /var/lib/ca/registry.json"
+}
+
 serial_via_outreach() { on cp 'curl -s --max-time 5 http://172.30.0.11:8080/' | sed -n 's/.*serial=\([0-9A-F]*\).*/\1/p'; }
 
 setup_file() {
@@ -100,7 +115,7 @@ nginx -t -q && nginx -s reload'
 
 @test "install.sh + ca init produced a working CLI and CA" {
   run cpca version
-  [ "$status" -eq 0 ] && [ "$output" = "ca v$VERSION" ]
+  [ "$status" -eq 0 ]; [ "$output" = "ca v$VERSION" ]
   on cp 'test -f /etc/ca/ca.conf && grep -q "^CA_CHAIN=" /etc/ca/ca.conf && test -L /opt/ca-control-plane/current'
 }
 
@@ -114,28 +129,28 @@ nginx -t -q && nginx -s reload'
 
 @test "ordinary users are refused; root runs commands as the ca user" {
   run on cp 'setpriv --reuid=nobody --regid=nogroup --clear-groups ca node ls'
-  [ "$status" -eq 3 ] && [[ "$output" == *"Run ca as root"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"Run ca as root"* ]]
   run on cp 'ca node ls'
-  [ "$status" -eq 0 ] && [[ "$output" == *node1* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *node1* ]]
 }
 
 @test "ca init refuses to run twice" {
   run on cp 'ca init --name again --passphrase-file /root/.capass --yes'
-  [ "$status" -eq 3 ] && [[ "$output" == *"already initialised"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"already initialised"* ]]
 }
 
 @test "re-running install.sh leaves the CA untouched" {
   before="$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')"
   run on cp 'cd /src && bash install.sh --no-deps'
-  [ "$status" -eq 0 ] && [[ "$output" == *"updated in place"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"updated in place"* ]]
   [ "$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')" = "$before" ]
 }
 
 @test "enrollment pinned both host keys and closed the bootstrap window" {
   [ "$(cpca node ls --json | jq -c 'map(.name)')" = '["node1","node2"]' ]
   on cp 'grep -q "^172.30.0.11 " /var/lib/ca/known_hosts && grep -q "^172.30.0.12 " /var/lib/ca/known_hosts'
-  ! reachable 172.30.0.11 2222
-  ! reachable 172.30.0.12 2222
+  run ! reachable 172.30.0.11 2222
+  run ! reachable 172.30.0.12 2222
   for n in node1 node2; do
     on "$n" "passwd -S $(cat "$BATS_FILE_TMPDIR/$n.user") | awk '{exit \$2 != \"L\"}'"   # locked
     on "$n" '! test -e /etc/sudoers.d/bootstrap-window'
@@ -144,7 +159,7 @@ nginx -t -q && nginx -s reload'
 
 @test "renew --all issues both routes and real mTLS traffic flows" {
   run --separate-stderr cpca renew --all --json
-  [ "$status" -eq 0 ] && [ "$(jq -c '[.renewed, .failed, (.routes | map(.ok))]' <<< "$output")" = '[4,0,[true,true]]' ]
+  [ "$status" -eq 0 ]; [ "$(jq -c '[.renewed, .failed, (.routes | map(.ok))]' <<< "$output")" = '[4,0,[true,true]]' ]
   install_mtls_nginx
   run on cp 'curl -s --max-time 5 http://172.30.0.11:8080/'
   [[ "$output" == "app ok client=CN=web.lab.test"* ]]
@@ -157,7 +172,7 @@ nginx -t -q && nginx -s reload'
   run cpca renew --route web -q
   [ "$status" -eq 0 ]
   after="$(serial_via_outreach)"
-  [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]
+  [ -n "$before" ]; [ -n "$after" ]; [ "$before" != "$after" ]
 }
 
 @test "a dead node fails only its own route (exit 1) and the rest renew" {
@@ -184,7 +199,7 @@ nginx -t -q && nginx -s reload'
   run on node2 'openssl x509 -in /etc/certs/app_web.crt -noout -ext extendedKeyUsage'
   [[ "$output" == *"TLS Web Server Authentication"* && "$output" != *"Client"* ]]
   run --separate-stderr cpca renew --route loop --json
-  [ "$status" -eq 0 ] && [ "$(jq -c '[.certs[].validated] | unique' <<< "$output")" = '[true]' ]
+  [ "$status" -eq 0 ]; [ "$(jq -c '[.certs[].validated] | unique' <<< "$output")" = '[true]' ]
   end="$(on node1 'openssl x509 -in /etc/certs/app_loop.crt -noout -enddate' | cut -d= -f2)"
   hours=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 3600 ))
   (( hours > 160 && hours <= 168 ))
@@ -214,7 +229,7 @@ nginx -t -q && nginx -s reload'
   run cpca cert add extra --node node2 --service nginx --type server --san extra.lab.test --san 172.30.0.12 --profile mtls-short -q
   [ "$status" -eq 0 ]
   run --separate-stderr cpca renew --cert extra --json
-  [ "$status" -eq 0 ] && [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[1,0]' ]
+  [ "$status" -eq 0 ]; [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[1,0]' ]
   run on node2 'openssl x509 -in /etc/certs/extra.crt -noout -ext subjectAltName -enddate'
   [[ "$output" == *"DNS:extra.lab.test"* && "$output" == *"IP Address:172.30.0.12"* ]]
   run --separate-stderr cpca cert show extra --json
@@ -223,11 +238,71 @@ nginx -t -q && nginx -s reload'
   [ "$(jq -c '.certs[] | select(.id == "extra") | [.missing, (.hours_left <= 24)]' <<< "$output")" = '[false,true]' ]
 }
 
+@test "the CA key only reaches the agent: no shell, no scp, no broad sudo" {
+  run node_ssh_raw node1 172.30.0.11 id
+  [[ "$output" == "ERR "* ]]; [[ "$output" != *"uid="* ]]
+  run node_ssh_raw node1 172.30.0.11 "'1 hello; id'"
+  [[ "$output" == "ERR invalid characters"* ]]
+  run as_ca "scp -i /var/lib/ca/keys/node1_ed25519 -o UserKnownHostsFile=/var/lib/ca/known_hosts -o BatchMode=yes /etc/hostname cert@172.30.0.11:/tmp/x"
+  [ "$status" -ne 0 ]
+  for n in node1 node2; do
+    on "$n" 'grep -q "^command=\"/usr/local/lib/ca-agent/ca-agent\",restrict " /home/cert/.ssh/authorized_keys'
+    on "$n" 'test ! -e /etc/sudoers.d/cert-ssh-mgmt && test ! -e /etc/sudoers.d/cert-nginx'
+    [ "$(on "$n" 'sudo -u cert sudo -n -l 2>/dev/null' | grep -c NOPASSWD)" -eq 1 ]
+    on "$n" 'sudo -u cert sudo -n -l 2>/dev/null | grep -q "NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv"'
+  done
+  [ "$(cpca node ls --json | jq -c 'map(.agent) | unique')" = "[\"$VERSION\"]" ]
+}
+
+@test "private keys are made on the nodes and never stored on the control plane" {
+  run cpca renew --all -q
+  [ "$status" -eq 0 ]
+  run on cp 'ls /var/lib/ca/issued/'
+  [[ "$output" == *"app_web.crt"* ]]; [[ "$output" != *".key"* ]]
+  on node2 'test -f /etc/certs/app_web.key && test ! -e /var/lib/ca-agent/staging/app_web.key'
+}
+
+@test "a node that follows a newer epoch refuses this control plane" {
+  on node1 'echo 7 > /var/lib/ca-agent/epoch'
+  run --separate-stderr cpca renew --route loop --json
+  on node1 'echo 1 > /var/lib/ca-agent/epoch'
+  [ "$status" -eq 2 ]
+  [[ "$(jq -r '.certs[0].error' <<< "$output")" == *"fenced"* ]]
+  run cpca renew --route loop -q
+  [ "$status" -eq 0 ]
+}
+
+@test "node upgrade converts a legacy node in place and retires its sudo rules" {
+  make_legacy node2
+  [ "$(cpca node show node2 --json 2>/dev/null | jq -r '.agent // "legacy"')" = legacy ]
+  # still served the pre-agent way
+  run cpca renew --route web -q
+  [ "$status" -eq 0 ]
+  on cp 'test -f /var/lib/ca/issued/app_web.key'
+
+  run cpca node upgrade node2 --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"install agent"* ]]
+  on node2 'test -e /etc/sudoers.d/cert-ssh-mgmt'
+
+  run --separate-stderr cpca node upgrade node2 --yes --json
+  [ "$status" -eq 0 ]; [ "$(jq -c '.nodes[0] | [.ok, .agent]' <<< "$output")" = "[true,\"$VERSION\"]" ]
+  on node2 'test ! -e /etc/sudoers.d/cert-ssh-mgmt && test ! -e /etc/sudoers.d/cert-nginx && test -x /usr/local/lib/ca-agent/ca-agent'
+  run node_ssh_raw node2 172.30.0.12 id
+  [[ "$output" == "ERR "* ]]
+
+  run cpca renew --route web -q
+  [ "$status" -eq 0 ]
+  on cp 'test ! -e /var/lib/ca/issued/app_web.key'
+  [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok"* ]]
+  run cpca node upgrade node2 --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"already at"* ]]
+}
+
 @test "a changed host key is refused until the operator re-pins" {
   on node1 'rm -f /etc/ssh/ssh_host_* && ssh-keygen -A >/dev/null && kill -HUP $(cat /run/sshd.pid)'
   sleep 1
   run cpca renew --route loop
-  [ "$status" -eq 2 ] && [[ "$output" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* || "$output" == *"Host key verification failed"* ]]
+  [ "$status" -eq 2 ]; [[ "$output" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* || "$output" == *"Host key verification failed"* ]]
 
   fp="$(on node1 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub' | awk '{print $2}')"
   run cpca node pin node1 --reset --yes --host-key-fp "$fp"
@@ -240,7 +315,7 @@ nginx -t -q && nginx -s reload'
   before="$(on cp 'sha256sum /var/lib/ca/registry.json')"
   serial="$(serial_via_outreach)"
   run cpca renew --all --dry-run
-  [ "$status" -eq 0 ] && [[ "$output" == *"[dry-run]"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"[dry-run]"* ]]
   [ "$(on cp 'sha256sum /var/lib/ca/registry.json')" = "$before" ]
   [ "$(serial_via_outreach)" = "$serial" ]
 }
@@ -249,7 +324,7 @@ nginx -t -q && nginx -s reload'
   run on cp 'ca backup --output /root/lab.cabackup --passphrase-file /root/.bpass'
   [ "$status" -eq 0 ]
   run on cp 'ca restore --input /root/lab.cabackup --passphrase-file /root/.bpass --verify-only'
-  [ "$status" -eq 0 ] && [[ "$output" == *"2 nodes"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"2 nodes"* ]]
   run on cp 'ca restore --input /root/lab.cabackup --passphrase-file /root/.bpass --force --yes'
   [ "$status" -eq 0 ]
   on cp 'ls -d /var/lib/ca.pre-restore-* >/dev/null'
@@ -264,17 +339,17 @@ nginx -t -q && nginx -s reload'
   sha="$(on cp 'sha256sum /tmp/rel/ca-control-plane-9.9.9.tar.gz' | awk '{print $1}')"
 
   run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $(printf '0%.0s' {1..64}) --yes"
-  [ "$status" -ne 0 ] && [[ "$output" == *"Checksum mismatch"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"Checksum mismatch"* ]]
   [ "$(cpca version)" = "ca v$VERSION" ]
 
   run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $sha --yes"
-  [ "$status" -eq 0 ] && [ "$(cpca version)" = "ca v9.9.9" ]
+  [ "$status" -eq 0 ]; [ "$(cpca version)" = "ca v9.9.9" ]
   on cp 'ls /var/backups/ca-control-plane/pre-upgrade-*-to-9.9.9-*.tar >/dev/null'
   run cpca renew --route loop -q
   [ "$status" -eq 0 ]
 
   run on cp 'ca upgrade --rollback --yes'
-  [ "$status" -eq 0 ] && [ "$(cpca version)" = "ca v$VERSION" ]
+  [ "$status" -eq 0 ]; [ "$(cpca version)" = "ca v$VERSION" ]
 }
 
 @test "rendered route snippets work as real nginx config on both ends" {

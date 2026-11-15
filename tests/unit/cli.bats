@@ -17,7 +17,7 @@ define_cmd() {
 
 @test "flags, defaults and --flag=value" {
   define_cmd; cli_parse --name web-01 --port=2222 --note "a b"
-  [ "$NAME" = web-01 ] && [ "$PORT" = 2222 ] && [ "$NOTE" = "a b" ] && [ "$FORCE" = false ]
+  [ "$NAME" = web-01 ]; [ "$PORT" = 2222 ]; [ "$NOTE" = "a b" ]; [ "$FORCE" = false ]
 }
 
 @test "default value is kept when the flag is absent" {
@@ -27,27 +27,27 @@ define_cmd() {
 
 @test "positional argument fills the flag's variable" {
   define_cmd; cli_parse web-02 --force
-  [ "$NAME" = web-02 ] && [ "$FORCE" = true ]
+  [ "$NAME" = web-02 ]; [ "$FORCE" = true ]
 }
 
 @test "repeatable list flag collects every value" {
   define_cmd; cli_parse --name x --san a.test --san 10.0.0.1 --san=b.test
-  [ "${#SANS[@]}" -eq 3 ] && [ "${SANS[2]}" = b.test ]
+  [ "${#SANS[@]}" -eq 3 ]; [ "${SANS[2]}" = b.test ]
 }
 
 @test "global flags are recognised anywhere" {
   define_cmd; cli_parse --dry-run --name x -y --quiet
-  [ "$CA_DRY_RUN" = true ] && [ "$CA_YES" = true ] && [ "$CA_QUIET" = true ]
+  [ "$CA_DRY_RUN" = true ]; [ "$CA_YES" = true ]; [ "$CA_QUIET" = true ]
 }
 
 @test "missing required flag exits 64" {
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; $(declare -f define_cmd); define_cmd; cli_parse --port 22"
-  [ "$status" -eq 64 ] && [[ "$output" == *"--name is required"* ]]
+  [ "$status" -eq 64 ]; [[ "$output" == *"--name is required"* ]]
 }
 
 @test "unknown flag exits 64" {
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; $(declare -f define_cmd); define_cmd; cli_parse --name x --nope"
-  [ "$status" -eq 64 ] && [[ "$output" == *"Unknown flag: --nope"* ]]
+  [ "$status" -eq 64 ]; [[ "$output" == *"Unknown flag: --nope"* ]]
 }
 
 @test "type validation: port, name, and injected names" {
@@ -59,7 +59,7 @@ define_cmd() {
 
 @test "flag missing its value exits 64" {
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; $(declare -f define_cmd); define_cmd; cli_parse --name"
-  [ "$status" -eq 64 ] && [[ "$output" == *"needs a value"* ]]
+  [ "$status" -eq 64 ]; [[ "$output" == *"needs a value"* ]]
 }
 
 @test "bool flag rejects a value" {
@@ -69,15 +69,15 @@ define_cmd() {
 
 @test "extra positional exits 64" {
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; $(declare -f define_cmd); define_cmd; cli_parse a b"
-  [ "$status" -eq 64 ] && [[ "$output" == *"Unexpected argument: b"* ]]
+  [ "$status" -eq 64 ]; [[ "$output" == *"Unexpected argument: b"* ]]
 }
 
 @test "--help lists flags and exits 0" {
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; $(declare -f define_cmd); define_cmd; cli_parse --help"
-  [ "$status" -eq 0 ] && [[ "$output" == *"--port <port>"* ]] && [[ "$output" == *"(required)"* ]] && [[ "$output" == *"--dry-run"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"--port <port>"* ]]; [[ "$output" == *"(required)"* ]]; [[ "$output" == *"--dry-run"* ]]
 }
 
 @test "--json moves human output to stderr, JSON to stdout" {
   run --separate-stderr bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; cli_begin t t; cli_parse --json; say progress; json_out '{ok: true}'"
-  [ "$status" -eq 0 ] && [ "$(jq -c . <<< "$output")" = '{"ok":true}' ] && [[ "$stderr" == *progress* ]]
+  [ "$status" -eq 0 ]; [ "$(jq -c . <<< "$output")" = '{"ok":true}' ]; [[ "$stderr" == *progress* ]]
 }

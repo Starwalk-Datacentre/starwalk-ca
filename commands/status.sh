@@ -98,7 +98,7 @@ cmd_status() {
   say ""
   say "  NODES"
   jq -r '.[] | "",
-    "  ┌─ \(.name)  [\(.ip)]  distro:\(.distro)",
+    "  ┌─ \(.name)  [\(.ip)]  distro:\(.distro)  agent:\(.agent // "legacy — run: ca node upgrade \(.name)")",
     (if .reachable | not then "  │  ✗ UNREACHABLE on port \(.port)"
      elif .ssh_ok | not then "  │  ✗ SSH failed: \(.error)"
      else
@@ -122,7 +122,8 @@ _status_probe() {
   mapfile -t services < <(jq -r '.services[]?.name' <<< "$j")
 
   local base
-  base="$(jq -nc --arg n "$name" --arg ip "$ip" --argjson p "$port" --arg d "$distro" '{name: $n, ip: $ip, port: $p, distro: $d}')"
+  base="$(jq -nc --arg n "$name" --arg ip "$ip" --argjson p "$port" --arg d "$distro" --arg a "$(jq -r '.agent // ""' <<< "$j")" \
+    '{name: $n, ip: $ip, port: $p, distro: $d, agent: (if $a == "" then null else $a end)}')"
 
   if ! tcp_probe "$ip" "$port" 3; then
     jq -c '. + {reachable: false, ssh_ok: false, services: [], certs: []}' <<< "$base"
@@ -130,8 +131,12 @@ _status_probe() {
   fi
 
   set +e
-  out="$(node_ssh "$name" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" ${services[@]+"${services[@]}"})" \
-          < "$CA_CODE_DIR/lib/remote/status.sh" 2>&1)"
+  if jq -e '.agent' <<< "$j" >/dev/null; then
+    out="$(agent_call "$name" inventory ${services[@]+"${services[@]}"} 2>&1)"
+  else
+    out="$(node_ssh "$name" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" ${services[@]+"${services[@]}"})" \
+            < "$CA_CODE_DIR/lib/remote/status.sh" 2>&1)"
+  fi
   rc=$?
   set -e
   if (( rc != 0 )) || ! grep -q '^END$' <<< "$out"; then
