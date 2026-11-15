@@ -1,11 +1,14 @@
 [Unit]
-Description=Daily CA certificate renewal
+Description=Renew CA certificates that are due (every 15 minutes)
 Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
 
 [Timer]
-# `ca init --renew-at HH:MM` overrides this in ca-renew.timer.d/10-schedule.conf
-OnCalendar=*-*-* 03:00:00 UTC
-RandomizedDelaySec=15min
+# `ca renew --due` picks only certs inside their renewal window, so most
+# ticks find nothing to do and never touch the CA key. Frequent ticks are what
+# give a 7-day cert ~56h of control plane downtime tolerance.
+OnCalendar=*:0/15
+RandomizedDelaySec=60
+AccuracySec=30s
 # Catch up on a run missed while the machine was off
 Persistent=true
 

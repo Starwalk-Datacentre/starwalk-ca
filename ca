@@ -52,12 +52,19 @@ usage() {
     route add|rm|ls|show
     route snippet <name>   Config to paste on both nodes, from the service's snippet template
 
+  PKI and trust:
+    pki status             Signing CA, expiries, what the root still signed
+    pki use-intermediate   Sign with the intermediate CA (root); keeps the root key offline-able
+    pki root export        Take the root key offline (root)
+    trust show|push        The bundle nodes verify against; push it to nodes and reload
+
   Templates:
     template ls            Service templates, cert profiles and snippets
     template show <kind> <name>  (copy to /etc/ca/templates/<kind>/ to override)
 
   Operations:
-    renew                  Issue, push and activate certs  --cert|--route|--node|--domain|--all
+    renew                  Issue, push and activate certs  --due|--cert|--route|--node|--domain|--all
+                           (--due is what the 15-minute timer runs; --parallel N nodes at once)
     status                 Live cert expiry and service health
     list                   Overview of nodes, routes and certs
 
@@ -116,7 +123,7 @@ core_privilege_gate "$@"
 COMMAND="$1"; shift
 
 case "$COMMAND" in
-  node|service|domain|cert|route|template) run_noun "$COMMAND" "$@" ;;
+  node|service|domain|cert|route|template|pki|trust) run_noun "$COMMAND" "$@" ;;
   renew|status|list)              run_top  "$COMMAND" "$@" ;;
   init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 

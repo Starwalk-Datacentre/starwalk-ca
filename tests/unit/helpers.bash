@@ -44,3 +44,82 @@ load_libs() {
 }
 
 state() { jq -c "$@" "$CA_HOME/config/state.json"; }
+
+# ── a throwaway PKI: root + passphrase-encrypted intermediate, and a matching ca.conf ──
+# make_pki [root|intermediate] — signing CA to configure (default: intermediate)
+make_pki() {
+  PKI="$BATS_TEST_TMPDIR/pki"; mkdir -p "$PKI"
+  echo 'correct horse battery staple' > "$PKI/pass"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$PKI/root.key" -out "$PKI/root.crt" \
+    -subj "/CN=Test Root" -days 30 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign >/dev/null 2>&1
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -pass "file:$PKI/pass" -out "$PKI/int.key" 2>/dev/null
+  openssl req -new -key "$PKI/int.key" -passin "file:$PKI/pass" -subj "/CN=Test Intermediate" -out "$PKI/int.csr" 2>/dev/null
+  printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$PKI/int.ext"
+  openssl x509 -req -in "$PKI/int.csr" -CA "$PKI/root.crt" -CAkey "$PKI/root.key" -set_serial 2 -days 20 \
+    -extfile "$PKI/int.ext" -out "$PKI/int.crt" >/dev/null 2>&1
+  {
+    printf 'CA_NAME="Test CA"\nCA_CERT="%s"\nCA_CHAIN="%s"\nCA_PASS_FILE="%s"\n' "$PKI/root.crt" "$PKI/root.crt" "$PKI/pass"
+    printf 'LOCAL_CERT_DIR="%s"\nREMOTE_CERT_DIR="/etc/certs"\n' "$CA_HOME/issued"
+    if [[ "${1:-intermediate}" == intermediate ]]; then
+      printf 'CA_INTERMEDIATE_CERT="%s"\nCA_INTERMEDIATE_KEY="%s"\n' "$PKI/int.crt" "$PKI/int.key"
+    else
+      # the root key the way ca init stores it: passphrase-encrypted PEM inside an openssl-enc wrapper
+      openssl pkcs8 -topk8 -in "$PKI/root.key" -v2 aes-256-cbc -passout "file:$PKI/pass" -out "$PKI/root.pem" 2>/dev/null
+      openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -in "$PKI/root.pem" -out "$PKI/root_ca_key.enc" -pass "file:$PKI/pass"
+      printf 'CA_KEY_ENC="%s"\n' "$PKI/root_ca_key.enc"
+    fi
+  } > "$CA_HOME/config/ca.conf"
+}
+
+# ── fake nodes for engine tests: the real agent behind a fake ssh, and a fake step ──
+# setup_fake_nodes <ip>... — one relocated agent root per node ip, ssh/step stubs first in PATH
+setup_fake_nodes() {
+  FAKE="$BATS_TEST_TMPDIR/fake"; mkdir -p "$FAKE/bin"
+  local ip lib
+  for ip in "$@"; do
+    lib="$FAKE/nodes/$ip/usr/local/lib/ca-agent"
+    mkdir -p "$lib/templates/services" "$FAKE/nodes/$ip/etc/ca-agent/services" "$FAKE/nodes/$ip/var/lib/ca-agent" "$FAKE/nodes/$ip/etc/certs"
+    cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$lib/"
+    cp "$REPO_ROOT"/templates/services/*.conf "$lib/templates/services/"
+    echo 9.9.9 > "$lib/VERSION"
+    printf 'cert_dir = /etc/certs\n' > "$FAKE/nodes/$ip/etc/ca-agent/agent.conf"
+    # nginx without a real nginx: validate follows a flag file, reload and health always pass
+    printf 'validate = test -e %s/nodes/%s/valid\nreload = true\nhealth = true\n' "$FAKE" "$ip" \
+      > "$FAKE/nodes/$ip/etc/ca-agent/services/nginx.conf"
+    touch "$FAKE/nodes/$ip/valid"
+  done
+  cat > "$FAKE/bin/ssh" <<'SSH'
+#!/bin/bash
+# fake ssh: the "node" is the agent run locally under a relocated root
+for a in "$@"; do [[ "$a" == "-O" ]] && exit 0; done
+target=""; for a in "$@"; do [[ "$a" == *@* ]] && target="${a#*@}"; done
+cmd="${!#}"
+if [[ -f "$FAKE/down.$target" ]]; then echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255; fi
+if [[ -f "$FAKE/flaky.$target" ]]; then
+  n="$(cat "$FAKE/flaky.$target")"
+  if (( n > 0 )); then echo $((n - 1)) > "$FAKE/flaky.$target"; echo "ssh: connection reset by peer" >&2; exit 255; fi
+fi
+echo "$target $cmd" >> "$FAKE/calls"
+unset SSH_CONNECTION SSH_ORIGINAL_COMMAND
+export CA_AGENT_TEST_ROOT="$FAKE/nodes/$target"
+exec bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
+SSH
+  cat > "$FAKE/bin/step" <<'STEP'
+#!/bin/bash
+# fake step: only `certificate sign <csr> <cert> <key> [--bundle] ...`
+[[ "$1 $2" == "certificate sign" ]] || { echo "fake step: unsupported: $*" >&2; exit 2; }
+csr="$3" cert="$4" key="$5"; shift 5; bundle=false
+while (( $# )); do case "$1" in --bundle) bundle=true ;; --template|--not-after) shift ;; esac; shift; done
+openssl x509 -req -in "$csr" -CA "$cert" -CAkey "$key" -set_serial "$RANDOM$RANDOM" -days 7 2>/dev/null || exit 1
+[[ "$bundle" == true ]] && cat "$cert"
+exit 0
+STEP
+  chmod +x "$FAKE/bin/ssh" "$FAKE/bin/step"
+  export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0
+}
+
+# agent_nodes — mark every registry node as an agent node
+agent_nodes() {
+  jq '.nodes |= map(. + {agent: "9.9.9"})' "$CA_HOME/config/nodes.json" > "$CA_HOME/config/nodes.json.t"
+  mv "$CA_HOME/config/nodes.json.t" "$CA_HOME/config/nodes.json"
+}

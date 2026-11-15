@@ -1,5 +1,5 @@
 [Unit]
-Description=CA control plane: renew and activate certificates
+Description=CA control plane: renew and activate certificates that are due
 Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
 Wants=network-online.target
 After=network-online.target
@@ -9,9 +9,10 @@ ConditionPathExists=/etc/ca/ca.conf
 Type=oneshot
 User=ca
 Group=ca
-ExecStart=/usr/bin/ca renew --all
-# Exit 1 = some routes failed, 2 = all failed: both mark the unit failed so
-# OnFailure= / monitoring can alert. 3 = precondition (e.g. another run).
+ExecStart=/usr/bin/ca renew --due
+# Exit 1 = some certs failed, 2 = all failed: both mark the unit failed so
+# OnFailure= / monitoring can alert. 3 = precondition (config, CA key).
+# A run that finds the previous one still busy exits 0.
 SyslogIdentifier=ca-renew
 TimeoutStartSec=30min
 

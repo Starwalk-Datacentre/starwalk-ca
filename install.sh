@@ -201,6 +201,14 @@ else
 fi
 ok "Directories: /etc/ca /var/lib/ca /run/ca"
 
+# Before 0.6 `ca init --renew-at` wrote a daily schedule drop-in; the timer now runs
+# every 15 minutes and renews what is due, so a leftover daily override is removed.
+SCHEDULE_DROPIN=/etc/systemd/system/ca-renew.timer.d/10-schedule.conf
+if [[ -f "$SCHEDULE_DROPIN" ]] && grep -q '^# Written by ca init' "$SCHEDULE_DROPIN"; then
+  rm -f "$SCHEDULE_DROPIN"; rmdir /etc/systemd/system/ca-renew.timer.d 2>/dev/null || true
+  ok "Removed the old daily schedule override — the timer now runs every 15 minutes"
+fi
+
 if [[ "$SYSTEMD" == true ]]; then
   systemctl daemon-reload
   ok "Units installed: ca-renew.service, ca-renew.timer"

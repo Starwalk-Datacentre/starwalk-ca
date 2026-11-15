@@ -11,8 +11,10 @@
 #   nodes[]   {name, ip, ssh_port, cert_user, key, host_key_fp, distro_family,
 #              services: [{name, template, reload?}]}
 #   routes[]  {name, domain, outreach_node, app_node, app_ip, app_port,
-#              app_cert_name, outreach_cert, service, profile}
-#   certs[]   standalone certs {id, node, service, type, cn, sans, profile, enabled}
+#              app_cert_name, outreach_cert, service, profile, group?}
+#   certs[]   standalone certs {id, node, service, type, cn, sans, profile, enabled, group?}
+# A "group" label puts certs on different nodes into one rolling set: renewal
+# activates them one node at a time and stops the group at its first failure.
 # A route expands into two certs (outreach client + app server); all_certs
 # below is the one place that expansion happens. Schema 1 registries are
 # upgraded in place on first use, with a backup.
@@ -172,11 +174,12 @@ REG_DEFS='
        {id: $r.app_cert_name, node: $r.app_node, type: "server",
         cn: $r.app_cert_name, sans: [$r.app_cert_name, $r.app_ip]}]
     | map(. + {service: ($r.service // "nginx"), profile: ($r.profile // "default"),
-               enabled: ($r.enabled != false), route: $r.name, role: (if .type == "client" then "outreach" else "app" end)});
+               enabled: ($r.enabled != false), route: $r.name, group: ($r.group // null),
+               role: (if .type == "client" then "outreach" else "app" end)});
   def all_certs:
     . as $reg
     | [(.routes // [])[] as $r | route_certs($r; $reg.nodes // [])[]]
-      + [(.certs // [])[] | {route: null, role: null, enabled: true, profile: "default"} + .];
+      + [(.certs // [])[] | {route: null, role: null, group: null, enabled: true, profile: "default"} + .];
 '
 
 # registry_certs <jq-filter on the cert array> [jq args...]

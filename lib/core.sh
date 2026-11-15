@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.5.0"
+CA_VERSION="0.6.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -104,7 +104,9 @@ say() {
 info() { say "${C_CYAN}[*]${C_RESET} $*"; }
 ok()   { say "${C_GREEN}[✓]${C_RESET} $*"; }
 warn() { printf '%s\n' "${C_YELLOW}[!]${C_RESET} $*" >&2; }
-err()  { printf '%s\n' "${C_RED}[✗]${C_RESET} $*" >&2; }
+# err also appends to $CA_ERRLOG when set: the renewal engine reads the last
+# line back as a cert's failure reason (see lib/renew.sh)
+err()  { printf '%s\n' "${C_RED}[✗]${C_RESET} $*" >&2; [[ -n "${CA_ERRLOG:-}" ]] && printf '%s\n' "$*" >> "$CA_ERRLOG"; return 0; }
 
 # die [code] <message...>
 die() {
@@ -146,6 +148,7 @@ require_cmd() {
 CA_CONFIG_KEYS=(
   CA_NAME CA_DNS CA_PORT CA_PROVISIONER
   CA_CERT CA_CHAIN CA_KEY_ENC CA_PASS_FILE CA_PASS_STORE
+  CA_INTERMEDIATE_CERT CA_INTERMEDIATE_KEY
   LOCAL_CERT_DIR REMOTE_CERT_DIR
 )
 
@@ -172,6 +175,37 @@ core_load_config() {
   CA_CHAIN="${CA_CHAIN:-${CA_CERT:-}}"
   LOCAL_CERT_DIR="${LOCAL_CERT_DIR:-$CA_DATA_DIR/issued}"
   REMOTE_CERT_DIR="${REMOTE_CERT_DIR:-/etc/certs}"
+}
+
+# core_conf_set <KEY> <value> — set one key in ca.conf (replace the line or
+# append it), atomically, keeping the file's owner and mode. Needs write
+# access to the config directory (root, in the FHS layout).
+core_conf_set() {
+  local key="$1" val="$2" file="${3:-$CA_CONF}" tmp
+  [[ " ${CA_CONFIG_KEYS[*]} " == *" $key "* ]] || die "$EX_PRECOND" "Not a ca.conf key: $key"
+  [[ "$val" =~ ^[A-Za-z0-9._/:@+-]*$ ]] || die "$EX_PRECOND" "Unsafe value for $key: '$val'"
+  [[ -f "$file" ]] || die "$EX_PRECOND" "CA config not found: $file"
+  [[ -w "$(dirname "$file")" ]] || die "$EX_PRECOND" "Cannot write $(dirname "$file") — run as root: sudo ca ..."
+  tmp="$(mktemp "$file.XXXXXX")"
+  awk -v k="$key" -v v="$val" -v done=0 '
+    $0 ~ "^[[:space:]]*" k "=" { if (!done) { print k "=\"" v "\""; done = 1 }; next }
+    { print }
+    END { if (!done) print k "=\"" v "\"" }' "$file" > "$tmp"
+  chmod --reference="$file" "$tmp" 2>/dev/null || chmod 640 "$tmp"
+  chown --reference="$file" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$file"
+}
+
+# core_conf_unset <KEY> — remove a key's line from ca.conf (same care as core_conf_set)
+core_conf_unset() {
+  local key="$1" file="${2:-$CA_CONF}" tmp
+  [[ " ${CA_CONFIG_KEYS[*]} " == *" $key "* ]] || die "$EX_PRECOND" "Not a ca.conf key: $key"
+  [[ -f "$file" && -w "$(dirname "$file")" ]] || die "$EX_PRECOND" "Cannot write $file — run as root: sudo ca ..."
+  tmp="$(mktemp "$file.XXXXXX")"
+  awk -v k="$key" '$0 !~ "^[[:space:]]*" k "=" { print }' "$file" > "$tmp"
+  chmod --reference="$file" "$tmp" 2>/dev/null || chmod 640 "$tmp"
+  chown --reference="$file" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$file"
 }
 
 # ── Validation ──────────────────────────────────────────────────────────────
@@ -226,6 +260,13 @@ core_ca_passphrase() {
   if [[ -n "${CA_PASS_FILE:-}" ]]; then
     read_secret "$CA_PASS_FILE" && return 0
   fi
+  # root can open the sealed credential directly (ca pki ... runs as root)
+  if [[ $EUID -eq 0 && -f "${CA_CREDSTORE:-}" ]] && command -v systemd-creds >/dev/null 2>&1; then
+    local sealed
+    sealed="$(systemd-creds decrypt --name=ca-pass "$CA_CREDSTORE" - 2>/dev/null)" || sealed=""
+    sealed="${sealed%%$'\n'*}"
+    [[ -z "$sealed" ]] || { printf '%s' "$sealed"; return 0; }
+  fi
   if [[ "${CA_PASS_STORE:-}" == systemd-creds ]]; then
     err "The CA passphrase is sealed with systemd-creds: run as root (sudo ca ...) or via ca-renew.service"
   fi
@@ -237,16 +278,18 @@ core_ca_passphrase() {
 # account. Root invocations of ordinary commands re-exec as that user, after
 # opening anything only root can read (--pass-file, the systemd-creds sealed
 # passphrase) and handing it down as an inherited descriptor.
-CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall "
+CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root "
 
 core_privilege_gate() {
   [[ "$CA_LAYOUT" == fhs ]] || return 0
   [[ -n "${CA_PRIV_DROPPED:-}" ]] && return 0
-  local cmd="${1:-}" uid
+  local cmd="${1:-}" uid gate_key
   uid="$(id -u)"
+  gate_key="$cmd"
+  [[ "$cmd" == pki ]] && gate_key="pki:${2:-}"    # pki status is for everyone; use-intermediate and root edit root-owned files
 
-  if [[ "$CA_ROOT_COMMANDS" == *" $cmd "* ]]; then
-    (( uid == 0 )) || die "$EX_PRECOND" "'ca $cmd' must run as root: sudo ca $cmd"
+  if [[ "$CA_ROOT_COMMANDS" == *" $gate_key "* ]]; then
+    (( uid == 0 )) || die "$EX_PRECOND" "'ca $*' must run as root: sudo ca $*"
     return 0
   fi
   case "$cmd" in ""|help|--help|-h|version|--version|-v) return 0 ;; esac

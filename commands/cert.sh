@@ -13,7 +13,7 @@ cert_usage() {
   cat <<USAGE_EOF
 
 Usage:
-  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>]
+  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>] [--group <g>]
   ca cert rm <id>
   ca cert ls [--node <node>] [--service <svc>]
   ca cert show <id>
@@ -33,7 +33,7 @@ _cert_get() {
 }
 
 cert_add() {
-  local ID NODE SERVICE TYPE CN PROFILE
+  local ID NODE SERVICE TYPE CN PROFILE GROUP
   cli_begin "cert add" "Add a cert for a service; 'ca renew --cert <id>' issues and activates it." "json dry-run"
   cli_arg ID
   cli_opt --id      name!  ID      "Cert id; also the file name on the node (<id>.crt / <id>.key)"
@@ -44,6 +44,7 @@ cert_add() {
   cli_opt --cn      host   CN      "Common name (default: first hostname SAN, else the id)"
   cli_opt --profile name   PROFILE "Cert profile" default
   cli_opt --peer    list   PEERS   "Node that verifies this cert (informational, repeatable)"
+  cli_opt --group   name   GROUP   "Rolling group: members on different nodes renew one node at a time; the first failure halts the rest"
   cli_example "ca cert add grafana --node app-01 --service nginx --type server --san grafana.internal --san 192.168.1.50"
   cli_parse "$@"
 
@@ -69,11 +70,11 @@ cert_add() {
 
   local cert
   cert="$(jq -nc --arg id "$ID" --arg n "$NODE" --arg s "$SERVICE" --arg t "$TYPE" --arg cn "$CN" \
-    --arg p "$PROFILE" --arg ts "$(now_utc)" \
+    --arg p "$PROFILE" --arg ts "$(now_utc)" --arg g "$GROUP" \
     --argjson sans "$(jq -nc '$ARGS.positional' --args "${SANS[@]}")" \
     --argjson peers "$(jq -nc '$ARGS.positional' --args ${PEERS[@]+"${PEERS[@]}"})" \
     '{id: $id, node: $n, service: $s, type: $t, cn: $cn, sans: $sans, peers: $peers,
-      profile: $p, enabled: true, created_at: $ts}')"
+      profile: $p, enabled: true, created_at: $ts} + (if $g == "" then {} else {group: $g} end)')"
   registry_write '.certs = ((.certs // []) + [$c])' --argjson c "$cert"
   [[ "$CA_DRY_RUN" == true ]] && return 0
 
@@ -157,9 +158,9 @@ cert_ls() {
            -c --arg n "$NODE" --arg s "$SERVICE")")"
   [[ "$CA_JSON" == true ]] && { json_print <<< "$certs"; return 0; }
   [[ "$certs" == "[]" ]] && { say "  No certs — see: ca cert add --help, ca route add --help"; return 0; }
-  { printf 'ID\tNODE\tSERVICE\tTYPE\tPROFILE\tROUTE\tRENEWED\tEXPIRES\n'
+  { printf 'ID\tNODE\tSERVICE\tTYPE\tPROFILE\tROUTE\tGROUP\tRENEWED\tEXPIRES\n'
     jq -r '.[] | [.id + (if .enabled then "" else " (disabled)" end), .node, .service, .type, .profile,
-                  (.route // "-"), (.state.last_success // "never"),
+                  (.route // "-"), (.group // "-"), (.state.last_success // "never"),
                   (.state.not_after // "-")
                   + (if (.state.last_error // null) != null then "  ✗ \(.state.failures)x failed" else "" end)] | @tsv' <<< "$certs"
   } | column -t -s $'\t'
@@ -194,6 +195,7 @@ cert_show() {
     "  type:         \(.type)    cn: \(.cn)",
     "  sans:         \(.sans | join(", "))",
     "  route:        \(if .route then "\(.route) (\(.role))" else "-" end)",
+    "  group:        \(.group // "-")",
     "  profile:      \(.profile)" + (if $p then "  (\($p.lifetime) lifetime, renew at \($p.renew_before) left, \($p.key_type))" else "  (missing!)" end),
     "",
     "  last success: \($st.last_success // "never")",
