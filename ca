@@ -49,6 +49,13 @@ usage() {
     status                 Live cert expiry and service health
     list                   Overview of nodes and routes
 
+  Lifecycle (root):
+    init                   Create the CA (once, after install.sh)
+    backup / restore       Encrypted, portable backup of the whole CA
+    upgrade                Install another release (verified) or --rollback
+    migrate --layout       Move a v0.1/0.2 install from /opt/ca to /etc/ca + /var/lib/ca
+    uninstall              Remove the software (--purge also deletes the CA)
+
   Global flags: --json  --dry-run  --yes/-y  --quiet/-q  --no-color  --help/-h
   Exit codes:   0 ok · 1 failed (renew: some failed) · 2 all failed
                 3 precondition failed · 64 usage error
@@ -89,11 +96,15 @@ run_top() {
 
 (( $# )) || { usage; exit "$EX_OK"; }
 
+# FHS installs: root re-execs as the 'ca' user here (root-only commands excepted)
+core_privilege_gate "$@"
+
 COMMAND="$1"; shift
 
 case "$COMMAND" in
   node|service|domain|cert|route) run_noun "$COMMAND" "$@" ;;
   renew|status|list)              run_top  "$COMMAND" "$@" ;;
+  init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 
   # ── pre-0.2 verbs ──
   add-node)    deprecated add-node    "node add";    run_noun node    add "$@" ;;

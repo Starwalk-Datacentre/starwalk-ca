@@ -1,0 +1,65 @@
+#!/bin/bash
+# commands/uninstall.sh — ca uninstall: remove an install.sh installation
+#
+# Keeps the CA (/etc/ca, /var/lib/ca) unless --purge: re-installing later
+# picks it straight back up. Package installs use apt/dnf remove (purge).
+
+cmd_uninstall() {
+  local PURGE
+  : "${CA_PREFIX:=/opt/ca-control-plane}"
+  cli_begin "uninstall" "Remove the software; keep the CA unless --purge (run as root)." "json yes"
+  cli_opt --purge bool PURGE "Also delete /etc/ca, /var/lib/ca and the 'ca' user — the CA is gone for good"
+  cli_example "sudo ca uninstall"
+  cli_example "sudo ca backup --output /root/final.cabackup && sudo ca uninstall --purge"
+  cli_parse "$@"
+
+  local real; real="$(readlink -f "$CA_CODE_DIR")"
+  case "$real" in
+    "$CA_PREFIX"/releases/*) ;;
+    /usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package — use: apt remove ca-control-plane (or apt purge to delete the CA)" ;;
+    *) die "$EX_PRECOND" "Running from $real, not an install.sh installation" ;;
+  esac
+
+  say ""
+  say "  Will remove: $CA_PREFIX, /usr/bin/ca, ca-renew.service/.timer, sysusers/tmpfiles entries"
+  if [[ "$PURGE" == true ]]; then
+    say "  ${C_RED}AND DELETE THE CA:${C_RESET} $CA_ETC_DIR $CA_STATE_DIR /run/ca and the '$CA_USER' user"
+    say "  The root key and every node key are destroyed. Take a backup first: sudo ca backup"
+  else
+    say "  Keeps:       $CA_ETC_DIR $CA_STATE_DIR (re-install to pick the CA back up)"
+  fi
+  say ""
+  local question="Uninstall?"
+  [[ "$PURGE" == true ]] && question="Uninstall and purge the CA?"
+  confirm "$question" || { say "Aborted."; return 0; }
+  if [[ "$PURGE" == true && "$CA_YES" != true ]]; then
+    local typed
+    read -rp "  Type PURGE to delete the CA permanently: " typed
+    [[ "$typed" == PURGE ]] || { say "Aborted."; return 0; }
+  fi
+
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now ca-renew.timer >/dev/null 2>&1 || true
+    systemctl stop ca-renew.service >/dev/null 2>&1 || true
+  fi
+  rm -f /etc/systemd/system/ca-renew.service /etc/systemd/system/ca-renew.timer
+  rm -rf /etc/systemd/system/ca-renew.service.d /etc/systemd/system/ca-renew.timer.d
+  [[ -d /run/systemd/system ]] && systemctl daemon-reload 2>/dev/null || true
+  local link
+  for link in /usr/bin/ca /usr/local/bin/ca; do
+    [[ -L "$link" && "$(readlink "$link")" == "$CA_PREFIX"/* ]] && rm -f "$link"
+  done
+  rm -f /etc/sysusers.d/ca-control-plane.conf /etc/tmpfiles.d/ca-control-plane.conf
+  rm -rf "${CA_PREFIX:?}"
+  ok "Software removed"
+
+  if [[ "$PURGE" == true ]]; then
+    rm -rf "${CA_ETC_DIR:?}" "${CA_STATE_DIR:?}" /run/ca
+    id "$CA_USER" >/dev/null 2>&1 && userdel "$CA_USER" 2>/dev/null || true
+    ok "CA purged"
+  else
+    say "    CA kept in $CA_ETC_DIR and $CA_STATE_DIR"
+  fi
+  [[ "$CA_JSON" == true ]] && json_out '{ok: true, purged: $p}' --argjson p "$PURGE"
+  return 0
+}

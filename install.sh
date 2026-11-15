@@ -1,337 +1,226 @@
 #!/bin/bash
-# install.sh — ca control plane full installer
+# install.sh — install or update the CA control plane software from this directory.
+#
+# Installs software only, and is safe to re-run:
+#   code       /opt/ca-control-plane/releases/<version>, `current` symlink, /usr/bin/ca
+#   account    'ca' system user (sysusers.d)
+#   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
+#   units      ca-renew.service + ca-renew.timer (hardened, runs as 'ca')
+#   deps       jq, openssh client, openssl, sshpass, util-linux, step (checksum-pinned)
+#
+# It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
+# A v0.1/0.2 install in /opt/ca keeps working; move it with:  sudo ca migrate --layout
+#
+# Usage: sudo bash install.sh [--no-deps] [--yes]
 
 set -euo pipefail
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
-
-info()    { echo -e "${CYAN}[*]${RESET} $*"; }
-ok()      { echo -e "${GREEN}[✓]${RESET} $*"; }
-warn()    { echo -e "${YELLOW}[!]${RESET} $*"; }
-fail()    { echo -e "${RED}[✗]${RESET} $*"; exit 1; }
-heading() { echo -e "\n${BOLD}$*${RESET}"; }
-
-[[ "$EUID" -ne 0 ]] && fail "Run as root or with sudo"
-
-if [[ -f /etc/os-release ]]; then
-  . /etc/os-release
-  DISTRO_ID="${ID,,}"
-  if [[ ! "$DISTRO_ID" =~ ^(ubuntu|debian)$ ]]; then
-    fail "Control plane requires Ubuntu or Debian. Detected: $DISTRO_ID"
-  fi
-else
-  fail "Cannot detect OS — /etc/os-release missing"
-fi
-
-CA_DIR="/opt/ca"
-BIN_DIR="/usr/local/bin"
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREFIX="/opt/ca-control-plane"
+BIN_LINK="/usr/bin/ca"
+LEGACY_LINK="/usr/local/bin/ca"
 STEP_VERSION="0.28.7"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CRON_FILE="/etc/cron.d/ca-renewal"
-LOG_FILE="$CA_DIR/logs/renewal.log"
+declare -A STEP_SHA256=(
+  [amd64]="52e586351a2e05342a53fbaa9f91ce7b11622872a8a7a68ec27e9198d2d03460"
+  [arm64]="6f095e707217e1ee56730bfdb1aef0b4003f5ad15f02b728a5d10b7e9c23e4cf"
+)
 
-# Copy code into $CA_DIR. Old command files are removed first so commands
-# dropped in a release cannot linger and be run by mistake.
-install_cli_files() {
-  mkdir -p "$CA_DIR"/{commands,lib/remote}
-  rm -f "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
-  cp "$SCRIPT_DIR/ca"                "$CA_DIR/ca"
-  cp "$SCRIPT_DIR/commands/"*.sh     "$CA_DIR/commands/"
-  cp "$SCRIPT_DIR/lib/"*.sh          "$CA_DIR/lib/"
-  cp "$SCRIPT_DIR/lib/remote/"*.sh   "$CA_DIR/lib/remote/"
-  chmod 755 "$CA_DIR/ca" "$CA_DIR/commands" "$CA_DIR/lib" "$CA_DIR/lib/remote"
-  chmod 644 "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
-  ln -sfn "$CA_DIR/ca" "$BIN_DIR/ca"
-}
-
-# ── Existing install: update CLI files only, never re-initialise the CA ─────
-if [[ -f "$CA_DIR/config/ca.conf" ]]; then
-  heading "Existing CA found at $CA_DIR"
-  echo "  Updating CLI files only. The CA, keys, registry and cron are left untouched."
-  install_cli_files
-  mkdir -p "$CA_DIR/run" && chmod 700 "$CA_DIR/run"
-  if ! grep -q '^CA_CHAIN=' "$CA_DIR/config/ca.conf"; then
-    warn "ca.conf has no CA_CHAIN — renew will push CA_CERT as root_ca.crt"
-  fi
-  command -v flock &>/dev/null || apt-get install -y -q util-linux
-  ok "CLI updated to $("$CA_DIR/ca" --version)"
-  echo "  Nodes enrolled before v0.2 get their SSH host key pinned on first contact."
-  echo "  To pin them all now (after checking fingerprints): ca node pin --all"
-  exit 0
-fi
-
-echo ""
-echo -e "${BOLD}╔══════════════════════════════════════════════════════╗${RESET}"
-echo -e "${BOLD}║         CA Control Plane Installer                   ║${RESET}"
-echo -e "${BOLD}╚══════════════════════════════════════════════════════╝${RESET}"
-echo ""
-
-heading "Step 1 — Dependencies"
-
-info "Updating apt..."
-apt-get update -q
-
-info "Installing required packages..."
-apt-get install -y -q \
-  curl \
-  jq \
-  sshpass \
-  openssl \
-  openssh-client \
-  util-linux \
-  bsdextrautils
-
-ok "Dependencies installed"
-
-if command -v step &>/dev/null; then
-  ok "step CLI already installed: $(step version 2>/dev/null | head -1)"
-else
-  info "Installing step CLI v${STEP_VERSION}..."
-
-  ARCH="$(uname -m)"
-  case "$ARCH" in
-    x86_64)  STEP_ARCH="amd64" ;;
-    aarch64) STEP_ARCH="arm64" ;;
-    *) fail "Unsupported architecture: $ARCH" ;;
+INSTALL_DEPS=true
+for a in "$@"; do
+  case "$a" in
+    --no-deps) INSTALL_DEPS=false ;;
+    --yes|-y)  ;;   # accepted for scripts; the installer never prompts
+    --help|-h) sed -n '2,15p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $a" >&2; exit 64 ;;
   esac
-
-  STEP_URL="https://dl.smallstep.com/gh-release/cli/gh-release-header/v${STEP_VERSION}/step_linux_${STEP_VERSION}_${STEP_ARCH}.tar.gz"
-  curl -fsSL "$STEP_URL" -o /tmp/step.tar.gz
-  tar xzf /tmp/step.tar.gz -C /tmp
-  cp "/tmp/step_${STEP_VERSION}/bin/step" "$BIN_DIR/step"
-  chmod +x "$BIN_DIR/step"
-  ln -sf "$BIN_DIR/step" "$BIN_DIR/step-cli" 2>/dev/null || true
-  rm -rf /tmp/step.tar.gz "/tmp/step_${STEP_VERSION}"
-
-  ok "step CLI installed: $(step version 2>/dev/null | head -1)"
-fi
-
-heading "Step 2 — CA Identity"
-
-echo ""
-echo "  Configure your Certificate Authority identity."
-echo "  This is used in all issued certificates and the CA banner."
-echo ""
-
-while true; do
-  read -rp "  Datacenter / CA name (e.g. SkillHive Datacenter): " CA_NAME
-  [[ -n "$CA_NAME" ]] && break
-  warn "Name cannot be empty"
 done
 
-while true; do
-  HOST_DOMAIN="$(hostname -d 2>/dev/null || true)"
-  DEFAULT_DNS="ca.${HOST_DOMAIN:-internal}"
-  read -rp "  CA internal DNS hostname [$DEFAULT_DNS]: " CA_DNS
-  CA_DNS="${CA_DNS:-$DEFAULT_DNS}"
-  [[ -n "$CA_DNS" ]] && break
-done
-
-read -rp "  CA listening port [9000]: " CA_PORT
-CA_PORT="${CA_PORT:-9000}"
-
-while true; do
-  read -rp "  Provisioner email (admin contact): " CA_PROVISIONER
-  [[ "$CA_PROVISIONER" =~ ^[^@]+@[^@]+\.[^@]+$ ]] && break
-  warn "Enter a valid email address"
-done
-
-echo ""
-echo "  Set a passphrase to encrypt the root CA key."
-echo "  This is the single most sensitive secret in your infrastructure."
-echo "  Store it somewhere safe (password manager, offline)."
-echo ""
-while true; do
-  read -rsp "  Root CA key passphrase: " CA_PASSPHRASE; echo ""
-  read -rsp "  Confirm passphrase:      " CA_PASSPHRASE2; echo ""
-  [[ "$CA_PASSPHRASE" == "$CA_PASSPHRASE2" ]] && break
-  warn "Passphrases do not match — try again"
-done
-
-echo ""
-read -rp "  Daily renewal hour in UTC [3] (0-23): " RENEW_HOUR
-RENEW_HOUR="${RENEW_HOUR:-3}"
-if ! [[ "$RENEW_HOUR" =~ ^[0-9]+$ ]] || (( RENEW_HOUR > 23 )); then
-  warn "Invalid hour — defaulting to 3"
-  RENEW_HOUR=3
-fi
-
-echo ""
-echo "  ┌─────────────────────────────────────────────────┐"
-echo "  │  CA Name:       $CA_NAME"
-echo "  │  DNS:           $CA_DNS"
-echo "  │  Port:          $CA_PORT"
-echo "  │  Provisioner:   $CA_PROVISIONER"
-echo "  │  Renewal cron:  daily at ${RENEW_HOUR}:00 UTC"
-echo "  └─────────────────────────────────────────────────┘"
-echo ""
-read -rp "  Proceed with installation? [Y/n] " confirm
-[[ "$confirm" =~ ^[Nn]$ ]] && echo "Aborted." && exit 0
-
-heading "Step 3 — Directory Structure"
-
-info "Creating CA directory structure at $CA_DIR..."
-
-mkdir -p "$CA_DIR"/{commands,lib,config,keys,logs,run}
-chmod 700 "$CA_DIR"
-chmod 700 "$CA_DIR/keys"
-chmod 700 "$CA_DIR/config"
-chmod 755 "$CA_DIR/commands"
-chmod 755 "$CA_DIR/lib"
-chmod 755 "$CA_DIR/logs"
-chmod 700 "$CA_DIR/run"
-
-[[ ! -f "$CA_DIR/config/nodes.json" ]] && echo '{"nodes":[],"routes":[]}' > "$CA_DIR/config/nodes.json"
-touch "$CA_DIR/config/known_hosts"
-chmod 600 "$CA_DIR/config/nodes.json"
-
-ok "Directory structure ready"
-
-heading "Step 4 — Install CLI Files"
-
-info "Copying CLI files..."
-
-install_cli_files
-
-ok "CLI installed to $BIN_DIR/ca"
-
-heading "Step 5 — Initialise Step CA"
-
-info "Initialising CA: '$CA_NAME'..."
-echo ""
-
-PASS_TMP=$(mktemp)
-echo "$CA_PASSPHRASE" > "$PASS_TMP"
-chmod 600 "$PASS_TMP"
-
-step ca init \
-  --name          "$CA_NAME" \
-  --dns           "$CA_DNS" \
-  --address       ":${CA_PORT}" \
-  --provisioner   "$CA_PROVISIONER" \
-  --password-file "$PASS_TMP"
-
-echo ""
-ok "CA initialised"
-
-heading "Step 6 — Encrypt and Secure Root CA Key"
-
-ROOT_CA_KEY="$HOME/.step/secrets/root_ca_key"
-ROOT_CA_CERT="$HOME/.step/certs/root_ca.crt"
-ENCRYPTED_KEY="$CA_DIR/keys/root_ca_key.enc"
-CA_PASS_FILE="$CA_DIR/config/ca_pass.txt"
-
-info "Encrypting root CA key with AES-256-CBC..."
-
-openssl enc -aes-256-cbc -pbkdf2 -iter 600000 \
-  -in  "$ROOT_CA_KEY" \
-  -out "$ENCRYPTED_KEY" \
-  -pass "file:$PASS_TMP"
-
-chmod 600 "$ENCRYPTED_KEY"
-
-cp "$PASS_TMP" "$CA_PASS_FILE"
-chmod 600 "$CA_PASS_FILE"
-chown root:root "$CA_PASS_FILE"
-
-if openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d \
-  -in "$ENCRYPTED_KEY" -pass "file:$CA_PASS_FILE" > /dev/null 2>&1; then
-  ok "Encryption verified — key decrypts successfully"
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  RED=$'\033[0;31m' GREEN=$'\033[0;32m' YELLOW=$'\033[1;33m' CYAN=$'\033[0;36m' BOLD=$'\033[1m' RESET=$'\033[0m'
 else
-  fail "Encryption verification failed — do not proceed"
+  RED="" GREEN="" YELLOW="" CYAN="" BOLD="" RESET=""
 fi
+info()    { echo "${CYAN}[*]${RESET} $*"; }
+ok()      { echo "${GREEN}[✓]${RESET} $*"; }
+warn()    { echo "${YELLOW}[!]${RESET} $*" >&2; }
+fail()    { echo "${RED}[✗]${RESET} $*" >&2; exit 1; }
+heading() { echo ""; echo "${BOLD}$*${RESET}"; }
 
-# Shred the plaintext temp passphrase file
-shred -u "$PASS_TMP" 2>/dev/null || rm -f "$PASS_TMP"
+VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$SRC_DIR/lib/core.sh")"
+[[ -n "$VERSION" ]] || fail "Cannot read CA_VERSION from $SRC_DIR/lib/core.sh"
+RELEASE_DIR="$PREFIX/releases/$VERSION"
 
-# Warn about plaintext key still in step's default location
-warn "The plaintext root_ca_key still exists at: $ROOT_CA_KEY"
-warn "The encrypted copy is at: $ENCRYPTED_KEY"
 echo ""
-read -rp "  Shred the plaintext key now? (recommended) [Y/n] " shred_confirm
-if [[ ! "$shred_confirm" =~ ^[Nn]$ ]]; then
-  shred -u "$ROOT_CA_KEY" 2>/dev/null || rm -f "$ROOT_CA_KEY"
-  ok "Plaintext key shredded"
-  warn "Renewal will decrypt from $ENCRYPTED_KEY automatically"
-  warn "If you lose the passphrase, the CA cannot sign new certs"
+echo "${BOLD}CA Control Plane installer — v$VERSION${RESET}"
+
+# ── Preflight ───────────────────────────────────────────────────────────────
+heading "Preflight"
+
+[[ "$EUID" -eq 0 ]] || fail "Run as root: sudo bash install.sh"
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || fail "bash >= 4.4 required (found $BASH_VERSION)"
+
+PKG=""
+if   command -v apt-get >/dev/null 2>&1; then PKG=apt
+elif command -v dnf     >/dev/null 2>&1; then PKG=dnf
+elif command -v pacman  >/dev/null 2>&1; then PKG=pacman
+fi
+# Subshell: os-release defines VERSION, which must not clobber ours
+OS_NAME="$( (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}") || true)"
+ok "OS: ${OS_NAME:-unknown} (package manager: ${PKG:-none})"
+
+SYSTEMD=false
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  SYSTEMD=true
+  ok "systemd $(systemctl --version | awk 'NR==1{print $2}')"
 else
-  warn "Plaintext key kept at $ROOT_CA_KEY — consider securing it"
+  warn "systemd is not running (container?) — units are installed but nothing is enabled"
 fi
 
-cat > "$CA_DIR/config/ca.conf" << CONF
-CA_NAME="$CA_NAME"
-CA_DNS="$CA_DNS"
-CA_PORT="$CA_PORT"
-CA_PROVISIONER="$CA_PROVISIONER"
-CA_CERT="$ROOT_CA_CERT"
-CA_CHAIN="$ROOT_CA_CERT"
-CA_KEY_ENC="$ENCRYPTED_KEY"
-CA_PASS_FILE="$CA_PASS_FILE"
-LOCAL_CERT_DIR="/etc/certs"
-REMOTE_CERT_DIR="/etc/certs"
-CONF
+if [[ "$SYSTEMD" == true ]] && command -v timedatectl >/dev/null 2>&1; then
+  if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; then
+    ok "Clock synchronised (NTP)"
+  else
+    warn "Clock is not NTP-synchronised. Short-lived certificates need accurate time:"
+    warn "  enable chrony or systemd-timesyncd before going to production"
+  fi
+fi
 
-chmod 600 "$CA_DIR/config/ca.conf"
-ok "CA config written to $CA_DIR/config/ca.conf"
+avail_mb="$(df -Pm /opt 2>/dev/null | awk 'NR==2{print $4}')"
+[[ -n "$avail_mb" && "$avail_mb" -lt 100 ]] && fail "Less than 100 MB free under /opt"
 
-heading "Step 7 — Configure Cron for Automatic Renewal"
+# ── Dependencies ────────────────────────────────────────────────────────────
+heading "Dependencies"
 
-info "Writing cron job for daily renewal at ${RENEW_HOUR}:00 UTC..."
+if [[ "$INSTALL_DEPS" == true ]]; then
+  case "$PKG" in
+    apt)
+      DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+        jq openssh-client openssl sshpass util-linux bsdextrautils curl ca-certificates >/dev/null ;;
+    dnf)
+      dnf install -y -q jq openssh-clients openssl util-linux curl ca-certificates >/dev/null
+      dnf install -y -q sshpass >/dev/null 2>&1 || warn "sshpass not found — enable EPEL (dnf install epel-release) for node enrollment" ;;
+    pacman)
+      pacman -S --noconfirm --needed jq openssh openssl sshpass util-linux curl ca-certificates >/dev/null ;;
+    *) warn "No supported package manager — install jq, openssh client, openssl, sshpass, util-linux yourself" ;;
+  esac
+fi
 
-JITTER=$((RANDOM % 30))
+missing=()
+for c in jq ssh ssh-keygen ssh-keyscan openssl flock setpriv column timeout curl; do
+  command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+done
+(( ${#missing[@]} == 0 )) || fail "Missing commands: ${missing[*]}"
+command -v sshpass >/dev/null 2>&1 || warn "sshpass missing — needed only to enroll nodes"
+ok "Base tools present"
 
-cat > "$CRON_FILE" << CRON
+if command -v step >/dev/null 2>&1; then
+  ok "step CLI: $(step version 2>/dev/null | head -1)"
+else
+  case "$(uname -m)" in
+    x86_64)  STEP_ARCH=amd64 ;;
+    aarch64) STEP_ARCH=arm64 ;;
+    *) fail "Unsupported architecture for step: $(uname -m)" ;;
+  esac
+  info "Installing step CLI v$STEP_VERSION ($STEP_ARCH), checksum-pinned..."
+  tmpd="$(mktemp -d)"
+  trap 'rm -rf "$tmpd"' EXIT
+  curl -fsSL -o "$tmpd/step.tgz" \
+    "https://dl.smallstep.com/gh-release/cli/gh-release-header/v${STEP_VERSION}/step_linux_${STEP_VERSION}_${STEP_ARCH}.tar.gz"
+  echo "${STEP_SHA256[$STEP_ARCH]}  $tmpd/step.tgz" | sha256sum -c --quiet - \
+    || fail "step download does not match the pinned SHA-256 — refusing to install it"
+  tar -xzf "$tmpd/step.tgz" -C "$tmpd"
+  install -m 755 "$tmpd/step_${STEP_VERSION}/bin/step" /usr/local/bin/step
+  ok "step CLI installed: $(/usr/local/bin/step version 2>/dev/null | head -1)"
+fi
 
-SHELL=/bin/bash
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+# ── Code ────────────────────────────────────────────────────────────────────
+heading "Install v$VERSION"
 
-${JITTER} ${RENEW_HOUR} * * * root $BIN_DIR/ca renew --all >> $LOG_FILE 2>&1
-CRON
+mkdir -p "$PREFIX/releases"
+staging="$PREFIX/releases/.$VERSION.new"
+rm -rf "$staging"
+mkdir -p "$staging"
+cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$staging/"
+[[ -f "$SRC_DIR/README.md" ]] && cp "$SRC_DIR/README.md" "$staging/"
+chown -R root:root "$staging"
+find "$staging" -type d -exec chmod 755 {} +
+find "$staging" -type f -exec chmod 644 {} +
+chmod 755 "$staging/ca" "$staging/install.sh" "$staging/node/install.sh" "$staging/packaging/"*.sh 2>/dev/null || true
+rm -rf "$RELEASE_DIR"
+mv "$staging" "$RELEASE_DIR"
 
-chmod 644 "$CRON_FILE"
-ok "Cron job written to $CRON_FILE"
-ok "Renewal scheduled: daily at ${RENEW_HOUR}:${JITTER} UTC"
+# Flip `current` atomically; remember what it pointed at for `ca upgrade --rollback`
+prev="$(readlink "$PREFIX/current" 2>/dev/null || true)"
+if [[ -n "$prev" && "$prev" != "releases/$VERSION" ]]; then
+  ln -sfn "$prev" "$PREFIX/previous"
+fi
+ln -sfn "releases/$VERSION" "$PREFIX/current.new"
+mv -T "$PREFIX/current.new" "$PREFIX/current"
+ln -sfn "$PREFIX/current/ca" "$BIN_LINK"
+# v0.1/0.2 put the CLI in /usr/local/bin (earlier in PATH, used by their cron line)
+if [[ -L "$LEGACY_LINK" || -e "$LEGACY_LINK" ]]; then
+  ln -sfn "$PREFIX/current/ca" "$LEGACY_LINK"
+fi
+ok "Release $RELEASE_DIR is current; $BIN_LINK → $PREFIX/current/ca"
 
-heading "Step 8 — Finalise Permissions"
+# ── System integration ──────────────────────────────────────────────────────
+heading "System integration"
 
-chown -R root:root "$CA_DIR"
-chmod 700 "$CA_DIR/keys"
-chmod 600 "$CA_DIR/keys/"* 2>/dev/null || true
-chmod 700 "$CA_DIR/config"
-chmod 600 "$CA_DIR/config/"*
-chmod 644 "$CA_DIR/commands/"*.sh "$CA_DIR/lib/"*.sh "$CA_DIR/lib/remote/"*.sh
-chmod 700 "$CA_DIR/run"
+install -D -m 644 "$SRC_DIR/packaging/sysusers.d/ca-control-plane.conf" /etc/sysusers.d/ca-control-plane.conf
+install -D -m 644 "$SRC_DIR/packaging/tmpfiles.d/ca-control-plane.conf" /etc/tmpfiles.d/ca-control-plane.conf
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.service" /etc/systemd/system/ca-renew.service
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/system/ca-renew.timer
 
-ok "Permissions locked down"
+if command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers /etc/sysusers.d/ca-control-plane.conf
+elif ! id ca >/dev/null 2>&1; then
+  useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin --comment "CA control plane" ca
+fi
+id ca >/dev/null 2>&1 || fail "Could not create the 'ca' system user"
+ok "System user: $(id ca)"
 
-heading "Done"
+# Renewals run as 'ca', so step must be executable by it. Installers before
+# v0.3 used a bare `chmod +x`, which honours the umask and can leave step 0700.
+STEP_BIN="$(command -v step || true)"
+if [[ -n "$STEP_BIN" ]] && ! setpriv --reuid=ca --regid=ca --clear-groups "$STEP_BIN" version >/dev/null 2>&1; then
+  if [[ -f "$STEP_BIN" && ! -L "$STEP_BIN" && "$STEP_BIN" == /usr/local/bin/* ]]; then
+    old_mode="$(stat -c %a "$STEP_BIN" 2>/dev/null || echo "?")"
+    chmod 755 "$STEP_BIN"
+    ok "Made $STEP_BIN executable for the ca user (was $old_mode)"
+  else
+    warn "$STEP_BIN is not executable by the 'ca' user — renewals will fail until that is fixed"
+  fi
+fi
 
+if command -v systemd-tmpfiles >/dev/null 2>&1 && [[ "$SYSTEMD" == true ]]; then
+  systemd-tmpfiles --create /etc/tmpfiles.d/ca-control-plane.conf
+else
+  install -d -m 750 -o root -g ca /etc/ca
+  install -d -m 700 -o ca -g ca /var/lib/ca /run/ca
+fi
+ok "Directories: /etc/ca /var/lib/ca /run/ca"
+
+if [[ "$SYSTEMD" == true ]]; then
+  systemctl daemon-reload
+  ok "Units installed: ca-renew.service, ca-renew.timer"
+fi
+
+# ── What next ───────────────────────────────────────────────────────────────
+heading "Done — ca v$VERSION"
 echo ""
-echo -e "${BOLD}╔══════════════════════════════════════════════════════════════╗${RESET}"
-echo -e "${BOLD}║  CA Control Plane Ready                                      ║${RESET}"
-echo -e "${BOLD}╚══════════════════════════════════════════════════════════════╝${RESET}"
-echo ""
-echo "  CA Name:         $CA_NAME"
-echo "  CA DNS:          $CA_DNS"
-echo "  Root cert:       $ROOT_CA_CERT"
-echo "  Encrypted key:   $ENCRYPTED_KEY"
-echo "  Pass file:       $CA_PASS_FILE"
-echo "  Registry:        $CA_DIR/config/nodes.json"
-echo "  Renewal cron:    daily at ${RENEW_HOUR}:${JITTER} UTC → $LOG_FILE"
-echo ""
-echo "  Next steps:"
-echo ""
-echo "  1. On each node, run the node installer (node/install.sh in this repo)"
-echo "  2. Enroll it with the values it prints:"
-echo "       ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>"
-echo "  3. Add a service and a route, then issue certs:"
-echo "       ca service add nginx --node <name> --reload 'sudo /usr/bin/systemctl reload nginx'"
-echo "       ca route add <route> --domain <d> --outreach <node> --app <node> --app-ip <ip>"
-echo "       ca renew --route <route>"
-echo "  4. Check status anytime: ca status"
-echo ""
-echo "  This source checkout is no longer needed: $SCRIPT_DIR"
-echo -e "  ${YELLOW}Keep the CA passphrase stored safely offline.${RESET}"
-echo -e "  ${YELLOW}It is the only thing that can sign new certificates.${RESET}"
+if [[ -f /etc/ca/ca.conf ]]; then
+  echo "  Existing CA in /etc/ca + /var/lib/ca: updated in place, nothing else changed."
+  [[ "$SYSTEMD" == true ]] && echo "  Timer: $(systemctl is-enabled ca-renew.timer 2>/dev/null || echo disabled)"
+elif [[ -f /opt/ca/config/ca.conf ]]; then
+  echo "  A v0.1/0.2 CA was found in /opt/ca. It keeps working with this release"
+  echo "  (its cron job now runs v$VERSION). Move it to the new layout when ready:"
+  echo ""
+  echo "    sudo ca migrate --layout --dry-run"
+  echo "    sudo ca migrate --layout"
+else
+  echo "  Create the CA:"
+  echo ""
+  echo "    sudo ca init --name \"<your datacenter>\""
+fi
 echo ""

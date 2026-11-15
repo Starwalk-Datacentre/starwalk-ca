@@ -2,9 +2,11 @@
 # lib/core.sh — shared runtime for every ca command:
 # paths, safe config loading, output, exit codes, validation, confirmation.
 #
-# Code and data live apart: CA_CODE_DIR is wherever this checkout/install is,
-# CA_HOME is the data directory (config, keys, registry). Tests point CA_HOME
-# at a temp dir and run the code straight from the repo.
+# Code and data live apart. CA_CODE_DIR is wherever this release is installed;
+# data follows one of three layouts (see core_resolve_layout):
+#   fhs     /etc/ca (config) · /var/lib/ca (state, secrets) · /run/ca (runtime)
+#   legacy  /opt/ca — v0.1/0.2 installs; keeps working until `ca migrate --layout`
+#   single  everything under $CA_HOME — tests and development
 
 # Globals here are read by the other libs and commands.
 # shellcheck disable=SC2034
@@ -12,15 +14,48 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.2.0"
+CA_VERSION="0.3.0"
 
-: "${CA_HOME:=/opt/ca}"
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-CA_CONFIG_DIR="$CA_HOME/config"
-CA_CONF="${CA_CONF:-$CA_CONFIG_DIR/ca.conf}"
-CA_KEYS_DIR="${CA_KEYS_DIR:-$CA_HOME/keys}"
-CA_RUN_DIR="${CA_RUN_DIR:-$CA_HOME/run}"
-CA_KNOWN_HOSTS="${CA_KNOWN_HOSTS:-$CA_CONFIG_DIR/known_hosts}"
+: "${CA_ETC_DIR:=/etc/ca}"
+: "${CA_STATE_DIR:=/var/lib/ca}"
+: "${CA_LEGACY_DIR:=/opt/ca}"
+: "${CA_USER:=ca}"
+
+core_resolve_layout() {
+  if [[ -n "${CA_HOME:-}" ]]; then
+    CA_LAYOUT=single
+  elif [[ -f "$CA_ETC_DIR/ca.conf" ]]; then
+    CA_LAYOUT=fhs
+  elif [[ -f "$CA_LEGACY_DIR/config/ca.conf" ]]; then
+    CA_LAYOUT=legacy CA_HOME="$CA_LEGACY_DIR"
+  else
+    CA_LAYOUT=fhs     # nothing set up yet: new installs use the FHS layout
+  fi
+
+  if [[ "$CA_LAYOUT" == fhs ]]; then
+    : "${CA_CONFIG_DIR:=$CA_ETC_DIR}"
+    : "${CA_DATA_DIR:=$CA_STATE_DIR}"
+    : "${CA_RUN_DIR:=/run/ca}"
+    : "${REGISTRY:=$CA_DATA_DIR/registry.json}"
+    : "${CA_KNOWN_HOSTS:=$CA_DATA_DIR/known_hosts}"
+    : "${CA_REGISTRY_LOCK:=$CA_RUN_DIR/registry.lock}"
+    : "${CA_RENEW_LOCK:=$CA_RUN_DIR/renew.lock}"
+  else
+    : "${CA_CONFIG_DIR:=$CA_HOME/config}"
+    : "${CA_DATA_DIR:=$CA_HOME}"
+    : "${CA_RUN_DIR:=$CA_HOME/run}"
+    : "${REGISTRY:=$CA_CONFIG_DIR/nodes.json}"
+    : "${CA_KNOWN_HOSTS:=$CA_CONFIG_DIR/known_hosts}"
+    : "${CA_REGISTRY_LOCK:=$CA_CONFIG_DIR/.registry.lock}"
+    : "${CA_RENEW_LOCK:=$CA_CONFIG_DIR/.renew.lock}"
+  fi
+  : "${CA_CONF:=$CA_CONFIG_DIR/ca.conf}"
+  : "${CA_KEYS_DIR:=$CA_DATA_DIR/keys}"
+  : "${CA_CREDSTORE:=$CA_CONFIG_DIR/credstore/ca-pass.cred}"
+  REGISTRY_LOCK="${REGISTRY_LOCK:-$CA_REGISTRY_LOCK}"
+}
+core_resolve_layout
 
 # ── Exit codes (stable, documented in `ca help`) ────────────────────────────
 EX_OK=0          # success
@@ -104,7 +139,7 @@ require_cmd() {
 # known keys are accepted, so a tampered config cannot run code as root.
 CA_CONFIG_KEYS=(
   CA_NAME CA_DNS CA_PORT CA_PROVISIONER
-  CA_CERT CA_CHAIN CA_KEY_ENC CA_PASS_FILE
+  CA_CERT CA_CHAIN CA_KEY_ENC CA_PASS_FILE CA_PASS_STORE
   LOCAL_CERT_DIR REMOTE_CERT_DIR
 )
 
@@ -129,7 +164,7 @@ core_load_config() {
 
   # Installs before v0.1.1 never wrote CA_CHAIN: nodes get the signing cert.
   CA_CHAIN="${CA_CHAIN:-${CA_CERT:-}}"
-  LOCAL_CERT_DIR="${LOCAL_CERT_DIR:-$CA_HOME/issued}"
+  LOCAL_CERT_DIR="${LOCAL_CERT_DIR:-$CA_DATA_DIR/issued}"
   REMOTE_CERT_DIR="${REMOTE_CERT_DIR:-/etc/certs}"
 }
 
@@ -155,5 +190,88 @@ confirm() {
 }
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+# read_secret <path> — first line of a secret file. "/dev/fd/N" means an
+# descriptor root opened and handed down (see core_privilege_gate): read it
+# directly, because re-opening /dev/fd/N re-checks permissions and fails.
+read_secret() {
+  local path="$1" line=""
+  if [[ "$path" =~ ^/dev/fd/([0-9]+)$ ]]; then
+    IFS= read -r line <&"${BASH_REMATCH[1]}" || [[ -n "$line" ]] || return 1
+  else
+    [[ -r "$path" ]] || return 1
+    IFS= read -r line < "$path" || [[ -n "$line" ]] || return 1
+  fi
+  printf '%s' "$line"
+}
+
+# core_ca_passphrase — the CA key passphrase, from (in order):
+#   $CA_PASS_FD                   handed down by root (systemd-creds decrypt)
+#   $CREDENTIALS_DIRECTORY/ca-pass  inside ca-renew.service (LoadCredentialEncrypted)
+#   CA_PASS_FILE                  plain 0600 file (fallback store)
+core_ca_passphrase() {
+  if [[ -n "${CA_PASS_FD:-}" ]]; then
+    read_secret "/dev/fd/$CA_PASS_FD" && return 0
+  fi
+  if [[ -n "${CREDENTIALS_DIRECTORY:-}" && -r "$CREDENTIALS_DIRECTORY/ca-pass" ]]; then
+    read_secret "$CREDENTIALS_DIRECTORY/ca-pass" && return 0
+  fi
+  if [[ -n "${CA_PASS_FILE:-}" ]]; then
+    read_secret "$CA_PASS_FILE" && return 0
+  fi
+  if [[ "${CA_PASS_STORE:-}" == systemd-creds ]]; then
+    err "The CA passphrase is sealed with systemd-creds: run as root (sudo ca ...) or via ca-renew.service"
+  fi
+  return 1
+}
+
+# ── Privileges ──────────────────────────────────────────────────────────────
+# In the FHS layout the CA's state belongs to the unprivileged '$CA_USER'
+# account. Root invocations of ordinary commands re-exec as that user, after
+# opening anything only root can read (--pass-file, the systemd-creds sealed
+# passphrase) and handing it down as an inherited descriptor.
+CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall "
+
+core_privilege_gate() {
+  [[ "$CA_LAYOUT" == fhs ]] || return 0
+  [[ -n "${CA_PRIV_DROPPED:-}" ]] && return 0
+  local cmd="${1:-}" uid
+  uid="$(id -u)"
+
+  if [[ "$CA_ROOT_COMMANDS" == *" $cmd "* ]]; then
+    (( uid == 0 )) || die "$EX_PRECOND" "'ca $cmd' must run as root: sudo ca $cmd"
+    return 0
+  fi
+  case "$cmd" in ""|help|--help|-h|version|--version|-v) return 0 ;; esac
+  [[ "$(id -un)" == "$CA_USER" ]] && return 0
+  (( uid == 0 )) || die "$EX_PRECOND" "Run ca as root (sudo ca $cmd ...) or as the '$CA_USER' user"
+  id "$CA_USER" >/dev/null 2>&1 || die "$EX_PRECOND" "System user '$CA_USER' is missing — re-run install.sh"
+  command -v setpriv >/dev/null 2>&1 || die "$EX_PRECOND" "setpriv (util-linux) is required"
+
+  local args=() a fd want_pass=false
+  for a in "$@"; do
+    if [[ "$want_pass" == true ]]; then
+      exec {fd}<"$a" || die "$EX_USAGE" "Cannot read --pass-file $a"
+      args+=("/dev/fd/$fd"); want_pass=false; continue
+    fi
+    case "$a" in
+      --pass-file)   want_pass=true; args+=("$a") ;;
+      --pass-file=*) exec {fd}<"${a#*=}" || die "$EX_USAGE" "Cannot read ${a}"
+                     args+=("--pass-file=/dev/fd/$fd") ;;
+      *)             args+=("$a") ;;
+    esac
+  done
+
+  if [[ "$cmd" == renew && -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
+    exec {fd}< <(systemd-creds decrypt --name=ca-pass "$CA_CREDSTORE" - 2>/dev/null)
+    export CA_PASS_FD="$fd"
+  fi
+
+  export CA_PRIV_DROPPED=1
+  exec setpriv --reuid="$CA_USER" --regid="$CA_USER" --init-groups --inh-caps=-all \
+    env HOME="$CA_DATA_DIR" USER="$CA_USER" LOGNAME="$CA_USER" \
+    "$CA_CODE_DIR/ca" "${args[@]}"
+}
 
 core_init_colors

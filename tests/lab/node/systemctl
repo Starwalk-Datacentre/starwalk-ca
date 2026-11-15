@@ -5,7 +5,12 @@ case "$action" in
   reload|restart)
     case "$unit" in
       nginx)    nginx -t -q && { nginx -s reload 2>/dev/null || nginx; } ;;
-      ssh|sshd) /usr/sbin/sshd -t && kill -HUP "$(cat /run/sshd.pid)" ;;
+      ssh|sshd)
+        /usr/sbin/sshd -t || exit 1
+        # sshd re-execs on SIGHUP and rewrites its pid file: a reload followed
+        # straight away by a restart must wait for the new pid to appear
+        for _ in $(seq 50); do [ -s /run/sshd.pid ] && break; sleep 0.1; done
+        kill -HUP "$(cat /run/sshd.pid)" ;;
       *) echo "shim: unknown unit $unit" >&2; exit 5 ;;
     esac ;;
   is-active)

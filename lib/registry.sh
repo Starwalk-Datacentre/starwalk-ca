@@ -10,14 +10,12 @@
 [[ -n "${_CA_REGISTRY_LOADED:-}" ]] && return 0
 _CA_REGISTRY_LOADED=1
 
-: "${CA_HOME:=/opt/ca}"
-REGISTRY="${REGISTRY:-$CA_HOME/config/nodes.json}"
-REGISTRY_LOCK="${REGISTRY_LOCK:-$CA_HOME/config/.registry.lock}"
+# REGISTRY and REGISTRY_LOCK come from core_resolve_layout (lib/core.sh)
 REGISTRY_LOCK_FD=""
 
 registry_require() {
   command -v jq >/dev/null 2>&1 || { err "jq is required"; exit "${EX_PRECOND:-3}"; }
-  [[ -f "$REGISTRY" ]] || { err "Registry not found: $REGISTRY — has install.sh been run?"; exit "${EX_PRECOND:-3}"; }
+  [[ -f "$REGISTRY" ]] || { err "Registry not found: $REGISTRY — create the CA first: sudo ca init"; exit "${EX_PRECOND:-3}"; }
   jq -e 'type == "object"' "$REGISTRY" >/dev/null 2>&1 \
     || { err "Registry is not valid JSON: $REGISTRY (backup: $REGISTRY.bak)"; exit "${EX_PRECOND:-3}"; }
 }
