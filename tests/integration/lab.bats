@@ -165,6 +165,14 @@ nginx -t -q && nginx -s reload'
   [[ "$output" == "app ok client=CN=web.lab.test"* ]]
   # A client without a certificate is turned away by the app
   [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:8443/')" = 400 ]
+  # ca init signs with the intermediate: nodes got leaf + intermediate, and traffic still flows
+  [ "$(cpca pki status --json | jq -r .signing)" = intermediate ]
+  [ "$(on node2 'grep -c "BEGIN CERTIFICATE" /etc/certs/app_web.crt')" -eq 2 ]
+}
+
+@test "renew --due leaves fresh certs alone" {
+  run cpca renew --due
+  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing is due"* ]]
 }
 
 @test "renewing again rotates the cert under live traffic" {

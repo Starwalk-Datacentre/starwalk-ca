@@ -4,9 +4,10 @@
 # install.sh only puts software on the machine; this creates the PKI:
 #   1. step ca init into $CA_DATA_DIR/pki (root + intermediate, passphrase-encrypted)
 #   2. the root key re-encrypted into keys/root_ca_key.enc, plaintext shredded
+#      (certs are signed by the intermediate; 'ca pki root export' takes the root key offline)
 #   3. the passphrase sealed with systemd-creds (or a 0600 file as fallback)
 #   4. /etc/ca/ca.conf, an empty registry, ownership for the 'ca' user
-#   5. ca-renew.timer enabled
+#   5. ca-renew.timer enabled (every 15 minutes; renews only what is due)
 
 cmd_init() {
   local NAME DNS PROVISIONER PASS_FILE PASS_STORE KEEP_ROOT NO_TIMER RENEW_AT
@@ -16,7 +17,7 @@ cmd_init() {
   cli_opt --provisioner      str   PROVISIONER "Admin contact e-mail (default: admin@<dns>)"
   cli_opt --passphrase-file  str   PASS_FILE   "File with the CA key passphrase (otherwise prompted twice)"
   cli_opt --passphrase-store str   PASS_STORE  "auto | systemd-creds | file" auto
-  cli_opt --renew-at         str   RENEW_AT    "Daily renewal time, HH:MM (UTC)" "03:00"
+  cli_opt --renew-at         str   RENEW_AT    "(deprecated, ignored) the timer runs every 15 minutes and renews what is due"
   cli_opt --keep-plaintext-root bool KEEP_ROOT "Keep step's plaintext root key (not recommended)"
   cli_opt --no-timer         bool  NO_TIMER    "Do not enable ca-renew.timer"
   cli_example "sudo ca init --name 'Starwalk Datacentre'"
@@ -24,7 +25,7 @@ cmd_init() {
   cli_parse "$@"
 
   [[ "$PASS_STORE" =~ ^(auto|systemd-creds|file)$ ]] || die "$EX_USAGE" "--passphrase-store must be auto, systemd-creds or file"
-  [[ "$RENEW_AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "$EX_USAGE" "--renew-at must be HH:MM (00:00–23:59)"
+  [[ -z "$RENEW_AT" ]] || warn "--renew-at is ignored: ca-renew.timer now runs every 15 minutes and renews only certs inside their renewal window"
   [[ "$NAME" == *[\"\$\`\\]* ]] && die "$EX_USAGE" "--name may not contain quotes, \$, backticks or backslashes"
 
   [[ "$CA_LAYOUT" == legacy ]] && die "$EX_PRECOND" "A v0.1/0.2 CA exists in $CA_LEGACY_DIR — move it with: sudo ca migrate --layout"
@@ -75,7 +76,7 @@ cmd_init() {
   say "  Provisioner:  $PROVISIONER"
   say "  State:        $CA_DATA_DIR"
   say "  Passphrase:   $PASS_STORE"
-  say "  Renewal:      daily at $RENEW_AT UTC$([[ "$NO_TIMER" == true || "$systemd" != true ]] && printf ' (timer not enabled)')"
+  say "  Renewal:      every 15 minutes, certs inside their renewal window$([[ "$NO_TIMER" == true || "$systemd" != true ]] && printf ' (timer not enabled)')"
   say ""
   confirm "Create this CA?" || { say "Aborted."; return 0; }
 
@@ -119,6 +120,13 @@ cmd_init() {
     shred -u "$root_key" 2>/dev/null || rm -f "$root_key"
   fi
   ok "Root key encrypted: $key_enc"
+  # certs are signed by the intermediate step made; the root only anchors trust
+  local int_cert="$CA_DATA_DIR/pki/certs/intermediate_ca.crt" int_key="$CA_DATA_DIR/pki/secrets/intermediate_ca_key" use_int=false
+  if [[ -f "$int_cert" && -f "$int_key" ]]; then
+    use_int=true
+  else
+    warn "step did not produce an intermediate CA — certs will be signed with the root key"
+  fi
 
   # ── 3. passphrase store ──
   local pass_file_line=""
@@ -142,6 +150,7 @@ cmd_init() {
     printf 'CA_NAME="%s"\nCA_DNS="%s"\nCA_PROVISIONER="%s"\n' "$NAME" "$DNS" "$PROVISIONER"
     printf 'CA_CERT="%s"\nCA_CHAIN="%s"\nCA_KEY_ENC="%s"\n' "$root_cert" "$root_cert" "$key_enc"
     printf 'CA_PASS_STORE="%s"\n' "$PASS_STORE"
+    [[ "$use_int" == true ]] && printf 'CA_INTERMEDIATE_CERT="%s"\nCA_INTERMEDIATE_KEY="%s"\n' "$int_cert" "$int_key"
     [[ -n "$pass_file_line" ]] && printf '%s\n' "$pass_file_line"
     printf 'LOCAL_CERT_DIR="%s"\nREMOTE_CERT_DIR="/etc/certs"\n' "$CA_DATA_DIR/issued"
   } > "$CA_CONF.tmp"
@@ -154,9 +163,8 @@ cmd_init() {
 
   # ── 5. timer ──
   if [[ "$NO_TIMER" != true && "$systemd" == true ]]; then
-    _init_timer_schedule "$RENEW_AT"
     systemctl daemon-reload
-    systemctl enable --now ca-renew.timer >/dev/null 2>&1 && ok "ca-renew.timer enabled (daily $RENEW_AT UTC)" \
+    systemctl enable --now ca-renew.timer >/dev/null 2>&1 && ok "ca-renew.timer enabled (every 15 minutes)" \
       || warn "Could not enable ca-renew.timer — is install.sh's unit installed?"
   fi
 
@@ -176,8 +184,12 @@ cmd_init() {
   Passphrase store:  $PASS_STORE
   Config:            $CA_CONF
 
+  Signing CA:        $([[ "$use_int" == true ]] && echo "intermediate (the root only anchors trust)" || echo "root")
+
   Keep the passphrase stored safely offline — and take a backup now:
     sudo ca backup --output /root/ca-$(date -u +%Y%m%d).cabackup
+  Then take the root key offline (it is not needed for renewals):
+    sudo ca pki root export --output <file on offline media> --remove
 
   Next: run node/install.sh on each node, then
     sudo ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>
@@ -204,15 +216,5 @@ _init_credential_dropin() {
 # Written by ca init: hands the sealed CA passphrase to the service only.
 [Service]
 LoadCredentialEncrypted=ca-pass:$CA_CREDSTORE
-DROPIN
-}
-
-_init_timer_schedule() {
-  mkdir -p /etc/systemd/system/ca-renew.timer.d
-  cat > /etc/systemd/system/ca-renew.timer.d/10-schedule.conf <<DROPIN
-# Written by ca init (--renew-at $1)
-[Timer]
-OnCalendar=
-OnCalendar=*-*-* $1:00 UTC
 DROPIN
 }

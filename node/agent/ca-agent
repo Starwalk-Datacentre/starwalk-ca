@@ -11,7 +11,8 @@
 #   stage <id>                    stdin: signed cert (+chain); checked against the staged key and
 #                                 the trust bundle, then staged as <id>.crt.tmp/.key.tmp
 #   trust                         stdin: CA bundle, staged as root_ca.crt.tmp
-#   activate <svc> <tpl> <id>...  install staged files, validate, reload, health; rollback on failure
+#   activate <svc> <tpl> [<id>...]  install staged files, validate, reload, health; rollback on failure
+#                                 (without ids: only the staged trust bundle goes live)
 #   rollback <svc> <tpl> <id>...  put the previous (.prev) files back and reload
 #   remove <id>                   delete a cert's files
 #   inventory [<svc>...]          certs on disk and service states
@@ -167,8 +168,11 @@ case "$verb" in
     svc="${args[0]:-}" tpl="${args[1]:-}"
     { valid_name "$svc" && valid_name "$tpl"; } || reply_err "bad service/template name" 64
     ids=("${args[@]:2}")
-    (( ${#ids[@]} )) || reply_err "no cert ids" 64
-    for id in "${ids[@]}"; do valid_id "$id" || reply_err "bad cert id: $id" 64; done
+    if (( ${#ids[@]} == 0 )); then
+      # 'activate <svc> <tpl>' alone puts a staged trust bundle live (ca trust push)
+      [[ "$verb" == activate && -f "$CERT_DIR/root_ca.crt.tmp" ]] || reply_err "no cert ids" 64
+    fi
+    for id in ${ids[@]+"${ids[@]}"}; do valid_id "$id" || reply_err "bad cert id: $id" 64; done
     f="$(tpl_file "$svc" "$tpl")" || reply_err "no service template for '$svc' ('$tpl') on this node — add $CONF_DIR/services/$svc.conf" 3
     fmt="$(conf_get "$f" format || echo separate)"
     km="$(conf_get "$f" key_mode || echo 0600)" cm="$(conf_get "$f" cert_mode || echo 0644)"
@@ -180,7 +184,7 @@ case "$verb" in
     [[ -n "$ROOT" ]] && CA_AGENT_SUDO=""   # tests: the root helper runs unprivileged
     [[ -n "$(conf_get "$f" owner || true)" ]] && export CA_AGENT_OWN=1
     [[ "$verb" == rollback ]] && export CA_ACTIVATE_MODE=rollback
-    exec bash "$AGENT_DIR/activate.sh" "$CERT_DIR" "$km" "$cm" "$fmt" "${validate:+@validate}" "@reload" "$health" "${ids[@]}"
+    exec bash "$AGENT_DIR/activate.sh" "$CERT_DIR" "$km" "$cm" "$fmt" "${validate:+@validate}" "@reload" "$health" ${ids[@]+"${ids[@]}"}
     ;;
 
   remove)

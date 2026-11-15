@@ -112,6 +112,24 @@ issue() {
   run agent "1 remove web"; [ "$status" -eq 0 ]; [ ! -e "$R/etc/certs/web.crt" ]; [ ! -e "$R/etc/certs/web.crt.prev" ]
 }
 
+@test "activate without cert ids puts only a staged trust bundle live" {
+  run agent "1 activate fake generic";  [ "$status" -eq 64 ]; [[ "$output" == *"no cert ids"* ]]   # nothing staged
+  agent "1 trust" < "$CAD/ca.crt" >/dev/null
+  run agent "1 activate fake generic"
+  [ "$status" -eq 0 ]; [[ "$output" == *"STEP|install|ok|trust bundle"* && "$output" == *"RESULT|ok|-"* ]]
+  cmp "$CAD/ca.crt" "$R/etc/certs/root_ca.crt"
+  run agent "1 rollback fake generic";  [ "$status" -eq 64 ]                                       # rollback always names certs
+  # a failing validate puts the old bundle back
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$BATS_TEST_TMPDIR/n.key" -out "$BATS_TEST_TMPDIR/n.crt" \
+    -subj "/CN=Next Root" -days 2 -addext basicConstraints=critical,CA:TRUE >/dev/null 2>&1
+  cat "$CAD/ca.crt" "$BATS_TEST_TMPDIR/n.crt" > "$BATS_TEST_TMPDIR/bundle.pem"
+  agent "1 trust" < "$BATS_TEST_TMPDIR/bundle.pem" >/dev/null
+  rm "$R/valid"
+  run agent "1 activate fake generic"
+  [ "$status" -ne 0 ]; [[ "$output" == *"RESULT|fail|validate"* ]]
+  cmp "$CAD/ca.crt" "$R/etc/certs/root_ca.crt"
+}
+
 @test "a service without a template on the node cannot be activated" {
   run agent "1 activate myapp generic x"
   [ "$status" -eq 3 ]; [[ "$output" == *"no reload command"* ]]

@@ -23,7 +23,7 @@
 set -u
 dir="$1" key_mode="$2" cert_mode="$3" format="$4" validate="$5" reload="$6" health="$7"
 shift 7
-ids=("$@")
+ids=("$@")     # may be empty: then only a staged trust bundle (root_ca.crt.tmp) goes live
 mode="${CA_ACTIVATE_MODE:-install}"
 PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
@@ -124,7 +124,7 @@ install_all() {
   if [[ -f "$dir/root_ca.crt.tmp" ]]; then
     chmod 0644 "$dir/root_ca.crt.tmp" && mv -f "$dir/root_ca.crt.tmp" "$dir/root_ca.crt" || return 1
   fi
-  if [[ -n "${CA_AGENT_OWN:-}" ]]; then
+  if [[ -n "${CA_AGENT_OWN:-}" ]] && (( ${#ids[@]} )); then
     ${CA_AGENT_SUDO-sudo -n} "$CA_AGENT_PRIV" own "$CA_AGENT_SERVICE" "$CA_AGENT_TEMPLATE" "${ids[@]}" || return 1
   fi
 }
@@ -132,7 +132,7 @@ if ! install_all; then
   restore
   result fail install 2
 fi
-step install ok "${#ids[@]} cert(s)"
+if (( ${#ids[@]} )); then step install ok "${#ids[@]} cert(s)"; else step install ok "trust bundle"; fi
 
 # ── validate ──
 if [[ -n "$validate" ]]; then

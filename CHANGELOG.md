@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.6.0 — renewal engine
+
+- **Due-based renewal.** `ca renew --due` renews only certs inside their profile's
+  `renew_before` window (or never issued) and exits without touching the CA key
+  when nothing is due. `ca-renew.timer` now runs it **every 15 minutes** (was one
+  daily `--all`), so a 7-day cert survives about 56 hours of control plane
+  downtime. A tick that finds the previous run still busy exits 0. `--all` and
+  the other selectors still renew regardless of due date; `--due` also combines
+  with them (`ca renew --due --node app-01`).
+  `ca init --renew-at` is ignored (with a warning); installing 0.6 removes the
+  daily schedule drop-in older `ca init` runs wrote.
+- **Parallel nodes.** `--parallel N` (default 4) renews N nodes at once, each in
+  its own process with its own ssh connection and its own log, printed as the node
+  finishes. A node that is unreachable fails its certs after one reachability
+  check (not one timeout per cert) and nothing else.
+- **Rolling groups.** `--group <g>` on `ca cert add` / `ca route add`: members on
+  different nodes renew one node at a time, and the first failure halts the rest.
+  Halted certs keep their (still valid) old certs, are reported as `[~] halted`
+  (`halted: true` in `--json`), are not counted as their own failures, and stay due
+  for the next run. Nodes that are the same host and login (several registry
+  nodes behind one agent) are always renewed one after another.
+- **Retries.** ssh failures (exit 255) are retried with backoff (`CA_RETRIES`,
+  default 2; `CA_RETRY_DELAY`, default 2s, tripled each time) for hello, the trust
+  push and csr+sign+stage of a cert. `activate` is never retried.
+- **Intermediate signing.** `ca init` now signs with the intermediate CA that
+  `step ca init` creates; nodes receive leaf + intermediate as one chain and the
+  root as the trust bundle. Existing CAs switch with `sudo ca pki use-intermediate`
+  (certs already issued stay valid until their next renewal; `--revert` goes back).
+  `sudo ca pki root export --output <file> --remove` takes the root key offline once
+  the intermediate is in use. `ca pki status` shows the signing CA, expiries and how
+  many certs each CA issued. (On a real nginx, its default `ssl_verify_depth 1` already
+  accepts leaf + one intermediate; the route snippets set 2 for headroom.)
+- **Trust bundle push.** `ca trust push --node <n>|--all` sends the trust bundle to
+  agent nodes and reloads their services (the agent's `activate` now accepts zero
+  cert ids for this). It needs the 0.6 agent: `ca node upgrade`, or re-run the node
+  installer on nodes with `allow_self_update = no`. `ca trust show` lists the bundle.
+- **Report.** `ca renew --json` adds `halted` and a per-`group` rollup; the dry-run
+  shows the jobs (`jobs`, due reason per cert). Exit codes unchanged: 0 all ok,
+  1 some failed or halted, 2 nothing succeeded, 3 precondition.
+- Fixed: nodes sharing a host (outreach and app on one box) shared one ssh
+  ControlMaster socket, so closing one node's connection could cut the other's
+  session mid-activation. Each node name now has its own connection.
+- Failure reasons come from `err` (also appended to `$CA_ERRLOG` when set), and the
+  ssh error text is included when an agent call fails.
+
 ## 0.5.0 — node agent: keys stay on the nodes
 
 - **Node agent** (`node/agent/ca-agent`) is the forced command of the CA key on

@@ -14,7 +14,7 @@ route_usage() {
 
 Usage:
   ca route add <name> --domain <domain> --outreach <node> --app <node> --app-ip <ip> [--app-port <port>]
-                      [--app-cert-name <name>] [--service <svc>] [--profile <p>]
+                      [--app-cert-name <name>] [--service <svc>] [--profile <p>] [--group <g>]
   ca route rm <name>
   ca route ls
   ca route show <name>
@@ -26,7 +26,7 @@ USAGE_EOF
 }
 
 route_add() {
-  local NAME DOMAIN OUTREACH APP APP_IP APP_PORT APP_CERT_NAME SERVICE PROFILE
+  local NAME DOMAIN OUTREACH APP APP_IP APP_PORT APP_CERT_NAME SERVICE PROFILE GROUP
   cli_begin "route add" "Register an mTLS route; 'ca renew --route <name>' issues its cert pair." "json dry-run"
   cli_arg NAME
   cli_opt --name          name!  NAME          "Short name for the route (e.g. entertainment)"
@@ -38,6 +38,7 @@ route_add() {
   cli_opt --app-cert-name name   APP_CERT_NAME "CN/SAN of the app cert; must match proxy_ssl_name (default: app_<name>)"
   cli_opt --service       name   SERVICE       "Service on both nodes that terminates mTLS" nginx
   cli_opt --profile       name   PROFILE       "Cert profile for both certs" default
+  cli_opt --group         name   GROUP         "Rolling group shared with other routes/certs: renewed one node at a time, halted at the first failure"
   cli_example "ca route add entertainment --domain entertainment.example.com --outreach outreach-01 --app app-01 --app-ip 192.168.1.50"
   cli_parse "$@"
 
@@ -82,11 +83,11 @@ route_add() {
       service:       $service,
       profile:       $profile,
       created_at:    $ts
-    }])' \
+    } + (if $group == "" then {} else {group: $group} end)])' \
     --arg name "$NAME" --arg domain "$DOMAIN" --arg outreach "$OUTREACH" \
     --arg app "$APP" --arg app_ip "$APP_IP" --argjson app_port "$((10#$APP_PORT))" \
     --arg app_cert "$APP_CERT_NAME" --arg outreach_cert "$OUTREACH_CERT_NAME" \
-    --arg service "$SERVICE" --arg profile "$PROFILE" --arg ts "$(now_utc)"
+    --arg service "$SERVICE" --arg profile "$PROFILE" --arg ts "$(now_utc)" --arg group "$GROUP"
   [[ "$CA_DRY_RUN" == true ]] && return 0
 
   if [[ "$CA_JSON" == true ]]; then

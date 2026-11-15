@@ -20,10 +20,17 @@ _ssh_prepare() {
 }
 
 # Options shared by every key-based connection.
-# _ssh_opts [strict-mode] [mux: yes|no]  (ssh keeps the FIRST value it sees
-# for an option, so variants are built here rather than appended later)
+# _ssh_opts [strict-mode] [mux: yes|no] [mux-name]  (ssh keeps the FIRST value
+# it sees for an option, so variants are built here rather than appended later)
+# Each node name gets its own multiplexed connection. %C alone is not enough:
+# two registry nodes on one host (outreach and app on the same box) would share
+# a socket, and closing one node's connection would cut the other's session.
 _ssh_opts() {
-  local strict="${1:-accept-new}" mux="${2:-yes}"
+  local strict="${1:-accept-new}" mux="${2:-yes}" tag=""
+  if [[ -n "${3:-}" ]]; then
+    if command -v sha256sum >/dev/null 2>&1; then tag="-$(printf '%s' "$3" | sha256sum | cut -c1-8)"
+    else tag="-$(printf '%s' "$3" | cksum | cut -d' ' -f1)"; fi
+  fi
   SSH_OPTS=(
     -o "UserKnownHostsFile=$CA_KNOWN_HOSTS"
     -o "GlobalKnownHostsFile=/dev/null"
@@ -36,7 +43,7 @@ _ssh_opts() {
     -o "LogLevel=ERROR"
   )
   if [[ "$mux" == yes ]]; then
-    SSH_OPTS+=(-o "ControlMaster=auto" -o "ControlPath=$CA_RUN_DIR/ssh-%C" -o "ControlPersist=60")
+    SSH_OPTS+=(-o "ControlMaster=auto" -o "ControlPath=$CA_RUN_DIR/ssh-%C$tag" -o "ControlPersist=60")
   else
     SSH_OPTS+=(-o "ControlMaster=no" -o "ControlPath=none")
   fi
@@ -80,7 +87,7 @@ _node_target() {
 # node_ssh <name> <remote command...> — stdin is passed through
 node_ssh() {
   local name="$1"; shift
-  _ssh_prepare; _ssh_opts
+  _ssh_prepare; _ssh_opts accept-new yes "$name"
   _node_target "$name" || return 1
   ssh -i "$NODE_KEY" "${SSH_OPTS[@]}" -p "$NODE_PORT" "${NODE_USER}@${NODE_IP}" "$@"
 }
@@ -88,14 +95,14 @@ node_ssh() {
 # node_scp <name> <local file> <remote path>
 node_scp() {
   local name="$1" src="$2" dst="$3"
-  _ssh_prepare; _ssh_opts
+  _ssh_prepare; _ssh_opts accept-new yes "$name"
   _node_target "$name" || return 1
   scp -q -i "$NODE_KEY" "${SSH_OPTS[@]}" -P "$NODE_PORT" "$src" "${NODE_USER}@${NODE_IP}:${dst}"
 }
 
 # node_close <name> — tear down the multiplexed connection
 node_close() {
-  _ssh_prepare; _ssh_opts
+  _ssh_prepare; _ssh_opts accept-new yes "$1"
   _node_target "$1" 2>/dev/null || return 0
   ssh -i "$NODE_KEY" "${SSH_OPTS[@]}" -p "$NODE_PORT" -O exit "${NODE_USER}@${NODE_IP}" >/dev/null 2>&1 || true
 }

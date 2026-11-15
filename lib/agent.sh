@@ -22,23 +22,50 @@ ca_epoch() { registry_query '.epoch // 1'; }
 # Fails if the agent answered ERR (the reason is printed to stderr) or ssh failed.
 agent_call() {
   local node="$1"; shift
-  local w out rc=0
+  local w out rc=0 errf sshmsg
   for w in "$@"; do
     [[ "$w" =~ $AGENT_WORD_RE ]] || { err "agent request: refusing argument '$w'"; return 64; }
   done
+  _ssh_prepare
+  errf="$(mktemp "$CA_RUN_DIR/agent-err.XXXXXX")"
   # only payload verbs read stdin; the others must not swallow the caller's input
   case "${1:-}" in
-    stage|trust|self-update) out="$(node_ssh "$node" "$(ca_epoch) $*")" || rc=$? ;;
-    *)                       out="$(node_ssh "$node" "$(ca_epoch) $*" </dev/null)" || rc=$? ;;
+    stage|trust|self-update) out="$(node_ssh "$node" "$(ca_epoch) $*" 2>"$errf")" || rc=$? ;;
+    *)                       out="$(node_ssh "$node" "$(ca_epoch) $*" </dev/null 2>"$errf")" || rc=$? ;;
   esac
+  sshmsg="$(grep -v '^[[:space:]]*$' "$errf" | tail -1 || true)"
+  rm -f "$errf"
   printf '%s\n' "$out"
   if grep -q '^ERR ' <<< "$out"; then
     err "agent on $node: $(grep '^ERR ' <<< "$out" | head -1 | cut -c5-)"
     return $(( rc ? rc : 1 ))
   fi
-  (( rc == 0 )) || { err "agent on $node: ssh failed (exit $rc): $(grep -v '^[[:space:]]*$' <<< "$out" | tail -1)"; return "$rc"; }
+  (( rc == 0 )) || { err "agent on $node: ssh failed (exit $rc): ${sshmsg:-$(grep -v '^[[:space:]]*$' <<< "$out" | tail -1)}"; return "$rc"; }
+  [[ -z "$sshmsg" ]] || warn "agent on $node: $sshmsg"
   return 0
 }
+
+# retry_transient <command...> — run it, and run it again (with growing pauses)
+# when it fails with 255: ssh could not connect or the connection dropped.
+# Any other failure is an answer, not a glitch, and is returned at once.
+# Only for idempotent steps — never wrap 'activate'.
+#   CA_RETRIES      extra attempts (default 2)
+#   CA_RETRY_DELAY  first pause in seconds, tripled each time (default 2)
+retry_transient() {
+  local tries="${CA_RETRIES:-2}" delay="${CA_RETRY_DELAY:-2}" n=0 rc=0
+  while :; do
+    if "$@"; then return 0; else rc=$?; fi
+    (( rc == 255 && n < tries )) || return "$rc"
+    n=$((n + 1))
+    warn "ssh trouble (exit 255) — retry $n/$tries in ${delay}s"
+    sleep "$delay"
+    delay=$((delay * 3))
+  done
+}
+
+# agent_push_trust <node> — stage the trust bundle ($CA_CHAIN) on the node; it goes
+# live with the next activate (a renewal, or 'ca trust push')
+agent_push_trust() { agent_call "$1" trust < "$CA_CHAIN" >/dev/null; }
 
 # agent_hello <node> — the agent's facts as JSON {version, epoch, time, distro, ...}
 agent_hello() {
