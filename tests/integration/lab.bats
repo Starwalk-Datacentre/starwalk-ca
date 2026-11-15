@@ -10,6 +10,7 @@ bats_require_minimum_version 1.5.0
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
 LAB="$REPO_ROOT/tests/lab"
+VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"/\1/p' "$REPO_ROOT/lib/core.sh")"
 
 dc() { docker compose -f "$LAB/docker-compose.yml" "$@"; }
 on() { local svc="$1"; shift; dc exec -T "$svc" bash -c "$*"; }
@@ -50,7 +51,7 @@ setup_file() {
   enroll node2 172.30.0.12 --yes                > "$BATS_FILE_TMPDIR/enroll2.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/enroll2.log" >&3; return 1; }
 
   for n in node1 node2; do
-    cpca service add nginx --node "$n" --reload 'sudo /usr/bin/systemctl reload nginx' -q
+    cpca service add nginx --node "$n" -q
   done
   cpca route add web  --domain web.lab.test  --outreach node1 --app node2 --app-ip 172.30.0.12 -q
   cpca route add loop --domain loop.lab.test --outreach node1 --app node1 --app-ip 172.30.0.11 --app-port 9443 -q
@@ -99,7 +100,7 @@ nginx -t -q && nginx -s reload'
 
 @test "install.sh + ca init produced a working CLI and CA" {
   run cpca version
-  [ "$status" -eq 0 ] && [[ "$output" == "ca v0.3."* ]]
+  [ "$status" -eq 0 ] && [ "$output" = "ca v$VERSION" ]
   on cp 'test -f /etc/ca/ca.conf && grep -q "^CA_CHAIN=" /etc/ca/ca.conf && test -L /opt/ca-control-plane/current'
 }
 
@@ -143,7 +144,7 @@ nginx -t -q && nginx -s reload'
 
 @test "renew --all issues both routes and real mTLS traffic flows" {
   run --separate-stderr cpca renew --all --json
-  [ "$status" -eq 0 ] && [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[2,0]' ]
+  [ "$status" -eq 0 ] && [ "$(jq -c '[.renewed, .failed, (.routes | map(.ok))]' <<< "$output")" = '[4,0,[true,true]]' ]
   install_mtls_nginx
   run on cp 'curl -s --max-time 5 http://172.30.0.11:8080/'
   [[ "$output" == "app ok client=CN=web.lab.test"* ]]
@@ -175,6 +176,51 @@ nginx -t -q && nginx -s reload'
   [ "$(jq '[.nodes[] | select(.reachable and .ssh_ok)] | length' <<< "$output")" -eq 2 ]
   [ "$(jq '[.routes[].certs[] | select(.missing or .hours_left < 23)] | length' <<< "$output")" -eq 0 ]
   [ "$(jq -r '[.nodes[].services[].state] | unique | join(",")' <<< "$output")" = active ]
+}
+
+@test "certs carry only their role's EKU, last the profile's lifetime, and were validated" {
+  run on node1 'openssl x509 -in /etc/certs/outreach_web.lab.test.crt -noout -ext extendedKeyUsage'
+  [[ "$output" == *"TLS Web Client Authentication"* && "$output" != *"Server"* ]]
+  run on node2 'openssl x509 -in /etc/certs/app_web.crt -noout -ext extendedKeyUsage'
+  [[ "$output" == *"TLS Web Server Authentication"* && "$output" != *"Client"* ]]
+  run --separate-stderr cpca renew --route loop --json
+  [ "$status" -eq 0 ] && [ "$(jq -c '[.certs[].validated] | unique' <<< "$output")" = '[true]' ]
+  end="$(on node1 'openssl x509 -in /etc/certs/app_loop.crt -noout -enddate' | cut -d= -f2)"
+  hours=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 3600 ))
+  (( hours > 160 && hours <= 168 ))
+  # the last good set is kept on the node for rollback
+  on node1 'test -f /etc/certs/app_loop.crt.prev && test -f /etc/certs/app_loop.key.prev'
+}
+
+@test "a config that fails validation is rolled back: the old cert stays live" {
+  before="$(on node2 'sha256sum /etc/certs/app_web.crt' | awk '{print $1}')"
+  fails="$(cpca cert show app_web --json 2>/dev/null | jq '.state.failures // 0')"
+  on node2 'echo "this is not nginx;" > /etc/nginx/conf.d/zz-broken.conf'
+  run --separate-stderr cpca renew --route web --json
+  on node2 'rm -f /etc/nginx/conf.d/zz-broken.conf'
+  [ "$status" -eq 1 ]
+  [[ "$(jq -r '.certs[] | select(.id == "app_web") | .error' <<< "$output")" == "validate failed"*"restored"* ]]
+  [ "$(jq -r '.certs[] | select(.id == "outreach_web.lab.test") | .ok' <<< "$output")" = true ]
+  [ "$(on node2 'sha256sum /etc/certs/app_web.crt' | awk '{print $1}')" = "$before" ]
+  on node2 'test ! -e /etc/certs/app_web.crt.tmp'
+  [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok"* ]]
+  [ "$(cpca cert show app_web --json 2>/dev/null | jq -c --argjson f "$fails" '[.state.failures - $f, (.state.last_error | test("validate"))]')" = '[1,true]' ]
+  run cpca renew --route web -q
+  [ "$status" -eq 0 ]
+  [ "$(cpca cert show app_web --json 2>/dev/null | jq -c '[.state.failures, .state.last_error]')" = '[0,null]' ]
+}
+
+@test "a standalone cert is issued with its profile and recorded in state" {
+  run cpca cert add extra --node node2 --service nginx --type server --san extra.lab.test --san 172.30.0.12 --profile mtls-short -q
+  [ "$status" -eq 0 ]
+  run --separate-stderr cpca renew --cert extra --json
+  [ "$status" -eq 0 ] && [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[1,0]' ]
+  run on node2 'openssl x509 -in /etc/certs/extra.crt -noout -ext subjectAltName -enddate'
+  [[ "$output" == *"DNS:extra.lab.test"* && "$output" == *"IP Address:172.30.0.12"* ]]
+  run --separate-stderr cpca cert show extra --json
+  [ "$(jq -c '[.state.failures, (.state.serial != null), .profile]' <<< "$output")" = '[0,true,"mtls-short"]' ]
+  run --separate-stderr cpca status --json
+  [ "$(jq -c '.certs[] | select(.id == "extra") | [.missing, (.hours_left <= 24)]' <<< "$output")" = '[false,true]' ]
 }
 
 @test "a changed host key is refused until the operator re-pins" {
@@ -219,7 +265,7 @@ nginx -t -q && nginx -s reload'
 
   run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $(printf '0%.0s' {1..64}) --yes"
   [ "$status" -ne 0 ] && [[ "$output" == *"Checksum mismatch"* ]]
-  [[ "$(cpca version)" == "ca v0.3."* ]]
+  [ "$(cpca version)" = "ca v$VERSION" ]
 
   run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $sha --yes"
   [ "$status" -eq 0 ] && [ "$(cpca version)" = "ca v9.9.9" ]
@@ -228,5 +274,23 @@ nginx -t -q && nginx -s reload'
   [ "$status" -eq 0 ]
 
   run on cp 'ca upgrade --rollback --yes'
-  [ "$status" -eq 0 ] && [[ "$(cpca version)" == "ca v0.3."* ]]
+  [ "$status" -eq 0 ] && [ "$(cpca version)" = "ca v$VERSION" ]
+}
+
+@test "rendered route snippets work as real nginx config on both ends" {
+  run cpca route add snip --domain snip.lab.test --outreach node1 --app node2 --app-ip 172.30.0.12 --app-port 9555 -q
+  [ "$status" -eq 0 ]
+  run cpca renew --route snip -q
+  [ "$status" -eq 0 ]
+  cpca route snippet snip --role app | on node2 'cat > /etc/nginx/conf.d/snip-app.conf'
+  { printf 'server {\n  listen 8099;\n  location / {\n'; cpca route snippet snip --role outreach; printf '  }\n}\n'; } \
+    | on node1 'cat > /etc/nginx/conf.d/snip-outreach.conf'
+  on node2 'nginx -t -q && nginx -s reload'
+  on node1 'nginx -t -q && nginx -s reload'
+  sleep 1
+  # through the outreach: mTLS + CN check pass (anything but 403/502 from the app)
+  code="$(on cp 'curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://172.30.0.11:8099/')"
+  [[ "$code" == 200 || "$code" == 404 ]]
+  # straight to the app without a client cert: refused
+  [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:9555/')" = 400 ]
 }

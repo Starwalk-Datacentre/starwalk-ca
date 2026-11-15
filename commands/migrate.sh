@@ -1,19 +1,26 @@
 #!/bin/bash
-# commands/migrate.sh — ca migrate --layout: move a v0.1/0.2 install (/opt/ca,
-# /root/.step, /etc/cron.d/ca-renewal) into the FHS layout run by the 'ca' user.
+# commands/migrate.sh
+#   ca migrate --layout    move a v0.1/0.2 install (/opt/ca, /root/.step,
+#                          /etc/cron.d/ca-renewal) into the FHS layout run by the 'ca' user
+#   ca migrate --registry  upgrade the registry to schema 2 now (any command does it
+#                          on first use; this one shows the diff with --dry-run)
 #
 # Nothing is deleted: the old tree is renamed to /opt/ca.migrated-<time> (with
 # the cron file inside it) and /root/.step is copied, not moved. Every step is
 # reversible until you delete that directory; the rollback commands are printed.
 
 cmd_migrate() {
-  local LAYOUT
-  cli_begin "migrate" "Move a v0.1/0.2 install in $CA_LEGACY_DIR into /etc/ca + /var/lib/ca (FHS) and switch cron to ca-renew.timer." "json dry-run yes"
-  cli_opt --layout bool LAYOUT "Migrate the on-disk layout (the only migration so far)"
+  local LAYOUT REG
+  cli_begin "migrate" "Move a v0.1/0.2 install into the FHS layout (--layout), or upgrade the registry schema (--registry)." "json dry-run yes"
+  cli_opt --layout   bool LAYOUT "Move $CA_LEGACY_DIR into /etc/ca + /var/lib/ca and switch cron to ca-renew.timer"
+  cli_opt --registry bool REG    "Upgrade the registry to schema 2 (backup kept)"
   cli_example "sudo ca migrate --layout --dry-run"
   cli_example "sudo ca migrate --layout --yes"
+  cli_example "sudo ca migrate --registry --dry-run"
   cli_parse "$@"
-  [[ "$LAYOUT" == true ]] || _cli_usage_error "Nothing to do: pass --layout"
+  [[ "$LAYOUT" == true && "$REG" == true ]] && _cli_usage_error "Give --layout or --registry, not both"
+  [[ "$REG" == true ]] && { _migrate_registry; return; }
+  [[ "$LAYOUT" == true ]] || _cli_usage_error "Nothing to do: pass --layout or --registry"
 
   local LEG="$CA_LEGACY_DIR" ETC="$CA_ETC_DIR" STATE="$CA_STATE_DIR"
   local CRON=/etc/cron.d/ca-renewal
@@ -92,6 +99,7 @@ cmd_migrate() {
      | .routes = (.routes // [])' \
     "$LEG/config/nodes.json" > "$STATE/registry.json"
   chmod 600 "$STATE/registry.json"
+  [[ -f "$LEG/config/state.json" ]] && cp -p "$LEG/config/state.json" "$STATE/state.json"
   ok "Registry and node keys copied"
 
   local new_cert new_chain
@@ -203,4 +211,28 @@ _migrate_on_exit() {
   (( ${#_MIG_STAGED[@]} )) || return
   for p in "${_MIG_STAGED[@]}"; do rm -rf "$p"; done
   err "Migration failed — partial copies removed; $CA_LEGACY_DIR is untouched"
+}
+
+_migrate_registry() {
+  [[ -f "$REGISTRY" ]] || die "$EX_PRECOND" "Registry not found: $REGISTRY"
+  local schema
+  schema="$(jq -r '.schema // 1' "$REGISTRY")"
+  if [[ "$schema" == "$REGISTRY_SCHEMA" ]]; then
+    [[ "$CA_JSON" == true ]] && { json_out '{ok: true, schema: $s, changed: false}' --argjson s "$schema"; return 0; }
+    ok "Registry is already schema $schema — nothing to do"
+    return 0
+  fi
+  [[ "$schema" == 1 ]] || die "$EX_PRECOND" "Registry schema $schema is not one this ca can migrate"
+  if [[ "$CA_DRY_RUN" == true ]]; then
+    local tpls
+    tpls="$(tpl_names services | jq -Rsc 'split("\n") | map(select(. != ""))')"
+    say "[dry-run] registry schema 1 → 2:"
+    diff -u --label "registry (schema 1)" --label "registry (schema 2)" \
+      <(jq -S . "$REGISTRY") <(jq -S --argjson tpls "$tpls" "$REGISTRY_V1_TO_V2" "$REGISTRY") | sed 's/^/    /' >&2 || true
+    [[ "$CA_JSON" == true ]] && json_out '{dry_run: true, from: 1, to: 2}'
+    return 0
+  fi
+  registry_upgrade_v1
+  [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: 1, schema: 2, changed: true}'
+  return 0
 }

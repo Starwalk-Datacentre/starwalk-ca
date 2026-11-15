@@ -20,7 +20,7 @@ setup() { setup_ca_home; load_libs; }
   before="$(cat "$REGISTRY")"
   run registry_write '.nodes | error("boom")'
   [ "$status" -ne 0 ] && [ "$(cat "$REGISTRY")" = "$before" ]
-  [ -z "$(find "$CA_HOME/config" -name '.nodes.json.*')" ]
+  [ -z "$(find "$CA_HOME/config" -name '.registry.json.*')" ]
 }
 
 @test "a filter producing a non-object is rejected" {

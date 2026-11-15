@@ -146,7 +146,9 @@ cmd_init() {
     printf 'LOCAL_CERT_DIR="%s"\nREMOTE_CERT_DIR="/etc/certs"\n' "$CA_DATA_DIR/issued"
   } > "$CA_CONF.tmp"
   mv -f "$CA_CONF.tmp" "$CA_CONF"
-  [[ -f "$REGISTRY" ]] || echo '{"nodes":[],"routes":[]}' > "$REGISTRY"
+  [[ -f "$REGISTRY" ]] || printf '%s\n' "$REGISTRY_EMPTY" > "$REGISTRY"
+  [[ -f "$CA_STATE_FILE" ]] || printf '%s\n' "$STATE_EMPTY" > "$CA_STATE_FILE"
+  chmod 600 "$REGISTRY" "$CA_STATE_FILE"
   touch "$CA_KNOWN_HOSTS"
   _init_fix_ownership
 

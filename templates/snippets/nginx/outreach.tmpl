@@ -1,0 +1,11 @@
+# ── outreach nginx ({{outreach_node}}) — route {{route}} → {{app_node}} ──
+# Inside the location that proxies to the app:
+    proxy_pass                    https://{{app_ip}}:{{app_port}};
+    proxy_ssl_certificate         {{cert_dir}}/{{outreach_cert}}.crt;
+    proxy_ssl_certificate_key     {{cert_dir}}/{{outreach_cert}}.key;
+    proxy_ssl_trusted_certificate {{cert_dir}}/{{ca_file}};
+    proxy_ssl_verify              on;
+    proxy_ssl_verify_depth        2;
+    proxy_ssl_name                "{{app_cert}}";
+    proxy_ssl_server_name         on;
+    proxy_ssl_session_reuse       on;

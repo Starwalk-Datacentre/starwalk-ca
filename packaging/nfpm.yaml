@@ -46,6 +46,9 @@ contents:
   - src: ./node
     dst: /usr/lib/ca-control-plane/node
     type: tree
+  - src: ./templates
+    dst: /usr/lib/ca-control-plane/templates
+    type: tree
   - src: /usr/lib/ca-control-plane/ca
     dst: /usr/bin/ca
     type: symlink

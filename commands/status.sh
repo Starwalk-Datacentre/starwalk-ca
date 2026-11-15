@@ -18,37 +18,47 @@ cmd_status() {
   REMOTE_CERT_DIR="/etc/certs"
   [[ -f "$CA_CONF" ]] && core_load_config
 
-  local nodes=() routes=()
+  local nodes=() certs
   if [[ -n "$ROUTE" ]]; then
     route_exists "$ROUTE" || die "Route '$ROUTE' not found"
-    mapfile -t routes < <(registry_query '.routes[] | select(.name == $r)' -c --arg r "$ROUTE")
-    mapfile -t nodes  < <(jq -r '.outreach_node, .app_node' <<< "${routes[0]}" | sort -u)
+    certs="$(registry_certs 'map(select(.route == $r))' -c --arg r "$ROUTE")"
+    mapfile -t nodes < <(jq -r '.[].node' <<< "$certs" | sort -u)
   elif [[ -n "$NODE" ]]; then
     node_exists "$NODE" || die "Node '$NODE' not found"
     nodes=("$NODE")
-    mapfile -t routes < <(registry_query '.routes[]? | select(.outreach_node == $n or .app_node == $n)' -c --arg n "$NODE")
+    certs="$(registry_certs 'map(select(.node == $n))' -c --arg n "$NODE")"
   else
-    mapfile -t nodes  < <(registry_query '.nodes[]?.name')
-    mapfile -t routes < <(registry_query '.routes[]?' -c)
+    mapfile -t nodes < <(registry_query '.nodes[]?.name')
+    certs="$(registry_certs '.' -c)"
   fi
 
   # Probe every node once → one JSON object per node
   local n results=()
-  for n in "${nodes[@]}"; do results+=("$(_status_probe "$n")"); done
-  local nodes_json routes_json
-  nodes_json="$(printf '%s\n' "${results[@]}" | jq -sc '.')"
-  routes_json="$(printf '%s\n' "${routes[@]}" | jq -sc --argjson nodes "$nodes_json" '
-    map(. as $r
-      | ($nodes | map({key: .name, value: .}) | from_entries) as $by
-      | def cert($node; $c): ($by[$node].certs // [] | map(select(.name == $c)) | first)
-            // {name: $c, missing: true};
-      {name, domain, outreach_node, app_node, last_renewed,
-       certs: [cert($r.outreach_node; $r.outreach_cert) + {node: $r.outreach_node, role: "outreach"},
-               cert($r.app_node; $r.app_cert_name)      + {node: $r.app_node,      role: "app"}]})
-    | map(select(.name != null))')"
+  for n in ${nodes[@]+"${nodes[@]}"}; do results+=("$(_status_probe "$n")"); done
+  local nodes_json certs_json routes_json
+  nodes_json="$(printf '%s\n' ${results[@]+"${results[@]}"} | jq -sc '.')"
+  # each registry cert joined with what its node actually holds and with state.json
+  certs_json="$(jq -c --argjson nodes "$nodes_json" --argjson st "$(state_query '.certs' -c)" '
+    ($nodes | map({key: .name, value: .}) | from_entries) as $by
+    | map(. as $c | ($by[$c.node] // null) as $nd
+      | {id, node, service, type, route, role, enabled, profile,
+         last_success: ($st[$c.id].last_success // null), last_error: ($st[$c.id].last_error // null)}
+        + (if $nd == null then {live: false, probed: false}
+           elif ($nd.ssh_ok | not) then {live: false}
+           else (($nd.certs | map(select(.name == $c.id)) | first) // null) as $live
+             | if $live == null then {live: true, missing: true}
+               else {live: true, missing: false, hours_left: $live.hours_left, not_after: $live.not_after} end
+           end))' <<< "$certs")"
+  routes_json="$(registry_query '[.routes[]? | select($r == "" or .name == $r)]' -c --arg r "$ROUTE" \
+    | jq -c --argjson certs "$certs_json" --arg n "$NODE" '
+      map(. as $r | {name, domain, outreach_node, app_node,
+                     certs: [$certs[] | select(.route == $r.name)]}
+          | .last_renewed = ([.certs[].last_success] | if any(. == null) or length == 0 then null else min end)
+          | select($n == "" or .outreach_node == $n or .app_node == $n))')"
 
   if [[ "$CA_JSON" == true ]]; then
-    json_out '{generated: $t, nodes: $n, routes: $r}' --arg t "$(now_utc)" --argjson n "$nodes_json" --argjson r "$routes_json"
+    json_out '{generated: $t, nodes: $n, certs: $c, routes: $r}' --arg t "$(now_utc)" \
+      --argjson n "$nodes_json" --argjson c "$certs_json" --argjson r "$routes_json"
     return 0
   fi
 
@@ -61,12 +71,28 @@ cmd_status() {
     say ""
     say "  ROUTES"
     jq -r '.[] | "", "  \(.name)  →  \(.domain)    renewed: \(.last_renewed // "never")",
-      (.certs[] | "    \(.role | (. + "        ")[0:9]) \(.node | (. + "                  ")[0:18]) \(.name | (. + "                                  ")[0:34]) " +
-        (if .missing then "✗ MISSING"
+      (.certs[] | "    \(.role | (. + "        ")[0:9]) \(.node | (. + "                  ")[0:18]) \(.id | (. + "                                  ")[0:34]) " +
+        (if .probed == false then "- not probed"
+         elif .live | not then "? node not reachable"
+         elif .missing then "✗ MISSING"
          elif .hours_left < 0 then "✗ EXPIRED"
          elif .hours_left < 4 then "⚠ CRITICAL \(.hours_left)h"
          elif .hours_left < 12 then "⚠ \(.hours_left)h left"
          else "✓ \(.hours_left)h left" end))' <<< "$routes_json"
+  fi
+
+  local standalone
+  standalone="$(jq -c 'map(select(.route == null))' <<< "$certs_json")"
+  if [[ "$standalone" != "[]" ]]; then
+    say ""
+    say "  CERTS"
+    jq -r '.[] | "    \(.id | (. + "                              ")[0:30]) \("\(.node)/\(.service)" | (. + "                        ")[0:24]) " +
+      (if .enabled == false then "- disabled"
+       elif .live | not then "? node not reachable"
+       elif .missing then "✗ MISSING" + (if .last_error then "  (\(.last_error))" else "" end)
+       elif .hours_left < 0 then "✗ EXPIRED"
+       elif .hours_left < 12 then "⚠ \(.hours_left)h left"
+       else "✓ \(.hours_left)h left" end)' <<< "$standalone"
   fi
 
   say ""

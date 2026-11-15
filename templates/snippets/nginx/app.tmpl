@@ -1,0 +1,19 @@
+# ── app nginx ({{app_node}}) — route {{route}}, only {{outreach_node}} may connect ──
+server {
+    listen {{app_port}} ssl;
+    server_name {{app_cert}};
+
+    ssl_certificate         {{cert_dir}}/{{app_cert}}.crt;
+    ssl_certificate_key     {{cert_dir}}/{{app_cert}}.key;
+    ssl_client_certificate  {{cert_dir}}/{{ca_file}};
+    ssl_verify_client       on;
+    ssl_verify_depth        2;
+    ssl_protocols           TLSv1.2 TLSv1.3;
+
+    # Only the outreach cert of this route is accepted (CN check):
+    if ($ssl_client_s_dn !~ "CN={{domain}}") { return 403; }
+
+    location / {
+        # proxy_pass http://127.0.0.1:<your app port>;
+    }
+}

@@ -1,50 +1,66 @@
 #!/bin/bash
-# commands/renew.sh — ca renew --route <name> | --node <name> | --domain <d> | --all
+# commands/renew.sh — ca renew --cert <id> | --route <name> | --node <name> [--service <s>] | --domain <d> | --all
 #
-# Each route renews in its own subshell: a failure (unreachable node, changed
-# host key, scp error, failed reload) is recorded and the run moves on.
+# Certs renew in batches, one per (node, service):
+#   1. stage   each cert is issued with its profile (lifetime, key type, EKU)
+#              and copied to the node as <id>.crt.tmp/.key.tmp — each in its
+#              own subshell, so a bad cert only drops itself from the batch
+#   2. activate  the staged certs go live together (lib/remote/activate.sh):
+#              install → validate → reload → health check, restoring the
+#              previous certs if any step fails; one reload per service per run
+# A failing batch never stops the others. Every result lands in state.json.
 # Exit codes: 0 all renewed · 1 some failed · 2 all failed · 3 precondition
 
 cmd_renew() {
-  local ROUTE NODE DOMAIN ALL
-  cli_begin "renew" "Issue and push the mTLS cert pair for routes, isolating failures per route." "json dry-run"
-  cli_opt --route  name ROUTE  "Renew one route"
-  cli_opt --node   name NODE   "Renew every route touching a node"
-  cli_opt --domain name DOMAIN "Renew the route for a domain"
-  cli_opt --all    bool ALL    "Renew every route"
+  local CERT ROUTE NODE SERVICE DOMAIN ALL
+  cli_begin "renew" "Issue, push and activate certs, isolating failures per cert and per service." "json dry-run"
+  cli_opt --cert    name CERT    "Renew one cert"
+  cli_opt --route   name ROUTE   "Renew both certs of a route"
+  cli_opt --node    name NODE    "Renew every cert on a node"
+  cli_opt --service name SERVICE "Only certs of this service (with --node or --all)"
+  cli_opt --domain  host DOMAIN  "Renew certs whose CN or SANs contain this name"
+  cli_opt --all     bool ALL     "Renew every enabled cert"
   cli_example "ca renew --all"
   cli_example "ca renew --route web --dry-run"
-  cli_example "ca renew --all --json | jq '.routes[] | select(.ok | not)'"
+  cli_example "ca renew --all --json | jq '.certs[] | select(.ok | not)'"
   cli_parse "$@"
 
   local selectors=0
+  [[ -n "$CERT"   ]] && selectors=$((selectors + 1))
   [[ -n "$ROUTE"  ]] && selectors=$((selectors + 1))
   [[ -n "$NODE"   ]] && selectors=$((selectors + 1))
   [[ -n "$DOMAIN" ]] && selectors=$((selectors + 1))
   [[ "$ALL" == true ]] && selectors=$((selectors + 1))
-  (( selectors == 1 )) || _cli_usage_error "Give exactly one of --route, --node, --domain or --all"
+  (( selectors == 1 )) || _cli_usage_error "Give exactly one of --cert, --route, --node, --domain or --all"
+  [[ -z "$SERVICE" || -n "$NODE" || "$ALL" == true ]] || _cli_usage_error "--service goes with --node or --all"
 
   registry_require
   require_cmd jq ssh scp flock
 
-  # ── Select routes ──
-  local routes=()
-  if [[ "$ALL" == true ]]; then
-    mapfile -t routes < <(registry_query '.routes[]?' -c)
-  elif [[ -n "$ROUTE" ]]; then
-    mapfile -t routes < <(registry_query '.routes[]? | select(.name == $r)' -c --arg r "$ROUTE")
-    (( ${#routes[@]} )) || die "$EX_PRECOND" "Route '$ROUTE' not found"
-  elif [[ -n "$NODE" ]]; then
-    node_exists "$NODE" || die "$EX_PRECOND" "Node '$NODE' not found"
-    mapfile -t routes < <(registry_query '.routes[]? | select(.outreach_node == $n or .app_node == $n)' -c --arg n "$NODE")
-    (( ${#routes[@]} )) || die "$EX_PRECOND" "No routes touch node '$NODE'"
-  else
-    mapfile -t routes < <(registry_query '.routes[]? | select(.domain == $d)' -c --arg d "$DOMAIN")
-    (( ${#routes[@]} )) || die "$EX_PRECOND" "No route found for domain '$DOMAIN'"
+  # ── Select certs ──
+  [[ -n "$CERT"  ]] && { cert_exists "$CERT"   || die "$EX_PRECOND" "Cert '$CERT' not found"; }
+  [[ -n "$ROUTE" ]] && { route_exists "$ROUTE" || die "$EX_PRECOND" "Route '$ROUTE' not found"; }
+  [[ -n "$NODE"  ]] && { node_exists "$NODE"   || die "$EX_PRECOND" "Node '$NODE' not found"; }
+  local selected
+  selected="$(registry_certs 'map(select(($all or .id == $c or .route == $r or .node == $n
+                                  or ($d != "" and (.cn == $d or (.sans | index($d)) != null)))
+                                 and ($s == "" or .service == $s)))' -c \
+    --argjson all "$ALL" --arg c "$CERT" --arg r "$ROUTE" --arg n "$NODE" --arg d "$DOMAIN" --arg s "$SERVICE")"
+  if [[ "$selected" == "[]" && "$ALL" != true ]]; then
+    die "$EX_PRECOND" "No certs match (see: ca cert ls)"
   fi
+  if [[ -n "$CERT" ]] && jq -e '.[0].enabled == false' <<< "$selected" >/dev/null; then
+    die "$EX_PRECOND" "Cert '$CERT' is disabled — enable it: ca cert enable $CERT"
+  fi
+  local skipped batches
+  skipped="$(jq '[.[] | select(.enabled == false)] | length' <<< "$selected")"
+  batches="$(jq -c 'map(select(.enabled != false))
+    | reduce .[] as $c ([]; (map("\(.node)/\(.service)") | index("\($c.node)/\($c.service)")) as $i
+        | if $i == null then . + [{node: $c.node, service: $c.service, certs: [$c]}]
+          else .[$i].certs += [$c] end)' <<< "$selected")"
 
   if [[ "$CA_DRY_RUN" == true ]]; then
-    _renew_dry_run "${routes[@]}"
+    _renew_dry_run "$batches" "$skipped"
     return 0
   fi
 
@@ -64,55 +80,71 @@ cmd_renew() {
   [[ -f "$CA_CERT"      ]] || die "$EX_PRECOND" "CA certificate not found: $CA_CERT"
   [[ -f "$CA_CHAIN"     ]] || die "$EX_PRECOND" "CA chain certificate not found: $CA_CHAIN"
   [[ "$REMOTE_CERT_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$EX_PRECOND" "REMOTE_CERT_DIR must be an absolute path: $REMOTE_CERT_DIR"
+  mkdir -p "$LOCAL_CERT_DIR"
 
+  RENEW_TMP="$(mktemp -d "$CA_RUN_DIR/renew.XXXXXX")"
+  trap '_renew_cleanup' EXIT
   _renew_decrypt_key
+  _renew_step_templates
+  RENEW_RESULTS="$RENEW_TMP/results.jsonl"
+  : > "$RENEW_RESULTS"
 
-  local started
+  local started n_certs
   started="$(now_utc)"
+  n_certs="$(jq '[.[].certs[]] | length' <<< "$batches")"
   say ""
   say "=== ca renew - $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
-  info "Found ${#routes[@]} route(s)"
+  info "$n_certs cert(s) in $(jq length <<< "$batches") service batch(es)$( (( skipped )) && echo ", $skipped disabled skipped")"
 
-  # ── Renew each route in isolation ──
-  # The subshell re-enables errexit so any failing step aborts *that* route
-  # only; the parent records the result and carries on with the next one.
-  local route_json name rc results=() ok_n=0 fail_n=0 errlog err_line nodes_touched=()
-  errlog="$(mktemp)"
-  for route_json in "${routes[@]}"; do
-    name="$(jq -r .name <<< "$route_json")"
+  # ── Each batch in isolation ──
+  # The subshell re-enables errexit so a failing step aborts *that* batch
+  # only; any of its certs without a recorded result fail with its last error.
+  local batch rc errlog err_line nodes_touched=() missing id c
+  errlog="$RENEW_TMP/batch.err"
+  while IFS= read -r batch; do
     : > "$errlog"
     set +e
-    ( set -e; _renew_route "$route_json" ) 2> >(tee -a "$errlog" >&2)
+    ( set -e; _renew_batch "$batch" ) 2> >(tee -a "$errlog" >&2)
     rc=$?
     wait $! 2>/dev/null
     set -e
-    nodes_touched+=("$(jq -r .outreach_node <<< "$route_json")" "$(jq -r .app_node <<< "$route_json")")
-    if (( rc == 0 )); then
-      ok_n=$((ok_n + 1))
-      results+=("$(jq -nc --arg n "$name" '{name: $n, ok: true, exit_code: 0}')")
-    else
-      fail_n=$((fail_n + 1))
-      err_line="$(sed 's/\x1b\[[0-9;]*m//g; s/^\[✗\] //' "$errlog" | grep -v '^[[:space:]]*$' | tail -1 || true)"
-      results+=("$(jq -nc --arg n "$name" --argjson rc "$rc" --arg e "${err_line:-exit $rc}" \
-        '{name: $n, ok: false, exit_code: $rc, error: $e}')")
+    nodes_touched+=("$(jq -r .node <<< "$batch")")
+    mapfile -t missing < <(jq -r --slurpfile finished "$RENEW_RESULTS" '.certs[] | .id as $i
+                             | select(($finished | map(.id) | index($i)) == null) | .id' <<< "$batch")
+    if (( ${#missing[@]} )); then
+      err_line="$(_renew_last_err "$errlog")"
+      for id in "${missing[@]}"; do
+        c="$(jq -c --arg i "$id" '.certs[] | select(.id == $i)' <<< "$batch")"
+        _renew_result "$c" false "$(( rc ? rc : 1 ))" "${err_line:-batch failed (exit $rc)}"
+        state_cert_fail "$id" "${err_line:-batch failed (exit $rc)}"
+      done
       say ""
-      err "Route '$name' failed (exit $rc) — continuing with remaining routes"
+      err "$(jq -r '"\(.node)/\(.service)"' <<< "$batch") failed (exit $rc) — continuing with remaining batches"
     fi
-  done
-  rm -f "$errlog"
+  done < <(jq -c '.[]' <<< "$batches")
 
   local n
-  while IFS= read -r n; do [[ -n "$n" ]] && node_close "$n"; done < <(printf '%s\n' "${nodes_touched[@]}" | sort -u)
+  while IFS= read -r n; do [[ -n "$n" ]] && node_close "$n"; done < <(printf '%s\n' ${nodes_touched[@]+"${nodes_touched[@]}"} | sort -u)
+
+  local results ok_n fail_n report
+  results="$(jq -sc . "$RENEW_RESULTS")"
+  ok_n="$(jq 'map(select(.ok)) | length' <<< "$results")"
+  fail_n="$(jq 'map(select(.ok | not)) | length' <<< "$results")"
+  report="$(jq -c --arg s "$started" --arg f "$(now_utc)" --argjson skipped "$skipped" '
+    {started: $s, finished: $f, renewed: (map(select(.ok)) | length),
+     failed: (map(select(.ok | not)) | length), skipped: $skipped, certs: .,
+     routes: [group_by(.route)[] | select(.[0].route != null)
+              | {name: .[0].route, ok: all(.ok), certs: map(.id)}
+                + (if all(.ok) then {} else {error: (map(select(.ok | not)) | first | .error)} end)]}' <<< "$results")"
+
+  state_write '.last_run = ($r | {started, finished, renewed, failed, skipped})' --argjson r "$report"
+  state_prune "$(registry_certs 'map(.id)' -c)"
 
   say ""
-  say "=== summary: $ok_n renewed, $fail_n failed ==="
-  (( fail_n )) && printf '%s\n' "${results[@]}" | jq -r 'select(.ok | not) | "    [✗] \(.name): \(.error)"'
+  say "=== summary: $ok_n renewed, $fail_n failed$( (( skipped )) && echo ", $skipped skipped (disabled)") ==="
+  (( fail_n )) && jq -r '.[] | select(.ok | not) | "    [✗] \(.id) (\(.node)/\(.service)): \(.error)"' <<< "$results"
 
-  if [[ "$CA_JSON" == true ]]; then
-    printf '%s\n' "${results[@]}" | jq -sc --arg s "$started" --arg f "$(now_utc)" \
-      '{started: $s, finished: $f, renewed: (map(select(.ok)) | length),
-        failed: (map(select(.ok | not)) | length), routes: .}' | json_print
-  fi
+  [[ "$CA_JSON" == true ]] && json_print <<< "$report"
 
   if (( fail_n == 0 )); then return "$EX_OK"
   elif (( ok_n > 0 )); then return "$EX_FAIL"
@@ -120,13 +152,16 @@ cmd_renew() {
 }
 
 _renew_dry_run() {
-  local r
-  say "[dry-run] would renew $# route(s) — nothing is issued, pushed or reloaded:"
-  for r in "$@"; do
-    jq -r '"  \(.name): \(.outreach_cert).crt → \(.outreach_node) (client),  \(.app_cert_name).crt → \(.app_node) (server)"' <<< "$r"
-  done
+  local batches="$1" skipped="$2"
+  say "[dry-run] would renew $(jq '[.[].certs[]] | length' <<< "$batches") cert(s) — nothing is issued, pushed or reloaded:"
+  jq -r '.[] | "  \(.node) / \(.service):", (.certs[] | "      \(.id)  (\(.type), profile \(.profile)\(if .route then ", route \(.route)" else "" end))")' <<< "$batches"
+  (( skipped )) && say "  ($skipped disabled cert(s) skipped)"
   if [[ "$CA_JSON" == true ]]; then
-    printf '%s\n' "$@" | jq -sc '{dry_run: true, routes: map({name, outreach_node, app_node, certs: [.outreach_cert, .app_cert_name]})}' | json_print
+    jq -c --argjson skipped "$skipped" '[.[].certs[]] as $c
+      | {dry_run: true, skipped: $skipped,
+         batches: map({node, service, certs: [.certs[].id]}),
+         certs: [$c[] | {id, node, service, type, profile, route}],
+         routes: [$c | group_by(.route)[] | select(.[0].route != null) | {name: .[0].route, certs: map(.id)}]}' <<< "$batches" | json_print
   fi
 }
 
@@ -134,7 +169,6 @@ _renew_dry_run() {
 _renew_decrypt_key() {
   PLAINTEXT_KEY_RAW="$(mktemp "$CA_RUN_DIR/key.XXXXXX")" PLAINTEXT_KEY="$(mktemp "$CA_RUN_DIR/key.XXXXXX")"
   chmod 600 "$PLAINTEXT_KEY_RAW" "$PLAINTEXT_KEY"
-  trap '_renew_cleanup_keys' EXIT
   # The passphrase reaches openssl on stdin: never in argv, never on disk
   openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d \
       -in "$CA_KEY_ENC" -out "$PLAINTEXT_KEY_RAW" -pass stdin <<< "$_RENEW_PASS" 2>/dev/null \
@@ -147,71 +181,181 @@ _renew_decrypt_key() {
 }
 
 _renew_cleanup_keys() {
-  shred -u "$PLAINTEXT_KEY_RAW" "$PLAINTEXT_KEY" 2>/dev/null || rm -f "$PLAINTEXT_KEY_RAW" "$PLAINTEXT_KEY"
+  local f
+  for f in "${PLAINTEXT_KEY_RAW:-}" "${PLAINTEXT_KEY:-}"; do
+    [[ -n "$f" && -e "$f" ]] && { shred -u "$f" 2>/dev/null || rm -f "$f"; }
+  done
+  return 0
 }
 
-# _renew_issue_and_push <cert-name> <cn> <sans-json> <type> <node>
-_renew_issue_and_push() {
-  local cert_name="$1" cn="$2" sans_json="$3" type="$4" node="$5"
-  local cert_file="$LOCAL_CERT_DIR/$cert_name.crt" key_file="$LOCAL_CERT_DIR/$cert_name.key"
-  local remote_crt="$REMOTE_CERT_DIR/$cert_name.crt" remote_key="$REMOTE_CERT_DIR/$cert_name.key"
-  mkdir -p "$LOCAL_CERT_DIR"
+_renew_cleanup() {
+  _renew_cleanup_keys
+  [[ -n "${RENEW_TMP:-}" ]] && rm -rf "$RENEW_TMP"
+  return 0
+}
 
-  local san_flags=() san eku
-  while IFS= read -r san; do san_flags+=(--san "$san"); done < <(jq -r '.[]' <<< "$sans_json")
-  case "$type" in
-    server) eku="serverAuth" ;;
-    client) eku="clientAuth" ;;
-    both)   eku="serverAuth,clientAuth" ;;
-    *) err "Unknown cert type: $type"; return 1 ;;
+_renew_last_err() {
+  sed 's/\x1b\[[0-9;]*m//g; s/^\[✗\] //' "$1" | grep -v '^[[:space:]]*$' | tail -1 || true
+}
+
+# _renew_result <cert-json> <ok> <exit-code> <error> [facts-json] — one line of the report
+_renew_result() {
+  local facts="${5:-}"
+  [[ -n "$facts" ]] || facts='{}'
+  jq -c --argjson ok "$2" --argjson rc "$3" --arg e "$4" --argjson f "$facts" \
+    '{id, node, service, route, role} + {ok: $ok, exit_code: $rc}
+     + (if $ok then $f else {error: $e} end)' <<< "$1" >> "$RENEW_RESULTS"
+}
+
+# step templates, one per EKU — the only way to pin extKeyUsage with
+# 'step certificate create' (key usage follows the key type like step's own leaf)
+_renew_step_templates() {
+  local eku list
+  for eku in server client both; do
+    case "$eku" in
+      server) list='"serverAuth"' ;;
+      client) list='"clientAuth"' ;;
+      both)   list='"serverAuth", "clientAuth"' ;;
+    esac
+    cat > "$RENEW_TMP/leaf-$eku.tpl" <<TPL
+{
+  "subject": {{ toJson .Subject }},
+  "sans": {{ toJson .SANs }},
+{{- if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}
+  "keyUsage": ["keyEncipherment", "digitalSignature"],
+{{- else }}
+  "keyUsage": ["digitalSignature"],
+{{- end }}
+  "extKeyUsage": [$list],
+  "basicConstraints": {"isCA": false}
+}
+TPL
+  done
+}
+
+# _x509_iso <cert-file> <startdate|enddate> — date as YYYY-MM-DDTHH:MM:SSZ
+_x509_iso() {
+  local d
+  d="$(openssl x509 -noout "-$2" -in "$1" | cut -d= -f2)"
+  date -u -d "$d" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# _renew_stage <cert-json> <facts-file> — issue one cert and copy it to the node as .tmp
+_renew_stage() {
+  local cert_json="$1" factsf="$2" id node type cn profile prof eku key_type life
+  IFS=$'\t' read -r id node type cn profile < <(jq -r '[.id, .node, .type, .cn, .profile] | @tsv' <<< "$cert_json")
+  prof="$(tpl_profile "$profile")" || { err "$id: profile '$profile' is unusable"; return 1; }
+  IFS=$'\t' read -r eku key_type life < <(jq -r '[.eku, .key_type, (.lifetime_s | tostring)] | @tsv' <<< "$prof")
+  [[ "$eku" == auto ]] && eku="$type"
+
+  local kty=()
+  case "$key_type" in
+    ec-p256) kty=(--kty EC --curve P-256) ;;
+    ec-p384) kty=(--kty EC --curve P-384) ;;
+    rsa-*)   kty=(--kty RSA --size "${key_type#rsa-}") ;;
+    ed25519) kty=(--kty OKP --curve Ed25519) ;;
   esac
 
-  local step_out
+  local san_flags=() san
+  while IFS= read -r san; do san_flags+=(--san "$san"); done < <(jq -r '.sans[]' <<< "$cert_json")
+
+  local cert_file="$LOCAL_CERT_DIR/$id.crt" key_file="$LOCAL_CERT_DIR/$id.key" step_out
   step_out="$(step certificate create "$cn" "$cert_file" "$key_file" \
-    "${san_flags[@]}" \
-    --profile leaf --ca "$CA_CERT" --ca-key "$PLAINTEXT_KEY" \
-    --no-password --insecure --not-after 25h \
-    --set "extendedKeyUsage=${eku}" --force 2>&1)" \
-    || { err "step failed to issue $cert_name: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
-  say "    [issued]  $cert_name.crt  cn=$cn  type=$type"
+    "${san_flags[@]}" --template "$RENEW_TMP/leaf-$eku.tpl" \
+    --ca "$CA_CERT" --ca-key "$PLAINTEXT_KEY" \
+    --no-password --insecure --not-after "${life}s" "${kty[@]}" --force 2>&1)" \
+    || { err "step failed to issue $id: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
+  chmod 600 "$key_file"
 
-  node_scp "$node" "$cert_file" "$remote_crt.tmp"
-  node_scp "$node" "$key_file"  "$remote_key.tmp"
-  node_scp "$node" "$CA_CHAIN"  "$REMOTE_CERT_DIR/root_ca.crt"
-  node_ssh "$node" "mv $(ssh_q "$remote_crt.tmp" "$remote_crt") && mv $(ssh_q "$remote_key.tmp" "$remote_key")"
-  say "    [pushed]  $cert_name.crt/.key -> $node"
+  jq -nc --arg serial "$(openssl x509 -noout -serial -in "$cert_file" | cut -d= -f2)" \
+    --arg nb "$(_x509_iso "$cert_file" startdate)" --arg na "$(_x509_iso "$cert_file" enddate)" \
+    --arg fp "$(openssl x509 -noout -fingerprint -sha256 -in "$cert_file" | cut -d= -f2)" \
+    --arg node "$node" --arg svc "$(jq -r .service <<< "$cert_json")" --arg p "$profile" \
+    '{serial: $serial, not_before: $nb, not_after: $na, sha256: $fp, node: $node, service: $svc, profile: $p}' > "$factsf"
+  say "    [issued]  $id  cn=$cn  eku=$eku  $key_type  until $(jq -r .not_after "$factsf")"
+
+  node_scp "$node" "$cert_file" "$REMOTE_CERT_DIR/$id.crt.tmp"
+  node_scp "$node" "$key_file"  "$REMOTE_CERT_DIR/$id.key.tmp"
+  say "    [staged]  $id -> $node:$REMOTE_CERT_DIR"
 }
 
-_renew_reload() {
-  local node="$1" reload_cmd
-  reload_cmd="$(node_field "$node" '(.services // [] | map(select(.name == "nginx")) | first | .reload_cmd) // "sudo /usr/bin/systemctl reload nginx"')"
-  say "    [reload]  nginx on $node"
-  node_ssh "$node" "$reload_cmd"
-}
-
-_renew_route() {
-  local route_json="$1" rname domain outreach app app_ip app_port app_cert outreach_cert outreach_ip
-  IFS=$'\t' read -r rname domain outreach app app_ip app_port app_cert outreach_cert < <(
-    jq -r '[.name, .domain, .outreach_node, .app_node, .app_ip, (.app_port | tostring), .app_cert_name, .outreach_cert] | @tsv' <<< "$route_json")
-
+# _renew_batch <batch-json> — stage every cert of one (node, service), then activate
+_renew_batch() {
+  local batch="$1" node service svc
+  node="$(jq -r .node <<< "$batch")" service="$(jq -r .service <<< "$batch")"
   say ""
-  info "Route: $rname  ($domain)"
-  say "    $outreach -> $app ($app_ip:$app_port)"
+  info "$node / $service  ($(jq -r '[.certs[].id] | join(", ")' <<< "$batch"))"
 
-  outreach_ip="$(node_field "$outreach" .ip)"
-  node_field "$app" .ip >/dev/null
+  node_field "$node" .ip >/dev/null
+  svc="$(service_json "$node" "$service")"
+  [[ -n "$(jq -r .reload <<< "$svc")" ]] \
+    || { err "Service '$service' on '$node' has no reload command — set one: ca service set $service --node $node --reload '<cmd>'"; return 1; }
 
-  _renew_issue_and_push "$outreach_cert" "$domain" \
-    "$(jq -nc --arg a "$domain" --arg b "$outreach_ip" '[$a, $b]')" client "$outreach"
-  _renew_issue_and_push "$app_cert" "$app_cert" \
-    "$(jq -nc --arg a "$app_cert" --arg b "$app_ip" '[$a, $b]')" server "$app"
+  local cert_json id rc certerr="$RENEW_TMP/cert.err" staged=() facts=() factsf
+  while IFS= read -r cert_json; do
+    id="$(jq -r .id <<< "$cert_json")"
+    factsf="$RENEW_TMP/facts.$id"
+    : > "$certerr"
+    set +e
+    ( set -e; _renew_stage "$cert_json" "$factsf" ) 2> >(tee "$certerr" >&2)
+    rc=$?
+    wait $! 2>/dev/null
+    set -e
+    if (( rc == 0 )); then
+      staged+=("$id"); facts+=("$(cat "$factsf")")
+    else
+      local e
+      e="$(_renew_last_err "$certerr")"
+      _renew_result "$cert_json" false "$rc" "${e:-staging failed (exit $rc)}"
+      state_cert_fail "$id" "${e:-staging failed (exit $rc)}"
+      err "$id: not staged — the rest of the batch continues"
+    fi
+  done < <(jq -c '.certs[]' <<< "$batch")
+  (( ${#staged[@]} )) || return 0
 
-  _renew_reload "$outreach"
-  _renew_reload "$app"
+  # ── activate: install → validate → reload → health, rollback on failure ──
+  node_scp "$node" "$CA_CHAIN" "$REMOTE_CERT_DIR/root_ca.crt.tmp"
+  local out arc key_mode cert_mode format validate reload health
+  { read -r key_mode; read -r cert_mode; read -r format; read -r validate; read -r reload; read -r health; } \
+    < <(jq -r '.key_mode, .cert_mode, .format, .validate, .reload, .health' <<< "$svc")
+  set +e
+  out="$(node_ssh "$node" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" "$key_mode" "$cert_mode" "$format" \
+          "$validate" "$reload" "$health" "${staged[@]}")" < "$CA_CODE_DIR/lib/remote/activate.sh" 2>&1)"
+  arc=$?
+  set -e
+  grep '^STEP|' <<< "$out" | while IFS='|' read -r _ st res detail; do
+    case "$res" in
+      ok)   say "    [$st] ok${detail:+  $detail}" ;;
+      skip) say "    [$st] skipped: $detail" ;;
+      fail) say "    [$st] FAILED: $detail" ;;
+    esac
+  done
 
-  registry_write '
-    (.routes[]? | select(.name == $r) | .last_renewed) = $ts
-    | (.nodes[]? | select(.name == $o or .name == $a) | .last_renewed) = $ts' \
-    --arg r "$rname" --arg o "$outreach" --arg a "$app" --arg ts "$(now_utc)"
-  ok "Route '$rname' cert pair renewed"
+  local result fail_step fail_detail i
+  result="$(grep '^RESULT|' <<< "$out" | tail -1)"
+  if [[ "$result" == "RESULT|ok|-" && $arc -eq 0 ]]; then
+    for i in "${!staged[@]}"; do
+      cert_json="$(jq -c --arg i "${staged[$i]}" '.certs[] | select(.id == $i)' <<< "$batch")"
+      _renew_result "$cert_json" true 0 "" "$(jq -c --arg v "$(grep -q '^STEP|validate|ok' <<< "$out" && echo true || echo false)" \
+                                               '. + {validated: ($v == "true")}' <<< "${facts[$i]}")"
+      state_cert_ok "${staged[$i]}" "${facts[$i]}"
+    done
+    ok "$node/$service: ${#staged[@]} cert(s) active"
+    return 0
+  fi
+
+  if [[ -n "$result" ]]; then
+    fail_step="${result#RESULT|fail|}"
+    fail_detail="$(grep "^STEP|$fail_step|fail|" <<< "$out" | tail -1 | cut -d'|' -f4-)"
+    fail_detail="$fail_step failed${fail_detail:+: $fail_detail} (previous certs restored)"
+  else
+    fail_detail="activation failed: $(grep -v '^[[:space:]]*$' <<< "$out" | tail -1)"
+  fi
+  err "$node/$service: $fail_detail"
+  for i in "${!staged[@]}"; do
+    cert_json="$(jq -c --arg i "${staged[$i]}" '.certs[] | select(.id == $i)' <<< "$batch")"
+    _renew_result "$cert_json" false "$((arc ? arc : 1))" "$fail_detail"
+    state_cert_fail "${staged[$i]}" "$fail_detail"
+  done
+  return 0
 }

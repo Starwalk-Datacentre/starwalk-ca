@@ -1,0 +1,3 @@
+# ── outreach HAProxy ({{outreach_node}}) — route {{route}} → {{app_node}} ──
+backend {{route}}_app
+    server {{app_node}} {{app_ip}}:{{app_port}} ssl crt {{cert_dir}}/{{outreach_cert}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required sni str({{app_cert}}) verifyhost {{app_cert}}
