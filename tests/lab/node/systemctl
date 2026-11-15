@@ -1,6 +1,8 @@
 #!/bin/bash
 # Minimal systemctl stand-in for containers (tests only).
-action="$1"; unit="${2:-}"; unit="${unit%.service}"
+quiet=false args=()
+for a in "$@"; do case "$a" in --quiet|-q) quiet=true ;; -*) ;; *) args+=("$a") ;; esac; done
+action="${args[0]:-}"; unit="${args[1]:-}"; unit="${unit%.service}"
 case "$action" in
   reload|restart)
     case "$unit" in
@@ -18,8 +20,8 @@ case "$action" in
       nginx)    pgrep -x nginx >/dev/null ;;
       ssh|sshd) pgrep -x sshd  >/dev/null ;;
       *) false ;;
-    esac && { echo active; exit 0; }
-    echo inactive; exit 3 ;;
+    esac && { [ "$quiet" = true ] || echo active; exit 0; }
+    [ "$quiet" = true ] || echo inactive; exit 3 ;;
   cat) exit 1 ;;              # no unit files here
   *)   exit 0 ;;              # start/stop/enable/reset-failed: nothing to do
 esac

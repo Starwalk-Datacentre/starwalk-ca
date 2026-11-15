@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.3.0"
+CA_VERSION="0.4.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -41,6 +41,8 @@ core_resolve_layout() {
     : "${CA_KNOWN_HOSTS:=$CA_DATA_DIR/known_hosts}"
     : "${CA_REGISTRY_LOCK:=$CA_RUN_DIR/registry.lock}"
     : "${CA_RENEW_LOCK:=$CA_RUN_DIR/renew.lock}"
+    : "${CA_STATE_FILE:=$CA_DATA_DIR/state.json}"
+    : "${CA_STATE_LOCK:=$CA_RUN_DIR/state.lock}"
   else
     : "${CA_CONFIG_DIR:=$CA_HOME/config}"
     : "${CA_DATA_DIR:=$CA_HOME}"
@@ -49,7 +51,11 @@ core_resolve_layout() {
     : "${CA_KNOWN_HOSTS:=$CA_CONFIG_DIR/known_hosts}"
     : "${CA_REGISTRY_LOCK:=$CA_CONFIG_DIR/.registry.lock}"
     : "${CA_RENEW_LOCK:=$CA_CONFIG_DIR/.renew.lock}"
+    : "${CA_STATE_FILE:=$CA_CONFIG_DIR/state.json}"
+    : "${CA_STATE_LOCK:=$CA_CONFIG_DIR/.state.lock}"
   fi
+  # Template lookup: local overrides first, then the templates shipped with the code
+  : "${CA_TEMPLATE_DIR:=$CA_CONFIG_DIR/templates}"
   : "${CA_CONF:=$CA_CONFIG_DIR/ca.conf}"
   : "${CA_KEYS_DIR:=$CA_DATA_DIR/keys}"
   : "${CA_CREDSTORE:=$CA_CONFIG_DIR/credstore/ca-pass.cred}"

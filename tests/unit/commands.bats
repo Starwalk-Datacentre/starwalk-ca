@@ -17,24 +17,38 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" node frob;  [ "$status" -eq 64 ]
 }
 
-@test "service add / ls / rm" {
-  run "$CA" service add haproxy --node app-01 --reload "sudo systemctl reload haproxy"
-  [ "$status" -eq 0 ]
-  [ "$("$CA" service ls --node app-01 --json | jq -c 'map(.name)')" = '["nginx","haproxy"]' ]
-  run "$CA" service add haproxy --node app-01 --reload x;  [ "$status" -eq 1 ]
-  run "$CA" service add x --node nope --reload x;          [ "$status" -eq 1 ]
-  run "$CA" service rm haproxy --node app-01 --yes;        [ "$status" -eq 0 ]
-  [ "$(registry '[.nodes[1].services[].name]')" = '["nginx"]' ]
+@test "service add / set / ls / rm with templates" {
+  run "$CA" service add haproxy --node app-01;            [ "$status" -eq 0 ]
+  [ "$("$CA" service ls --node app-01 --json | jq -c 'map([.name, .template, .format])')" = '[["nginx","nginx","separate"],["haproxy","haproxy","combined"]]' ]
+  run "$CA" service add haproxy --node app-01;            [ "$status" -eq 1 ] && [[ "$output" == *"already exists"* ]]
+  run "$CA" service add nginx --node nope;                [ "$status" -eq 1 ]
+  run "$CA" service add myapp --node app-01;              [ "$status" -eq 64 ] && [[ "$output" == *"No service template"* ]]
+  run "$CA" service add myapp --node app-01 --template generic;  [ "$status" -eq 64 ] && [[ "$output" == *"--reload"* ]]
+  run "$CA" service add myapp --node app-01 --template generic --reload "sudo systemctl restart myapp"
+  [ "$status" -eq 0 ] && [ "$(registry -r '.nodes[1].services[2].reload')" = "systemctl restart myapp" ]
+  run "$CA" service set myapp --node app-01 --reload "systemctl reload myapp"; [ "$status" -eq 0 ]
+  [ "$("$CA" service ls --node app-01 --json | jq -r '.[2].reload')" = "systemctl reload myapp" ]
+  run "$CA" service rm haproxy --node app-01 --yes;       [ "$status" -eq 0 ]
+  [ "$(registry -c '[.nodes[1].services[].name]')" = '["nginx","myapp"]' ]
 }
 
-@test "multi-line reload command is refused" {
-  run "$CA" service add x --node app-01 --reload $'a\nb'
-  [ "$status" -eq 64 ]
+@test "reload overrides must be one plain command" {
+  run "$CA" service add x --node app-01 --template generic --reload $'a\nb';         [ "$status" -eq 64 ]
+  run "$CA" service add x --node app-01 --template generic --reload 'a; rm -rf /';    [ "$status" -eq 64 ]
+  run "$CA" service add x --node app-01 --template generic --reload 'a $(id)';        [ "$status" -eq 64 ]
+  run "$CA" service add x --node app-01 --template generic --reload 'a && b';         [ "$status" -eq 64 ]
+}
+
+@test "service rm is refused while a route or cert uses it" {
+  add_route >/dev/null
+  run "$CA" service rm nginx --node app-01 --yes
+  [ "$status" -eq 1 ] && [[ "$output" == *"route web"* ]]
 }
 
 @test "route add: JSON output, duplicates and unknown nodes" {
   run --separate-stderr add_route --json
   [ "$status" -eq 0 ] && [ "$(jq -r .route.app_cert_name <<< "$output")" = app_web ]
+  [ "$(jq -c '[.certs[] | [.id, .node, .type, .sans]]' <<< "$output")" = '[["outreach_web.test","outreach-01","client",["web.test","10.0.0.1"]],["app_web","app-01","server",["app_web","10.0.0.2"]]]' ]
   run add_route;  [ "$status" -eq 1 ] && [[ "$output" == *"already exists"* ]]
   run "$CA" route add other --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2
   [ "$status" -eq 1 ] && [[ "$output" == *"already has a route"* ]]
@@ -73,13 +87,30 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" renew;                          [ "$status" -eq 64 ]
   run "$CA" renew --all --route web;        [ "$status" -eq 64 ]
   run "$CA" renew --route nope;             [ "$status" -eq 3 ]
-  run "$CA" renew --node outreach-01;       [ "$status" -eq 3 ]   # no routes yet
+  run "$CA" renew --node outreach-01;       [ "$status" -eq 3 ]   # no certs yet
+  run "$CA" renew --service nginx;          [ "$status" -eq 64 ]  # needs --node/--all
 }
 
 @test "renew --dry-run lists the work without config or CA key" {
   add_route >/dev/null
   run --separate-stderr "$CA" renew --all --dry-run --json
   [ "$status" -eq 0 ] && [ "$(jq -c '.routes[0].certs' <<< "$output")" = '["outreach_web.test","app_web"]' ]
+  [ "$(jq -c '.batches | map([.node, .service, .certs])' <<< "$output")" = '[["outreach-01","nginx",["outreach_web.test"]],["app-01","nginx",["app_web"]]]' ]
+}
+
+@test "renew selects by cert, domain and node+service; disabled certs are skipped" {
+  add_route >/dev/null
+  "$CA" cert add c1 --node app-01 --service nginx --type server --san c1.test -q
+  run --separate-stderr "$CA" renew --cert c1 --dry-run --json
+  [ "$(jq -c '[.certs[].id]' <<< "$output")" = '["c1"]' ]
+  run --separate-stderr "$CA" renew --domain web.test --dry-run --json
+  [ "$(jq -c '[.certs[].id]' <<< "$output")" = '["outreach_web.test"]' ]
+  run --separate-stderr "$CA" renew --node app-01 --service nginx --dry-run --json
+  [ "$(jq -c '[.certs[].id]' <<< "$output")" = '["app_web","c1"]' ]
+  "$CA" cert disable c1 -q
+  run --separate-stderr "$CA" renew --all --dry-run --json
+  [ "$(jq -c '[.skipped, (.certs | length)]' <<< "$output")" = '[1,2]' ]
+  run "$CA" renew --cert c1;  [ "$status" -eq 3 ] && [[ "$output" == *"disabled"* ]]
 }
 
 @test "renew refuses to overlap a running renew (exit 3)" {
@@ -98,20 +129,61 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   jq '.nodes[0].ip = "127.0.0.1" | .nodes[0].ssh_port = 1' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
   run --separate-stderr "$CA" status --node outreach-01 --json
   [ "$status" -eq 0 ] && [ "$(jq -r '.nodes[0].reachable' <<< "$output")" = false ]
+  [ "$(jq -c '.certs' <<< "$output")" = '[]' ]
 }
 
 @test "list and node show emit valid JSON" {
   add_route >/dev/null
-  [ "$("$CA" list --json | jq -c '[(.nodes | length), (.routes | length)]')" = '[2,1]' ]
+  [ "$("$CA" list --json | jq -c '[(.nodes | length), (.routes | length), (.certs | length)]')" = '[2,1,2]' ]
   [ "$("$CA" node show app-01 --json 2>/dev/null | jq -r '.routes[0].name')" = web ]
 }
 
-@test "domain and cert definitions: add, duplicate, remove" {
-  run "$CA" domain add a.test --node app-01 --service nginx;      [ "$status" -eq 0 ]
+@test "cert add / ls / show / rm, and domain add as a deprecated alias" {
+  run --separate-stderr "$CA" domain add a.test --node app-01 --service nginx
+  [ "$status" -eq 0 ] && [[ "$stderr" == *"deprecated"* ]]
+  [ "$(registry -c '.certs[0] | [.id, .type, .sans, .enabled]')" = '["a.test","server",["a.test"],true]' ]
   run "$CA" domain add a.test --node outreach-01 --service nginx; [ "$status" -eq 1 ]
   run "$CA" domain rm a.test --yes;                               [ "$status" -eq 0 ]
   run "$CA" cert add c1 --node app-01 --service nginx --type both --san c1.test --san 10.0.0.2; [ "$status" -eq 0 ]
   run "$CA" cert add c2 --node app-01 --service nginx --type bogus --san x;  [ "$status" -eq 64 ]
-  run "$CA" cert add c3 --node app-01 --service nginx --type server;         [ "$status" -eq 64 ]
-  [ "$("$CA" cert ls --json | jq -c '.[0].sans')" = '["c1.test","10.0.0.2"]' ]
+  run "$CA" cert add c3 --node app-01 --service nginx --type server --profile nope; [ "$status" -eq 64 ]
+  run "$CA" cert add c3 --node app-01 --service ghost --type server;         [ "$status" -eq 1 ]
+  run "$CA" cert add root_ca --node app-01 --service nginx --type server;    [ "$status" -eq 64 ]
+  run "$CA" cert add c3 --node app-01 --service nginx --type server --profile mtls-short; [ "$status" -eq 0 ]
+  [ "$("$CA" cert ls --json | jq -c 'map([.id, .cn, .sans, .profile])')" = '[["c1","c1.test",["c1.test","10.0.0.2"],"default"],["c3","c3",["c3"],"mtls-short"]]' ]
+  run --separate-stderr "$CA" cert show c3 --json
+  [ "$status" -eq 0 ] && [ "$(jq -c '[.profile_detail.lifetime_s, .state]' <<< "$output")" = '[86400,null]' ]
+  run "$CA" cert rm c3 --yes; [ "$status" -eq 0 ]
+}
+
+@test "route certs are managed through the route" {
+  add_route >/dev/null
+  run "$CA" cert rm app_web --yes
+  [ "$status" -eq 1 ] && [[ "$output" == *"route rm web"* ]]
+  run "$CA" cert add app_web --node app-01 --service nginx --type server
+  [ "$status" -eq 1 ] && [[ "$output" == *"already exists"* ]]
+  run "$CA" cert disable app_web; [ "$status" -eq 0 ] && [[ "$output" == *"Route 'web'"* ]]
+  [ "$(registry -c '.routes[0].enabled')" = false ]
+  [ "$("$CA" cert ls --json | jq -c 'map(.enabled)')" = '[false,false]' ]
+  run "$CA" cert enable outreach_web.test; [ "$status" -eq 0 ]
+  [ "$(registry -c '.routes[0].enabled')" = null ]
+}
+
+@test "route snippet renders both ends from the nginx templates" {
+  add_route --app-port 9443 >/dev/null
+  run --separate-stderr "$CA" route snippet web
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"proxy_pass                    https://10.0.0.2:9443;"* ]]
+  [[ "$output" == *"proxy_ssl_certificate         /etc/certs/outreach_web.test.crt;"* ]]
+  [[ "$output" == *"listen 9443 ssl;"* ]]
+  [[ "$output" == *'proxy_ssl_name                "app_web";'* ]]
+  [[ "$output" != *"{{"* ]]
+  run --separate-stderr "$CA" route snippet web --role app --json
+  [ "$(jq -c '[.snippets[] | [.role, .node]]' <<< "$output")" = '[["app","app-01"]]' ]
+}
+
+@test "route add registers the service from its template when missing" {
+  jq '.nodes[1].services = []' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
+  run add_route
+  [ "$status" -eq 0 ] && [ "$(registry -c '.nodes[1].services')" = '[{"name":"nginx","template":"nginx"}]' ]
 }

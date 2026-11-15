@@ -135,8 +135,7 @@ node_add() {
       distro_family: $family,
       services:      [],
       enrolled_at:   $ts,
-      status:        "enrolled",
-      last_renewed:  null
+      status:        "enrolled"
     }]' \
     --arg name "$NAME" --arg ip "$IP" --argjson ssh_port "$((10#$SSH_PORT))" \
     --arg cert_user "$CERT_USER" --arg key "$NODE_KEY" --arg fp "$key_fp" \
@@ -192,7 +191,7 @@ node_rm() {
   cli_arg NAME
   cli_opt --name        name! NAME        "Node to remove"
   cli_opt --purge       bool  PURGE       "Also shred the node's SSH keypair on this machine"
-  cli_opt --with-routes bool  WITH_ROUTES "Also remove routes that use this node (otherwise refused)"
+  cli_opt --with-routes bool  WITH_ROUTES "Also remove the routes and certs that use this node (otherwise refused)"
   cli_example "ca node rm web-01 --purge --yes"
   cli_parse "$@"
 
@@ -203,17 +202,21 @@ node_rm() {
   local key ip port routes=()
   IFS=$'\t' read -r key ip port < <(registry_query \
     '.nodes[] | select(.name == $n) | [(.key // ""), .ip, (.ssh_port // 22 | tostring)] | @tsv' --arg n "$NAME")
+  local certs=()
   mapfile -t routes < <(routes_using_node "$NAME")
+  mapfile -t certs < <(registry_query '.certs[]? | select(.node == $n) | .id' --arg n "$NAME")
 
-  if (( ${#routes[@]} )) && [[ "$WITH_ROUTES" != true ]]; then
-    err "Node '$NAME' is used by ${#routes[@]} route(s): ${routes[*]}"
-    err "  Removing it would leave those routes failing on every renewal."
+  if (( ${#routes[@]} + ${#certs[@]} )) && [[ "$WITH_ROUTES" != true ]]; then
+    (( ${#routes[@]} )) && err "Node '$NAME' is used by ${#routes[@]} route(s): ${routes[*]}"
+    (( ${#certs[@]} ))  && err "Node '$NAME' has ${#certs[@]} cert(s): ${certs[*]}"
+    err "  Removing it would leave those failing on every renewal."
     die "  Re-run with --with-routes to remove them too."
   fi
 
   say ""
   say "  Node to remove:   $NAME ($ip)"
   (( ${#routes[@]} )) && say "  Routes to remove: ${routes[*]}"
+  (( ${#certs[@]} ))  && say "  Certs to remove:  ${certs[*]}"
   [[ "$PURGE" == true ]] && say "  Keypair will be shredded: $key"
   say ""
   if [[ "$CA_DRY_RUN" != true ]]; then
@@ -222,7 +225,8 @@ node_rm() {
 
   registry_write '
     .nodes  |= map(select(.name != $n))
-    | .routes = ((.routes // []) | map(select(.outreach_node != $n and .app_node != $n)))' \
+    | .routes = ((.routes // []) | map(select(.outreach_node != $n and .app_node != $n)))
+    | .certs  = ((.certs // []) | map(select(.node != $n)))' \
     --arg n "$NAME"
   [[ "$CA_DRY_RUN" == true ]] && { say "[dry-run] nothing removed"; return 0; }
 
@@ -263,21 +267,22 @@ node_ls() {
   fi
 
   local rows
-  rows="$(registry_query '
-    . as $r | .nodes[]? | .name as $nn | [
+  rows="$(registry_query "$REG_DEFS"'
+    . as $r | all_certs as $c | .nodes[]? | .name as $nn | [
       .name, .ip, ((.ssh_port // 22) | tostring), (.distro_family // "-"),
       ((.services // []) | map(.name) | join(",") | if . == "" then "-" else . end),
       ([$r.routes[]? | select(.outreach_node == $nn or .app_node == $nn)] | length | tostring),
-      (.last_renewed // "never")
+      ([$c[] | select(.node == $nn)] | length | tostring),
+      (.enrolled_at // "-")
     ] | @tsv')"
   if [[ -z "$rows" ]]; then say "  No nodes enrolled yet — see: ca node add --help"; return 0; fi
-  { printf 'NAME\tIP\tSSH\tDISTRO\tSERVICES\tROUTES\tLAST RENEWED\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
+  { printf 'NAME\tIP\tSSH\tDISTRO\tSERVICES\tROUTES\tCERTS\tENROLLED\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
 }
 
 # ── node show ───────────────────────────────────────────────────────────────
 node_show() {
   local NAME
-  cli_begin "node show" "Show a node: services, cert definitions, routes and pinned host key." "json"
+  cli_begin "node show" "Show a node: services, certs, routes and pinned host key." "json"
   cli_arg NAME
   cli_opt --name name! NAME "Node name"
   cli_parse "$@"
@@ -288,11 +293,15 @@ node_show() {
   IFS=$'\t' read -r ip port < <(registry_query '.nodes[] | select(.name == $n) | [.ip, (.ssh_port // 22 | tostring)] | @tsv' --arg n "$NAME")
   pinned="$(ssh_pinned_keys "$ip" "$port" | ssh_fingerprints | paste -sd' ')"
 
+  local certs
+  certs="$(registry_certs 'map(select(.node == $n))' -c --arg n "$NAME" \
+           | jq -c --argjson st "$(state_query '.certs' -c)" 'map(. + {state: ($st[.id] // null)})')"
   if [[ "$CA_JSON" == true ]]; then
     registry_query '. as $r | .nodes[] | select(.name == $n)
       | . + {routes: [$r.routes[]? | select(.outreach_node == $n or .app_node == $n)],
+             certs: $certs,
              pinned_host_keys: ($pinned | split(" ") | map(select(. != "")))}' \
-      -c --arg n "$NAME" --arg pinned "$pinned" | json_print
+      -c --arg n "$NAME" --arg pinned "$pinned" --argjson certs "$certs" | json_print
     return 0
   fi
 
@@ -300,20 +309,25 @@ node_show() {
     "  \(.name)  [\(.ip):\(.ssh_port // 22)]  distro: \(.distro_family // "-")",
     "  cert user:    \(.cert_user // "cert")",
     "  key:          \(.key)  (\(.fingerprint // "-"))",
-    "  enrolled:     \(.enrolled_at // "-")    last renewed: \(.last_renewed // "never")",
+    "  enrolled:     \(.enrolled_at // "-")",
     "",
     "  services:",
     (if (.services // []) == [] then "    none" else
-      (.services[] | "    \(.name)    reload: \(.reload_cmd)",
-        ((.domains // [])[] | "      domain: \(.)"),
-        ((.certs // [])[] | "      cert:   \(.domain)  type=\(.type)  sans=\(.sans | join(","))"))
+      (.services[] | "    \(.name)    template: \(.template // .name)" + (if .reload then "    reload: \(.reload)" else "" end))
+    end),
+    "",
+    "  certs:",
+    (if $certs == [] then "    none" else
+      ($certs[] | "    \(.id)  \(.service)  \(.type)  profile=\(.profile)" + (if .route then "  route=\(.route)" else "" end)
+                  + (if .enabled == false then "  (disabled)" else "" end)
+                  + "  renewed: \(.state.last_success // "never")")
     end),
     "",
     "  routes:",
     ([$r.routes[]? | select(.outreach_node == $n or .app_node == $n)] as $rt |
       if $rt == [] then "    none" else
-      ($rt[] | "    \(.name)  \(.domain)  (\(if .outreach_node == $n then "outreach" else "app" end))") end)
-  ' --arg n "$NAME"
+      ($rt[] | "    \(.name)  \(.domain)  (\(if .outreach_node == $n then "outreach" else "app" end)\(if .app_node == $n and .outreach_node == $n then " + app" else "" end))") end)
+  ' --arg n "$NAME" --argjson certs "$certs"
   say ""
   say "  pinned host key: ${pinned:-NOT PINNED (pinned on next contact, or run: ca node pin $NAME)}"
 }

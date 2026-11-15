@@ -141,7 +141,7 @@ mkdir -p "$PREFIX/releases"
 staging="$PREFIX/releases/.$VERSION.new"
 rm -rf "$staging"
 mkdir -p "$staging"
-cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$staging/"
+cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$staging/"
 [[ -f "$SRC_DIR/README.md" ]] && cp "$SRC_DIR/README.md" "$staging/"
 chown -R root:root "$staging"
 find "$staging" -type d -exec chmod 755 {} +

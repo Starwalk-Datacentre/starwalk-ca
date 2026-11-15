@@ -1,113 +1,206 @@
 #!/bin/bash
-# commands/cert.sh — ca cert add | rm | ls
+# commands/cert.sh — ca cert add | rm | ls | show | enable | disable
 #
-# Cert definitions under a service. 'ca renew' issues route certs only today;
-# these definitions become issuable with registry v2 (v0.3).
+# A cert belongs to a service on a node and is issued by 'ca renew' with the
+# lifetime, key type and EKU of its profile (templates/profiles). Its id is
+# also its file name on the node: <id>.crt and <id>.key (or <id>.pem).
+# Route certs (from 'ca route add') are listed here too; they are managed
+# through their route.
 #
-# TYPE meanings:
-#   server  — this node is connected TO; the cert proves its identity to clients
-#   client  — this node initiates connections; presented to upstreams
-#   both    — server and client (common for middle-tier nodes in a mesh)
+# TYPE: server (others connect to it) · client (it connects out) · both
 
 cert_usage() {
   cat <<USAGE_EOF
 
 Usage:
-  ca cert add <domain> --node <node> --service <svc> --type <server|client|both> --san <v> [--san <v>...] [--peer <node>...]
-  ca cert rm  <domain>
-  ca cert ls  [--node <node>]
+  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>]
+  ca cert rm <id>
+  ca cert ls [--node <node>] [--service <svc>]
+  ca cert show <id>
+  ca cert enable <id> | ca cert disable <id>
 
-Note: cert definitions are recorded but not issued yet (per-service certs land in v0.3).
-For mTLS today use: ca route add
+Profiles: $(tpl_names profiles | paste -sd' ' -)   (details: ca template show profiles <p>)
 
 USAGE_EOF
 }
 
-_cert_owner() {
-  registry_query '
-    first(.nodes[]? as $node | $node.services[]? as $svc | $svc.certs[]?
-          | select(.domain == $d) | "\($node.name)\t\($svc.name)") // empty' --arg d "$1"
+# _cert_get <id> — the cert (standalone or route) as JSON, or die
+_cert_get() {
+  local j
+  j="$(registry_certs 'map(select(.id == $id)) | first // empty' -c --arg id "$1")"
+  [[ -n "$j" ]] || die "$EX_PRECOND" "Cert '$1' not found (see: ca cert ls)"
+  printf '%s\n' "$j"
 }
 
 cert_add() {
-  local DOMAIN NODE SERVICE TYPE
-  cli_begin "cert add" "Register a cert definition under a service (recorded, not yet issued)." "json dry-run"
-  cli_arg DOMAIN
-  cli_opt --domain  name!  DOMAIN  "Primary name; also the filename <domain>.crt"
-  cli_opt --node    name!  NODE    "Node name"
-  cli_opt --service name!  SERVICE "Service on that node"
+  local ID NODE SERVICE TYPE CN PROFILE
+  cli_begin "cert add" "Add a cert for a service; 'ca renew --cert <id>' issues and activates it." "json dry-run"
+  cli_arg ID
+  cli_opt --id      name!  ID      "Cert id; also the file name on the node (<id>.crt / <id>.key)"
+  cli_opt --node    name!  NODE    "Node the cert is installed on"
+  cli_opt --service name!  SERVICE "Service on that node that uses it"
   cli_opt --type    str!   TYPE    "server | client | both"
-  cli_opt --san     list!  SANS    "Subject alternative name — IP or hostname (repeatable)"
-  cli_opt --peer    list   PEERS   "Node that will verify this cert (informational, repeatable)"
-  cli_example "ca cert add app-01.internal --node app-01 --service nginx --type both --san app-01.internal --san 192.168.1.50"
+  cli_opt --san     list   SANS    "Subject alternative name — IP or hostname (repeatable; default: the CN)"
+  cli_opt --cn      host   CN      "Common name (default: first hostname SAN, else the id)"
+  cli_opt --profile name   PROFILE "Cert profile" default
+  cli_opt --peer    list   PEERS   "Node that verifies this cert (informational, repeatable)"
+  cli_example "ca cert add grafana --node app-01 --service nginx --type server --san grafana.internal --san 192.168.1.50"
   cli_parse "$@"
 
   [[ "$TYPE" =~ ^(server|client|both)$ ]] || die "$EX_USAGE" "--type must be one of: server, client, both"
+  valid_cert_id "$ID" || die "$EX_USAGE" "Cert id '$ID' is not usable as a file name"
   local s
-  for s in "${SANS[@]}"; do valid_host "$s" || die "$EX_USAGE" "--san: '$s' is not a valid IP or hostname"; done
+  for s in ${SANS[@]+"${SANS[@]}"}; do valid_host "$s" || die "$EX_USAGE" "--san: '$s' is not a valid IP or hostname"; done
   for s in ${PEERS[@]+"${PEERS[@]}"}; do valid_name "$s" || die "$EX_USAGE" "--peer: '$s' is not a valid node name"; done
+  if [[ -z "$CN" ]]; then
+    for s in ${SANS[@]+"${SANS[@]}"}; do
+      [[ "$s" =~ [A-Za-z] && "$s" != *:* ]] && { CN="$s"; break; }
+    done
+    [[ -n "$CN" ]] || CN="$ID"
+  fi
+  (( ${#SANS[@]} )) || SANS=("$CN")
+  tpl_profile "$PROFILE" >/dev/null || exit "$EX_USAGE"
 
   registry_require
   registry_lock
   node_exists "$NODE" || die "Node '$NODE' not found"
-  service_exists "$NODE" "$SERVICE" || die "Service '$SERVICE' not found on '$NODE' — add it: ca service add $SERVICE --node $NODE --reload '<cmd>'"
+  service_exists "$NODE" "$SERVICE" || die "Service '$SERVICE' not found on '$NODE' — add it: ca service add $SERVICE --node $NODE"
+  cert_exists "$ID" && die "Cert '$ID' already exists (see: ca cert show $ID)"
 
-  local owner owner_node owner_svc
-  owner="$(_cert_owner "$DOMAIN")"
-  if [[ -n "$owner" ]]; then
-    IFS=$'\t' read -r owner_node owner_svc <<< "$owner"
-    die "Cert '$DOMAIN' already registered on node '$owner_node' service '$owner_svc'"
-  fi
-
-  local sans_json peers_json
-  sans_json="$(jq -nc '$ARGS.positional' --args "${SANS[@]}")"
-  peers_json="$(jq -nc '$ARGS.positional' --args ${PEERS[@]+"${PEERS[@]}"})"
-  registry_write '
-    (.nodes[] | select(.name == $n) | .services[] | select(.name == $s) | .certs) |=
-      ((. // []) + [{domain: $d, type: $t, sans: $sans, peers: $peers}])' \
-    --arg n "$NODE" --arg s "$SERVICE" --arg d "$DOMAIN" --arg t "$TYPE" \
-    --argjson sans "$sans_json" --argjson peers "$peers_json"
+  local cert
+  cert="$(jq -nc --arg id "$ID" --arg n "$NODE" --arg s "$SERVICE" --arg t "$TYPE" --arg cn "$CN" \
+    --arg p "$PROFILE" --arg ts "$(now_utc)" \
+    --argjson sans "$(jq -nc '$ARGS.positional' --args "${SANS[@]}")" \
+    --argjson peers "$(jq -nc '$ARGS.positional' --args ${PEERS[@]+"${PEERS[@]}"})" \
+    '{id: $id, node: $n, service: $s, type: $t, cn: $cn, sans: $sans, peers: $peers,
+      profile: $p, enabled: true, created_at: $ts}')"
+  registry_write '.certs = ((.certs // []) + [$c])' --argjson c "$cert"
   [[ "$CA_DRY_RUN" == true ]] && return 0
 
-  if [[ "$CA_JSON" == true ]]; then
-    json_out '{ok: true, node: $n, service: $s, cert: {domain: $d, type: $t, sans: $sans, peers: $peers}, issued: false}' \
-      --arg n "$NODE" --arg s "$SERVICE" --arg d "$DOMAIN" --arg t "$TYPE" --argjson sans "$sans_json" --argjson peers "$peers_json"
-    return 0
-  fi
-  ok "Cert registered: $DOMAIN  ($NODE → $SERVICE, type=$TYPE, sans=$(jq -r 'join(",")' <<< "$sans_json"))"
-  warn "Recorded only: 'ca renew' issues route certs today (per-service certs land in v0.3). For mTLS use: ca route add"
+  [[ "$CA_JSON" == true ]] && { json_out '{ok: true, cert: $c}' --argjson c "$cert"; return 0; }
+  ok "Cert '$ID' added: $NODE → $SERVICE  type=$TYPE  cn=$CN  sans=$(IFS=,; echo "${SANS[*]}")  profile=$PROFILE"
+  say "    Issue now: ca renew --cert $ID"
 }
 
 cert_rm() {
-  local DOMAIN
-  cli_begin "cert rm" "Remove a cert definition." "json dry-run yes"
-  cli_arg DOMAIN
-  cli_opt --domain name! DOMAIN "Cert domain"
+  local ID
+  cli_begin "cert rm" "Remove a standalone cert. Files already on the node stay until removed by hand." "json dry-run yes"
+  cli_arg ID
+  cli_opt --id name! ID "Cert id"
   cli_parse "$@"
   registry_require
   registry_lock
-  local owner owner_node owner_svc
-  owner="$(_cert_owner "$DOMAIN")"
-  [[ -n "$owner" ]] || die "Cert '$DOMAIN' not found"
-  IFS=$'\t' read -r owner_node owner_svc <<< "$owner"
-  [[ "$CA_DRY_RUN" == true ]] || confirm "Remove cert '$DOMAIN' from $owner_node → $owner_svc?" || { say "Aborted."; return 0; }
-  registry_write '(.nodes[].services[]?.certs) |= (if . == null then null else map(select(.domain != $d)) end)' --arg d "$DOMAIN"
+  local c route
+  c="$(_cert_get "$ID")"
+  route="$(jq -r '.route // empty' <<< "$c")"
+  [[ -z "$route" ]] || die "Cert '$ID' belongs to route '$route' — remove the route instead: ca route rm $route"
+  [[ "$CA_DRY_RUN" == true ]] || confirm "Remove cert '$ID' ($(jq -r '"\(.node) → \(.service)"' <<< "$c"))?" || { say "Aborted."; return 0; }
+  registry_write '.certs |= map(select(.id != $id))' --arg id "$ID"
   [[ "$CA_DRY_RUN" == true ]] && return 0
-  [[ "$CA_JSON" == true ]] && { json_out '{ok: true, removed: $d}' --arg d "$DOMAIN"; return 0; }
-  ok "Cert '$DOMAIN' removed from $owner_node → $owner_svc"
+  state_write 'del(.certs[$id])' --arg id "$ID"
+  [[ "$CA_JSON" == true ]] && { json_out '{ok: true, removed: $id}' --arg id "$ID"; return 0; }
+  ok "Cert '$ID' removed"
+}
+
+_cert_set_enabled() {
+  local ID="$1" on="$2" c route
+  registry_require
+  registry_lock
+  c="$(_cert_get "$ID")"
+  route="$(jq -r '.route // empty' <<< "$c")"
+  if [[ -n "$route" ]]; then
+    registry_write '(.routes[] | select(.name == $r)) |= (if $on then del(.enabled) else .enabled = false end)' \
+      --arg r "$route" --argjson on "$on"
+  else
+    registry_write '(.certs[] | select(.id == $id)).enabled = $on' --arg id "$ID" --argjson on "$on"
+  fi
+  [[ "$CA_DRY_RUN" == true ]] && return 0
+  [[ "$CA_JSON" == true ]] && { json_out '{ok: true, id: $id, enabled: $on, route: $r}' --arg id "$ID" --argjson on "$on" --arg r "$route"; return 0; }
+  local what="Cert '$ID'"
+  [[ -n "$route" ]] && what="Route '$route' (both of its certs)"
+  if [[ "$on" == true ]]; then ok "$what enabled for renewals"; else ok "$what disabled — renew skips it"; fi
+}
+
+cert_enable() {
+  local ID
+  cli_begin "cert enable" "Include a cert in renewals again (for a route cert: the whole route)." "json dry-run"
+  cli_arg ID
+  cli_opt --id name! ID "Cert id"
+  cli_parse "$@"
+  _cert_set_enabled "$ID" true
+}
+
+cert_disable() {
+  local ID
+  cli_begin "cert disable" "Skip a cert in renewals without deleting it (for a route cert: the whole route)." "json dry-run"
+  cli_arg ID
+  cli_opt --id name! ID "Cert id"
+  cli_parse "$@"
+  _cert_set_enabled "$ID" false
+}
+
+# _cert_rows <certs-json> — certs merged with their state (last success, expiry)
+_cert_with_state() {
+  jq -c --argjson st "$(state_query '.certs' -c)" \
+    'map(. + {state: ($st[.id] // null)})' <<< "$1"
 }
 
 cert_ls() {
-  local NODE
-  cli_begin "cert ls" "List cert definitions." "json"
-  cli_opt --node name NODE "Only this node"
+  local NODE SERVICE
+  cli_begin "cert ls" "List all certs (standalone and route), with their last renewal." "json"
+  cli_opt --node    name NODE    "Only this node"
+  cli_opt --service name SERVICE "Only this service"
   cli_parse "$@"
   registry_require
-  local filter='[.nodes[]? | select($n == "" or .name == $n) | .name as $node
-                 | (.services // [])[] | .name as $svc | (.certs // [])[] | {node: $node, service: $svc} + .]'
-  if [[ "$CA_JSON" == true ]]; then registry_query "$filter" -c --arg n "$NODE" | json_print; return 0; fi
-  local rows
-  rows="$(registry_query "$filter"' | .[] | [.domain, .node, .service, .type, (.sans | join(","))] | @tsv' --arg n "$NODE")"
-  [[ -z "$rows" ]] && { say "  No cert definitions"; return 0; }
-  { printf 'DOMAIN\tNODE\tSERVICE\tTYPE\tSANS\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
+  local certs
+  certs="$(_cert_with_state "$(registry_certs 'map(select(($n == "" or .node == $n) and ($s == "" or .service == $s)))' \
+           -c --arg n "$NODE" --arg s "$SERVICE")")"
+  [[ "$CA_JSON" == true ]] && { json_print <<< "$certs"; return 0; }
+  [[ "$certs" == "[]" ]] && { say "  No certs — see: ca cert add --help, ca route add --help"; return 0; }
+  { printf 'ID\tNODE\tSERVICE\tTYPE\tPROFILE\tROUTE\tRENEWED\tEXPIRES\n'
+    jq -r '.[] | [.id + (if .enabled then "" else " (disabled)" end), .node, .service, .type, .profile,
+                  (.route // "-"), (.state.last_success // "never"),
+                  (.state.not_after // "-")
+                  + (if (.state.last_error // null) != null then "  ✗ \(.state.failures)x failed" else "" end)] | @tsv' <<< "$certs"
+  } | column -t -s $'\t'
+}
+
+cert_show() {
+  local ID
+  cli_begin "cert show" "Show a cert: definition, profile, last renewal and the issued certificate." "json"
+  cli_arg ID
+  cli_opt --id name! ID "Cert id"
+  cli_parse "$@"
+  registry_require
+  local c profile state issued="" file
+  c="$(_cert_get "$ID")"
+  profile="$(tpl_profile "$(jq -r .profile <<< "$c")" 2>/dev/null || echo null)"
+  state="$(state_query '.certs[$id] // null' -c --arg id "$ID")"
+  [[ -f "$CA_CONF" ]] && core_load_config 2>/dev/null || true
+  file="${LOCAL_CERT_DIR:-}/$ID.crt"
+  if [[ -n "${LOCAL_CERT_DIR:-}" && -r "$file" ]]; then
+    issued="$(openssl x509 -in "$file" -noout -subject -issuer -serial -startdate -enddate -ext subjectAltName,extendedKeyUsage 2>/dev/null \
+              | sed 's/^[[:space:]]*/      /')"
+  fi
+
+  if [[ "$CA_JSON" == true ]]; then
+    json_out '$c + {profile_detail: $p, state: $st, issued_file: (if $f == "" then null else $f end)}' \
+      --argjson c "$c" --argjson p "$profile" --argjson st "$state" --arg f "${issued:+$file}"
+    return 0
+  fi
+  jq -r --argjson p "$profile" --argjson st "$state" '
+    "  \(.id)\(if .enabled then "" else "  (disabled)" end)",
+    "  node/service: \(.node) → \(.service)",
+    "  type:         \(.type)    cn: \(.cn)",
+    "  sans:         \(.sans | join(", "))",
+    "  route:        \(if .route then "\(.route) (\(.role))" else "-" end)",
+    "  profile:      \(.profile)" + (if $p then "  (\($p.lifetime) lifetime, renew at \($p.renew_before) left, \($p.key_type))" else "  (missing!)" end),
+    "",
+    "  last success: \($st.last_success // "never")",
+    "  last attempt: \($st.last_attempt // "never")",
+    (if ($st.last_error // null) != null then "  last error:   \($st.last_error)  (\($st.failures) consecutive)" else empty end),
+    (if ($st.serial // null) != null then "  serial:       \($st.serial)", "  valid:        \($st.not_before) → \($st.not_after)" else empty end)
+  ' <<< "$c"
+  [[ -n "$issued" ]] && { say ""; say "  issued file ($file):"; say "$issued"; }
+  return 0
 }

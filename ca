@@ -20,6 +20,10 @@ source "$CA_CODE_DIR/lib/cli.sh"
 source "$CA_CODE_DIR/lib/registry.sh"
 # shellcheck source=lib/ssh.sh
 source "$CA_CODE_DIR/lib/ssh.sh"
+# shellcheck source=lib/templates.sh
+source "$CA_CODE_DIR/lib/templates.sh"
+# shellcheck source=lib/state.sh
+source "$CA_CODE_DIR/lib/state.sh"
 
 usage() {
   cat <<USAGE_EOF
@@ -36,24 +40,30 @@ usage() {
     node show <name>       Node details: services, certs, routes, host key
     node pin <name>        Pin (or --reset) a node's SSH host key
 
-  Services, domains and certs on a node:
-    service add|rm|ls      Services whose certs get reloaded (e.g. nginx)
-    domain  add|rm         Domains attached to a service (recorded, not yet issued)
-    cert    add|rm|ls      Cert definitions on a service (recorded, not yet issued)
+  Services and certs on a node:
+    service add|set|rm|ls  Services that use certs, from a template (nginx, haproxy, ...)
+    cert add|rm|ls|show    Certs for a service (route certs are listed too)
+    cert enable|disable    Include or skip a cert in renewals
 
   mTLS routes (outreach → app, issued as a cert pair):
     route add|rm|ls|show
+    route snippet <name>   Config to paste on both nodes, from the service's snippet template
+
+  Templates:
+    template ls            Service templates, cert profiles and snippets
+    template show <kind> <name>  (copy to /etc/ca/templates/<kind>/ to override)
 
   Operations:
-    renew                  Issue and push route certs  --route|--node|--domain|--all
+    renew                  Issue, push and activate certs  --cert|--route|--node|--domain|--all
     status                 Live cert expiry and service health
-    list                   Overview of nodes and routes
+    list                   Overview of nodes, routes and certs
 
   Lifecycle (root):
     init                   Create the CA (once, after install.sh)
     backup / restore       Encrypted, portable backup of the whole CA
     upgrade                Install another release (verified) or --rollback
     migrate --layout       Move a v0.1/0.2 install from /opt/ca to /etc/ca + /var/lib/ca
+    migrate --registry     Upgrade the registry to schema 2 now (otherwise done on first use)
     uninstall              Remove the software (--purge also deletes the CA)
 
   Global flags: --json  --dry-run  --yes/-y  --quiet/-q  --no-color  --help/-h
@@ -76,6 +86,7 @@ run_noun() {
     ""|help|--help|-h) "${noun}_usage"; exit "$EX_OK" ;;
     remove|delete) verb="rm" ;;
     list)          verb="ls" ;;
+    inspect)       verb="show" ;;
   esac
   shift
   local fn="${noun}_${verb//-/_}"
@@ -102,7 +113,7 @@ core_privilege_gate "$@"
 COMMAND="$1"; shift
 
 case "$COMMAND" in
-  node|service|domain|cert|route) run_noun "$COMMAND" "$@" ;;
+  node|service|domain|cert|route|template) run_noun "$COMMAND" "$@" ;;
   renew|status|list)              run_top  "$COMMAND" "$@" ;;
   init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 

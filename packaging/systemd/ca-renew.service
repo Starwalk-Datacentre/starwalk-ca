@@ -1,5 +1,5 @@
 [Unit]
-Description=CA control plane: issue and push route certificates
+Description=CA control plane: renew and activate certificates
 Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
 Wants=network-online.target
 After=network-online.target

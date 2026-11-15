@@ -1,0 +1,23 @@
+{
+  "nodes": [
+    {"name": "outreach-01", "ip": "192.168.1.21", "ssh_port": 22, "cert_user": "cert",
+     "key": "/opt/ca/keys/outreach-01_ed25519", "distro_family": "arch",
+     "enrolled_at": "2026-11-01T10:00:00Z", "status": "enrolled", "last_renewed": "2026-11-14T03:00:05Z",
+     "services": [{"name": "nginx", "reload_cmd": "sudo /usr/bin/systemctl reload nginx", "certs": []}]},
+    {"name": "app-01", "ip": "192.168.1.50", "ssh_port": 2222, "cert_user": "cert",
+     "key": "/opt/ca/keys/app-01_ed25519", "distro_family": "debian",
+     "enrolled_at": "2026-11-01T10:05:00Z", "status": "enrolled", "last_renewed": "2026-11-14T03:00:09Z",
+     "services": [
+       {"name": "nginx", "reload_cmd": "sudo /usr/bin/systemctl reload nginx",
+        "domains": ["grafana.internal"],
+        "certs": [{"domain": "app-01.internal", "type": "both", "sans": ["app-01.internal", "192.168.1.50"], "peers": ["outreach-01"]}]},
+       {"name": "authentik", "reload_cmd": "sudo docker restart authentik", "certs": []}
+     ]}
+  ],
+  "routes": [
+    {"name": "entertainment", "domain": "entertainment.example.com", "outreach_node": "outreach-01",
+     "app_node": "app-01", "app_ip": "192.168.1.50", "app_port": 8443, "app_cert_name": "app_entertainment",
+     "outreach_cert": "outreach_entertainment.example.com", "created_at": "2026-11-01T10:10:00Z",
+     "last_renewed": "2026-11-14T03:00:09Z"}
+  ]
+}

@@ -164,8 +164,10 @@ sudo -u "$CERT_USER" bash -c '
 '
 echo "[*] ~/.ssh configured for $CERT_USER"
 
+# reload + config test for nginx; 'ca renew' validates before it reloads and
+# restores the previous certs if either fails
 write_sudoers /etc/sudoers.d/cert-nginx \
-  "$CERT_USER ALL=(ALL) NOPASSWD: /usr/bin/systemctl reload nginx"
+  "$CERT_USER ALL=(ALL) NOPASSWD: /usr/bin/systemctl reload nginx, /usr/sbin/nginx -t -q, /usr/bin/nginx -t -q"
 
 write_sudoers /etc/sudoers.d/cert-ssh-mgmt \
   "$CERT_USER ALL=(ALL) NOPASSWD: /usr/bin/tee, /usr/bin/chmod, /usr/bin/chown, /usr/bin/mkdir, /usr/bin/ssh-keygen, /usr/bin/systemctl, /usr/bin/rm, /bin/rm, /usr/bin/sed, /usr/sbin/sshd, /usr/bin/sshd, /usr/bin/cat, /usr/bin/test, /usr/bin/bash, /usr/bin/visudo"
