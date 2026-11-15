@@ -59,8 +59,7 @@ node_add() {
 
   # Bootstrap password — kept out of argv of every child process
   if [[ -n "$PASS_FILE" ]]; then
-    [[ -r "$PASS_FILE" ]] || die "$EX_USAGE" "Cannot read --pass-file $PASS_FILE"
-    BPASS="$(head -n1 "$PASS_FILE")"
+    BPASS="$(read_secret "$PASS_FILE")" || die "$EX_USAGE" "Cannot read --pass-file $PASS_FILE"
   elif [[ -n "${SSHPASS:-}" ]]; then
     BPASS="$SSHPASS"
   elif [[ -n "$BPASS" ]]; then

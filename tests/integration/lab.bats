@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Integration tests against the docker lab (tests/lab):
-#   cp     172.30.0.10  real install.sh
+#   cp     172.30.0.10  real install.sh + ca init (FHS layout, 'ca' user)
 #   node1  172.30.0.11  outreach for route "web", outreach + app for route "loop"
 #   node2  172.30.0.12  app for route "web"
 #
@@ -36,10 +36,11 @@ setup_file() {
   dc up -d --build >&3 2>&1
   sleep 2
 
-  # Real installer, answers piped in; passphrase generated inside the container
-  on cp 'cd /src && umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.capass \
-         && P=$(cat /root/.capass) \
-         && printf "%s\n" "Lab CA" "ca.lab.test" "" "admin@lab.test" "$P" "$P" "" "Y" "Y" | bash install.sh' \
+  # Real installer (software only), then ca init; secrets generated in the container
+  on cp 'cd /src && bash install.sh \
+         && umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.capass \
+         && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.bpass \
+         && ca init --name "Lab CA" --dns ca.lab.test --passphrase-file /root/.capass --yes' \
     > "$BATS_FILE_TMPDIR/install.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install.log" >&3; return 1; }
 
   # node1 pinned by fingerprint read out-of-band; node2 by trust-on-first-use
@@ -96,22 +97,42 @@ EOF
 nginx -t -q && nginx -s reload'
 }
 
-@test "install.sh produced a working CLI and CA" {
+@test "install.sh + ca init produced a working CLI and CA" {
   run cpca version
-  [ "$status" -eq 0 ] && [[ "$output" == "ca v0.2."* ]]
-  on cp 'test -f /opt/ca/config/ca.conf && grep -q "^CA_CHAIN=" /opt/ca/config/ca.conf'
+  [ "$status" -eq 0 ] && [[ "$output" == "ca v0.3."* ]]
+  on cp 'test -f /etc/ca/ca.conf && grep -q "^CA_CHAIN=" /etc/ca/ca.conf && test -L /opt/ca-control-plane/current'
 }
 
-@test "re-running install.sh only updates the CLI" {
-  before="$(on cp 'sha256sum /opt/ca/keys/root_ca_key.enc /root/.step/certs/root_ca.crt')"
-  run on cp 'cd /src && bash install.sh </dev/null'
-  [ "$status" -eq 0 ] && [[ "$output" == *"Updating CLI files only"* ]]
-  [ "$(on cp 'sha256sum /opt/ca/keys/root_ca_key.enc /root/.step/certs/root_ca.crt')" = "$before" ]
+@test "state belongs to the ca user; config is root-owned and group-readable" {
+  [ "$(on cp 'stat -c "%U:%G %a" /var/lib/ca')" = "ca:ca 700" ]
+  [ "$(on cp 'stat -c "%U:%G %a" /etc/ca/ca.conf')" = "root:ca 640" ]
+  [ "$(on cp 'stat -c "%U" /var/lib/ca/registry.json /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/keys/node1_ed25519 | sort -u')" = ca ]
+  [ "$(on cp 'stat -c "%a" /var/lib/ca/secrets/ca-pass')" = 600 ]
+  ! on cp 'test -e /var/lib/ca/pki/secrets/root_ca_key'     # plaintext root key shredded
+}
+
+@test "ordinary users are refused; root runs commands as the ca user" {
+  run on cp 'setpriv --reuid=nobody --regid=nogroup --clear-groups ca node ls'
+  [ "$status" -eq 3 ] && [[ "$output" == *"Run ca as root"* ]]
+  run on cp 'ca node ls'
+  [ "$status" -eq 0 ] && [[ "$output" == *node1* ]]
+}
+
+@test "ca init refuses to run twice" {
+  run on cp 'ca init --name again --passphrase-file /root/.capass --yes'
+  [ "$status" -eq 3 ] && [[ "$output" == *"already initialised"* ]]
+}
+
+@test "re-running install.sh leaves the CA untouched" {
+  before="$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')"
+  run on cp 'cd /src && bash install.sh --no-deps'
+  [ "$status" -eq 0 ] && [[ "$output" == *"updated in place"* ]]
+  [ "$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')" = "$before" ]
 }
 
 @test "enrollment pinned both host keys and closed the bootstrap window" {
   [ "$(cpca node ls --json | jq -c 'map(.name)')" = '["node1","node2"]' ]
-  on cp 'grep -q "^172.30.0.11 " /opt/ca/config/known_hosts && grep -q "^172.30.0.12 " /opt/ca/config/known_hosts'
+  on cp 'grep -q "^172.30.0.11 " /var/lib/ca/known_hosts && grep -q "^172.30.0.12 " /var/lib/ca/known_hosts'
   ! reachable 172.30.0.11 2222
   ! reachable 172.30.0.12 2222
   for n in node1 node2; do
@@ -170,10 +191,42 @@ nginx -t -q && nginx -s reload'
 }
 
 @test "dry-run touches neither the registry nor the nodes" {
-  before="$(on cp 'sha256sum /opt/ca/config/nodes.json')"
+  before="$(on cp 'sha256sum /var/lib/ca/registry.json')"
   serial="$(serial_via_outreach)"
   run cpca renew --all --dry-run
   [ "$status" -eq 0 ] && [[ "$output" == *"[dry-run]"* ]]
-  [ "$(on cp 'sha256sum /opt/ca/config/nodes.json')" = "$before" ]
+  [ "$(on cp 'sha256sum /var/lib/ca/registry.json')" = "$before" ]
   [ "$(serial_via_outreach)" = "$serial" ]
+}
+
+@test "backup → verify → restore over the live CA, and renewals still work" {
+  run on cp 'ca backup --output /root/lab.cabackup --passphrase-file /root/.bpass'
+  [ "$status" -eq 0 ]
+  run on cp 'ca restore --input /root/lab.cabackup --passphrase-file /root/.bpass --verify-only'
+  [ "$status" -eq 0 ] && [[ "$output" == *"2 nodes"* ]]
+  run on cp 'ca restore --input /root/lab.cabackup --passphrase-file /root/.bpass --force --yes'
+  [ "$status" -eq 0 ]
+  on cp 'ls -d /var/lib/ca.pre-restore-* >/dev/null'
+  run cpca renew --all -q
+  [ "$status" -eq 0 ]
+}
+
+@test "upgrade: tampered checksum refused, verified tarball installed, rollback works" {
+  on cp 'rm -rf /tmp/rel && mkdir -p /tmp/rel && cp -a /src /tmp/rel/ca-control-plane-9.9.9 \
+         && sed -i "s/^CA_VERSION=.*/CA_VERSION=\"9.9.9\"/" /tmp/rel/ca-control-plane-9.9.9/lib/core.sh \
+         && tar -C /tmp/rel -czf /tmp/rel/ca-control-plane-9.9.9.tar.gz ca-control-plane-9.9.9'
+  sha="$(on cp 'sha256sum /tmp/rel/ca-control-plane-9.9.9.tar.gz' | awk '{print $1}')"
+
+  run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $(printf '0%.0s' {1..64}) --yes"
+  [ "$status" -ne 0 ] && [[ "$output" == *"Checksum mismatch"* ]]
+  [[ "$(cpca version)" == "ca v0.3."* ]]
+
+  run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $sha --yes"
+  [ "$status" -eq 0 ] && [ "$(cpca version)" = "ca v9.9.9" ]
+  on cp 'ls /var/backups/ca-control-plane/pre-upgrade-*-to-9.9.9-*.tar >/dev/null'
+  run cpca renew --route loop -q
+  [ "$status" -eq 0 ]
+
+  run on cp 'ca upgrade --rollback --yes'
+  [ "$status" -eq 0 ] && [[ "$(cpca version)" == "ca v0.3."* ]]
 }

@@ -50,17 +50,17 @@ cmd_renew() {
 
   # ── One renew at a time ──
   mkdir -p "$CA_RUN_DIR"
-  exec {_RENEW_LOCK_FD}>"$CA_CONFIG_DIR/.renew.lock"
+  exec {_RENEW_LOCK_FD}>"$CA_RENEW_LOCK"
   flock -n "$_RENEW_LOCK_FD" || die "$EX_PRECOND" "Another 'ca renew' is already running — exiting"
 
   core_load_config
   require_cmd step openssl
   local v
-  for v in CA_KEY_ENC CA_PASS_FILE CA_CERT; do
+  for v in CA_KEY_ENC CA_CERT; do
     [[ -n "${!v:-}" ]] || die "$EX_PRECOND" "$v is not set in $CA_CONF"
   done
   [[ -f "$CA_KEY_ENC"   ]] || die "$EX_PRECOND" "Encrypted CA key not found: $CA_KEY_ENC"
-  [[ -f "$CA_PASS_FILE" ]] || die "$EX_PRECOND" "CA password file not found: $CA_PASS_FILE"
+  _RENEW_PASS="$(core_ca_passphrase)" || die "$EX_PRECOND" "CA passphrase unavailable (CA_PASS_STORE=${CA_PASS_STORE:-file}, CA_PASS_FILE=${CA_PASS_FILE:-unset})"
   [[ -f "$CA_CERT"      ]] || die "$EX_PRECOND" "CA certificate not found: $CA_CERT"
   [[ -f "$CA_CHAIN"     ]] || die "$EX_PRECOND" "CA chain certificate not found: $CA_CHAIN"
   [[ "$REMOTE_CERT_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$EX_PRECOND" "REMOTE_CERT_DIR must be an absolute path: $REMOTE_CERT_DIR"
@@ -132,15 +132,17 @@ _renew_dry_run() {
 
 # Decrypt the openssl-enc encrypted CA key into a temp PEM for this run only.
 _renew_decrypt_key() {
-  PLAINTEXT_KEY_RAW="$(mktemp)" PLAINTEXT_KEY="$(mktemp)"
+  PLAINTEXT_KEY_RAW="$(mktemp "$CA_RUN_DIR/key.XXXXXX")" PLAINTEXT_KEY="$(mktemp "$CA_RUN_DIR/key.XXXXXX")"
   chmod 600 "$PLAINTEXT_KEY_RAW" "$PLAINTEXT_KEY"
   trap '_renew_cleanup_keys' EXIT
+  # The passphrase reaches openssl on stdin: never in argv, never on disk
   openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d \
-      -in "$CA_KEY_ENC" -out "$PLAINTEXT_KEY_RAW" -pass "file:$CA_PASS_FILE" 2>/dev/null \
-    || die "$EX_PRECOND" "Failed to decrypt the CA key — check CA_PASS_FILE and CA_KEY_ENC"
-  openssl pkey -in "$PLAINTEXT_KEY_RAW" -passin "file:$CA_PASS_FILE" -out "$PLAINTEXT_KEY" 2>/dev/null \
+      -in "$CA_KEY_ENC" -out "$PLAINTEXT_KEY_RAW" -pass stdin <<< "$_RENEW_PASS" 2>/dev/null \
+    || die "$EX_PRECOND" "Failed to decrypt the CA key — wrong passphrase or damaged $CA_KEY_ENC"
+  openssl pkey -in "$PLAINTEXT_KEY_RAW" -passin stdin -out "$PLAINTEXT_KEY" <<< "$_RENEW_PASS" 2>/dev/null \
     || die "$EX_PRECOND" "Decrypted CA key is not a valid private key PEM"
   openssl pkey -in "$PLAINTEXT_KEY" -noout >/dev/null 2>&1 || die "$EX_PRECOND" "Temporary CA key validation failed"
+  unset _RENEW_PASS
   ok "CA key decrypted for this run only"
 }
 
@@ -164,12 +166,13 @@ _renew_issue_and_push() {
     *) err "Unknown cert type: $type"; return 1 ;;
   esac
 
-  step certificate create "$cn" "$cert_file" "$key_file" \
+  local step_out
+  step_out="$(step certificate create "$cn" "$cert_file" "$key_file" \
     "${san_flags[@]}" \
     --profile leaf --ca "$CA_CERT" --ca-key "$PLAINTEXT_KEY" \
     --no-password --insecure --not-after 25h \
-    --set "extendedKeyUsage=${eku}" --force >/dev/null 2>&1 \
-    || { err "step failed to issue $cert_name"; return 1; }
+    --set "extendedKeyUsage=${eku}" --force 2>&1)" \
+    || { err "step failed to issue $cert_name: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
   say "    [issued]  $cert_name.crt  cn=$cn  type=$type"
 
   node_scp "$node" "$cert_file" "$remote_crt.tmp"

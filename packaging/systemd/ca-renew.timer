@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily CA certificate renewal
+Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+
+[Timer]
+# `ca init --renew-at HH:MM` overrides this in ca-renew.timer.d/10-schedule.conf
+OnCalendar=*-*-* 03:00:00 UTC
+RandomizedDelaySec=15min
+# Catch up on a run missed while the machine was off
+Persistent=true
+
+[Install]
+WantedBy=timers.target

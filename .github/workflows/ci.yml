@@ -16,7 +16,7 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
-          shellcheck -x -S warning ca install.sh node/install.sh lib/*.sh lib/remote/*.sh commands/*.sh
+          shellcheck -x -S warning ca install.sh node/install.sh lib/*.sh lib/remote/*.sh commands/*.sh packaging/*.sh packaging/scripts/*.sh
 
   unit:
     runs-on: ubuntu-24.04
@@ -39,3 +39,26 @@ jobs:
       - name: lab logs on failure
         if: failure()
         run: docker compose -f tests/lab/docker-compose.yml logs --no-color | tail -200
+
+  package:
+    runs-on: ubuntu-24.04
+    needs: [shellcheck]
+    env:
+      NFPM_VERSION: "2.41.1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb and .rpm
+        run: |
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
+          grep " nfpm_${NFPM_VERSION}_amd64.deb\$" checksums.txt | sha256sum -c -
+          sudo dpkg -i "nfpm_${NFPM_VERSION}_amd64.deb"
+          export VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
+          mkdir -p dist
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+      - name: Install the .deb in a clean Debian
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" debian:trixie-slim bash -ec '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg/*.deb
+            id ca && test "$(stat -c %U:%a /var/lib/ca)" = "ca:700" && ca version'

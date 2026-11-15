@@ -1,0 +1,64 @@
+# nfpm package spec — .deb and .rpm from the same tree.
+#   VERSION=0.3.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+# Package installs keep the code in /usr/lib/ca-control-plane and are upgraded
+# with apt/dnf; `ca upgrade` is for install.sh (tarball) installs.
+name: ca-control-plane
+arch: all
+platform: linux
+version: ${VERSION}
+version_schema: semver
+section: admin
+priority: optional
+maintainer: Starwalk Datacentre
+vendor: Starwalk Datacentre
+homepage: https://github.com/Starwalk-Datacentre/CA-Control-Plane
+description: |
+  Bash + SSH control plane for a private certificate authority.
+  Issues and rotates mTLS certificate pairs for services on your own network,
+  pushing them to nodes over SSH; no agent or daemon on the nodes.
+
+depends:
+  - bash
+  - jq
+  - openssl
+  - util-linux
+  - systemd
+recommends:
+  - sshpass
+  - step-cli
+
+overrides:
+  deb:
+    depends: [bash, jq, openssl, util-linux, bsdextrautils, openssh-client, systemd]
+  rpm:
+    depends: [bash, jq, openssl, util-linux, openssh-clients, systemd]
+
+contents:
+  - src: ./ca
+    dst: /usr/lib/ca-control-plane/ca
+    file_info: { mode: 0755 }
+  - src: ./commands
+    dst: /usr/lib/ca-control-plane/commands
+    type: tree
+  - src: ./lib
+    dst: /usr/lib/ca-control-plane/lib
+    type: tree
+  - src: ./node
+    dst: /usr/lib/ca-control-plane/node
+    type: tree
+  - src: /usr/lib/ca-control-plane/ca
+    dst: /usr/bin/ca
+    type: symlink
+  - src: ./packaging/systemd/ca-renew.service
+    dst: /usr/lib/systemd/system/ca-renew.service
+  - src: ./packaging/systemd/ca-renew.timer
+    dst: /usr/lib/systemd/system/ca-renew.timer
+  - src: ./packaging/sysusers.d/ca-control-plane.conf
+    dst: /usr/lib/sysusers.d/ca-control-plane.conf
+  - src: ./packaging/tmpfiles.d/ca-control-plane.conf
+    dst: /usr/lib/tmpfiles.d/ca-control-plane.conf
+
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh
+  preremove: ./packaging/scripts/preremove.sh
+  postremove: ./packaging/scripts/postremove.sh

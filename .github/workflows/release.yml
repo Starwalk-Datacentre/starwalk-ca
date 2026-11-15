@@ -1,0 +1,53 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write      # create the GitHub release
+  id-token: write      # keyless sigstore signing
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches CA_VERSION
+        id: v
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          code="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
+          [ "$tag" = "$code" ] || { echo "tag v$tag != CA_VERSION $code"; exit 1; }
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Tarball
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="ca-control-plane-${{ steps.v.outputs.version }}/" \
+            -o "dist/ca-control-plane-${{ steps.v.outputs.version }}.tar.gz" HEAD
+
+      - name: Packages (.deb, .rpm)
+        env:
+          NFPM_VERSION: "2.41.1"
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
+          grep " nfpm_${NFPM_VERSION}_amd64.deb\$" checksums.txt | sha256sum -c -
+          sudo dpkg -i "nfpm_${NFPM_VERSION}_amd64.deb"
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign SHA256SUMS (keyless)
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
