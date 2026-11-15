@@ -8,7 +8,7 @@ setup() { setup_ca_home; load_libs; }
 @test "quoted and bare values load" {
   printf 'CA_NAME="Starwalk Test CA"\nCA_CERT=/root/ca.crt\n# comment\n\nREMOTE_CERT_DIR="/etc/certs"\n' > "$CA_CONF"
   core_load_config
-  [ "$CA_NAME" = "Starwalk Test CA" ] && [ "$CA_CERT" = /root/ca.crt ] && [ "$REMOTE_CERT_DIR" = /etc/certs ]
+  [ "$CA_NAME" = "Starwalk Test CA" ]; [ "$CA_CERT" = /root/ca.crt ]; [ "$REMOTE_CERT_DIR" = /etc/certs ]
 }
 
 @test "CA_CHAIN falls back to CA_CERT (pre-0.1.1 configs)" {
@@ -20,7 +20,7 @@ setup() { setup_ca_home; load_libs; }
 @test "command substitution in a value is refused, not run" {
   printf 'CA_NAME="$(touch %s/pwned)"\n' "$BATS_TEST_TMPDIR" > "$CA_CONF"
   run core_load_config
-  [ "$status" -eq 3 ] && [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
+  [ "$status" -eq 3 ]; [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
 }
 
 @test "backticks and shell statements are refused" {
@@ -33,7 +33,7 @@ setup() { setup_ca_home; load_libs; }
 @test "unknown keys are ignored with a warning (cannot override PATH)" {
   printf 'PATH="/evil"\nCA_CERT="/c"\n' > "$CA_CONF"
   run core_load_config
-  [ "$status" -eq 0 ] && [[ "$output" == *"unknown key 'PATH'"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"unknown key 'PATH'"* ]]
   core_load_config 2>/dev/null
   [ "$PATH" != /evil ]
 }

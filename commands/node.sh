@@ -11,6 +11,7 @@ Usage:
   ca node show <name>
   ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]
   ca node pin --all
+  ca node upgrade <name> | --all
 
 Run 'ca node <verb> --help' for flags.
 
@@ -105,16 +106,25 @@ node_add() {
   [[ "$ssh_svc" =~ ^(ssh|sshd)$ ]]                 || die "Unexpected ssh service from node: $ssh_svc"
   info "Node distro: $family (ssh service: $ssh_svc)"
 
-  info "Installing key for $CERT_USER..."
+  info "Installing the node agent for $CERT_USER..."
   _NODE_ADD_STAGE="pubkey"
-  bootstrap_ssh "$IP" "$PORT" "$BUSER" "bash -s -- $(ssh_q "$CERT_USER" "$PUBKEY")" < "$CA_CODE_DIR/lib/remote/install-key.sh"
-  ok "Key installed"
+  local bundle
+  bundle="$(agent_bundle)"
+  local inst
+  inst="$(bootstrap_ssh "$IP" "$PORT" "$BUSER" "sudo -n bash -s -- $(ssh_q --cert-user "$CERT_USER" --pubkey "$PUBKEY")" < "$bundle" 2>&1)" \
+    || die "Agent installation failed on the node: $(grep -v '^[[:space:]]*$' <<< "$inst" | tail -3 | paste -sd' ' -)"
+  grep -E '^\[agent\]' <<< "$inst" | sed 's/^/    /' || true
+  ok "Agent installed; the CA key can only run the agent on this node"
 
-  info "Verifying key-based access as $CERT_USER..."
-  key_ssh "$NODE_KEY" "$IP" "$PORT" "$CERT_USER" 'echo "[node] auth ok as $(whoami) on $(uname -n)"' \
-    || die "Key-based auth failed — check sshd AuthorizedKeysFile on the node"
+  info "Verifying the agent answers on the CA key..."
+  local hello
+  hello="$(key_ssh "$NODE_KEY" "$IP" "$PORT" "$CERT_USER" "$(ca_epoch) hello")" || true
+  grep -q '^OK$' <<< "$hello" \
+    || die "The agent did not answer over the new key — check sshd AuthorizedKeysFile on the node: $(tail -1 <<< "$hello")"
+  local agent_version
+  agent_version="$(sed -n 's/^AGENT|version|//p' <<< "$hello")"
   _NODE_ADD_STAGE="access_ok"
-  ok "Permanent access confirmed"
+  ok "Agent $agent_version answering as $CERT_USER"
 
   info "Closing bootstrap window..."
   bootstrap_ssh "$IP" "$PORT" "$BUSER" "bash -s -- $(ssh_q "$ssh_svc" "$BUSER")" < "$CA_CODE_DIR/lib/remote/close-bootstrap.sh"
@@ -133,13 +143,14 @@ node_add() {
       fingerprint:   $fp,
       host_key_fp:   $host_fp,
       distro_family: $family,
+      agent:         $agent,
       services:      [],
       enrolled_at:   $ts,
       status:        "enrolled"
     }]' \
     --arg name "$NAME" --arg ip "$IP" --argjson ssh_port "$((10#$SSH_PORT))" \
     --arg cert_user "$CERT_USER" --arg key "$NODE_KEY" --arg fp "$key_fp" \
-    --arg host_fp "$FINGERPRINT_HOST" --arg family "$family" --arg ts "$ts"
+    --arg host_fp "$FINGERPRINT_HOST" --arg family "$family" --arg ts "$ts" --arg agent "$agent_version"
   _NODE_ADD_STAGE="done"
   ok "Node registered"
 
@@ -269,14 +280,14 @@ node_ls() {
   local rows
   rows="$(registry_query "$REG_DEFS"'
     . as $r | all_certs as $c | .nodes[]? | .name as $nn | [
-      .name, .ip, ((.ssh_port // 22) | tostring), (.distro_family // "-"),
+      .name, .ip, ((.ssh_port // 22) | tostring), (.distro_family // "-"), (.agent // "legacy"),
       ((.services // []) | map(.name) | join(",") | if . == "" then "-" else . end),
       ([$r.routes[]? | select(.outreach_node == $nn or .app_node == $nn)] | length | tostring),
       ([$c[] | select(.node == $nn)] | length | tostring),
       (.enrolled_at // "-")
     ] | @tsv')"
   if [[ -z "$rows" ]]; then say "  No nodes enrolled yet — see: ca node add --help"; return 0; fi
-  { printf 'NAME\tIP\tSSH\tDISTRO\tSERVICES\tROUTES\tCERTS\tENROLLED\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
+  { printf 'NAME\tIP\tSSH\tDISTRO\tAGENT\tSERVICES\tROUTES\tCERTS\tENROLLED\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
 }
 
 # ── node show ───────────────────────────────────────────────────────────────
@@ -308,6 +319,7 @@ node_show() {
   registry_query '. as $r | .nodes[] | select(.name == $n) |
     "  \(.name)  [\(.ip):\(.ssh_port // 22)]  distro: \(.distro_family // "-")",
     "  cert user:    \(.cert_user // "cert")",
+    "  agent:        \(.agent // "none (legacy node: CA keys are made on the control plane) — run: ca node upgrade \(.name)")",
     "  key:          \(.key)  (\(.fingerprint // "-"))",
     "  enrolled:     \(.enrolled_at // "-")",
     "",
@@ -375,4 +387,113 @@ node_pin() {
   [[ "$CA_JSON" == true ]] && json_out '{ok: ($f == 0), pinned: $p, failed: $f}' \
     --argjson p "$(printf '%s\n' "${pinned_now[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" --argjson f "$failed"
   (( failed == 0 ))
+}
+
+# ── node upgrade ────────────────────────────────────────────────────────────
+# Legacy node (pre-agent): uses the old broad sudo rules one last time to
+# install the agent, force the CA key to it and delete those rules. Agent
+# node: pushes the new agent version if the node allows self-update.
+node_upgrade() {
+  local NAME ALL
+  cli_begin "node upgrade" "Install the node agent on legacy nodes (retiring their broad sudo rules), or update it." "json dry-run yes"
+  cli_arg NAME
+  cli_opt --name name NAME "Node to upgrade"
+  cli_opt --all  bool ALL  "Every enrolled node"
+  cli_example "ca node upgrade app-01"
+  cli_example "ca node upgrade --all --yes"
+  cli_parse "$@"
+  [[ -n "$NAME" && "$ALL" == true ]] && _cli_usage_error "Give a node name or --all, not both"
+  [[ -n "$NAME" || "$ALL" == true ]] || _cli_usage_error "Give a node name or --all"
+  registry_require
+
+  local nodes=()
+  if [[ "$ALL" == true ]]; then mapfile -t nodes < <(registry_query '.nodes[]?.name')
+  else node_exists "$NAME" || die "$EX_PRECOND" "Node '$NAME' not found"; nodes=("$NAME"); fi
+
+  local plan=() n
+  for n in ${nodes[@]+"${nodes[@]}"}; do
+    if node_is_agent "$n"; then plan+=("$n|update|$(node_field "$n" .agent)")
+    else plan+=("$n|install|legacy"); fi
+  done
+  say ""
+  local p a b c
+  for p in ${plan[@]+"${plan[@]}"}; do
+    IFS='|' read -r a b c <<< "$p"
+    if [[ "$b" == install ]]; then say "  $a: install agent $CA_VERSION, force the CA key to it, remove sudoers cert-ssh-mgmt + cert-nginx"
+    else say "  $a: agent $c → $CA_VERSION (if the node allows self-update)"; fi
+  done
+  say ""
+  if [[ "$CA_DRY_RUN" == true ]]; then
+    say "[dry-run] nothing changed"
+    [[ "$CA_JSON" == true ]] && printf '%s\n' ${plan[@]+"${plan[@]}"} | jq -Rsc --arg v "$CA_VERSION" \
+      'split("\n") | map(select(. != "") | split("|") | {node: .[0], action: .[1], from: .[2], to: $v}) | {dry_run: true, nodes: .}' | json_print
+    return 0
+  fi
+  (( ${#plan[@]} )) || { say "  No nodes"; return 0; }
+  confirm "Upgrade ${#plan[@]} node(s)?" || { say "Aborted."; return 0; }
+
+  local results=() rc ok_n=0 fail_n=0 errlog
+  errlog="$(mktemp)"
+  for p in "${plan[@]}"; do
+    IFS='|' read -r a b c <<< "$p"
+    : > "$errlog"
+    set +e
+    ( set -e; _node_upgrade_one "$a" "$b" ) 2> >(tee "$errlog" >&2)
+    rc=$?
+    [[ -n "${!:-}" ]] && { wait "$!" 2>/dev/null || true; }
+    set -e
+    if (( rc == 0 )); then
+      ok_n=$((ok_n + 1))
+      results+=("$(jq -nc --arg n "$a" --arg v "$(registry_query '.nodes[] | select(.name == $n) | .agent // ""' --arg n "$a")" '{node: $n, ok: true, agent: $v}')")
+    else
+      fail_n=$((fail_n + 1))
+      results+=("$(jq -nc --arg n "$a" --arg e "$(_renew_last_err_file "$errlog")" '{node: $n, ok: false, error: $e}')")
+      err "$a: upgrade failed — continuing with the remaining nodes"
+    fi
+  done
+  rm -f -- "$errlog"
+  say ""
+  say "=== node upgrade: $ok_n ok, $fail_n failed ==="
+  [[ "$CA_JSON" == true ]] && printf '%s\n' "${results[@]}" | jq -sc '{nodes: .}' | json_print
+  (( fail_n == 0 )) || return "$(( ok_n ? EX_FAIL : EX_ALLFAIL ))"
+}
+
+_renew_last_err_file() {
+  sed 's/\x1b\[[0-9;]*m//g; s/^\[✗\] //' "$1" | grep -v '^[[:space:]]*$' | tail -1 || true
+}
+
+# _node_upgrade_one <node> install|update
+_node_upgrade_one() {
+  local n="$1" action="$2" bundle out hello version ip port user key pub
+  # an earlier node in this run may share the account and already have converted it
+  _SSH_NODE_CACHE=()
+  node_is_agent "$n" && action=update
+  bundle="$(agent_bundle)"
+  IFS=$'\t' read -r ip port user key < <(node_json "$n" | jq -r '[.ip, (.ssh_port // 22 | tostring), (.cert_user // "cert"), .key] | @tsv')
+  info "$n: $action"
+  if [[ "$action" == install ]]; then
+    pub="$(cat "$key.pub")"
+    # a multiplexed connection opened before the switch would keep a shell
+    node_close "$n"
+    out="$(node_ssh "$n" "sudo -n /usr/bin/bash -s -- $(ssh_q --cert-user "$user" --pubkey "$pub" --retire-legacy)" < "$bundle" 2>&1)" \
+      || { err "$n: agent installation failed: $(grep -v '^[[:space:]]*$' <<< "$out" | tail -2 | paste -sd' ' -)"; return 1; }
+    grep -E '^\[agent\]' <<< "$out" | sed 's/^/    /' || true
+    node_close "$n"
+  else
+    hello="$(agent_hello "$n")" || return 1
+    if [[ "$(jq -r .version <<< "$hello")" == "$CA_VERSION" ]]; then ok "$n: agent already at $CA_VERSION"; return 0; fi
+    if [[ "$(jq -r '.self_update // "no"' <<< "$hello")" != yes ]]; then
+      err "$n: self-update is disabled on the node — re-run the node installer there, or set allow_self_update = yes in /etc/ca-agent/agent.conf"
+      return 1
+    fi
+    agent_call "$n" self-update < "$bundle" >/dev/null || return 1
+  fi
+
+  hello="$(agent_hello "$n")" || { err "$n: the agent does not answer after the upgrade"; return 1; }
+  version="$(jq -r .version <<< "$hello")"
+  # every registry entry that logs in to the same account now talks to the agent
+  registry_write '(.nodes[] | select(.ip == $ip and ((.ssh_port // 22) | tostring) == $port and (.cert_user // "cert") == $user)).agent = $v' \
+    --arg ip "$ip" --arg port "$port" --arg user "$user" --arg v "$version"
+  _SSH_NODE_CACHE=()
+  ok "$n: agent $version (epoch $(jq -r .epoch <<< "$hello"))"
 }

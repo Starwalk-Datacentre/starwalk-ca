@@ -40,13 +40,13 @@ setup() {
 @test "FHS: a regular user is refused before anything runs" {
   [ "$(id -u)" -ne 0 ] || skip "needs a non-root user"
   run env -u CA_HOME "${DIRS[@]}" "$CA" node ls
-  [ "$status" -eq 3 ] && [[ "$output" == *"Run ca as root"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"Run ca as root"* ]]
 }
 
 @test "FHS: root-only commands refuse non-root callers" {
   [ "$(id -u)" -ne 0 ] || skip "needs a non-root user"
   run env -u CA_HOME "${DIRS[@]}" "$CA" backup --output x
-  [ "$status" -eq 3 ] && [[ "$output" == *"must run as root"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"must run as root"* ]]
 }
 
 @test "help and version work for anyone" {
@@ -84,5 +84,5 @@ setup() {
   setup_ca_home; load_libs
   CA_PASS_STORE=systemd-creds
   run core_ca_passphrase
-  [ "$status" -ne 0 ] && [[ "$output" == *"sealed with systemd-creds"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"sealed with systemd-creds"* ]]
 }

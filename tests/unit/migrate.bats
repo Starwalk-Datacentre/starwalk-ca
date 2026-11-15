@@ -10,7 +10,7 @@ setup() {
 
 @test "first use upgrades a v1 registry in place, with a backup" {
   run --separate-stderr "$CA" list --json
-  [ "$status" -eq 0 ] && [[ "$stderr" == *"upgraded to schema 2"* ]]
+  [ "$status" -eq 0 ]; [[ "$stderr" == *"upgraded to schema 2"* ]]
   [ "$(registry .schema)" = 2 ]
   ls "$CA_HOME"/config/nodes.json.v1-*.bak >/dev/null
   [ "$(jq -r '.routes[0].last_renewed' "$CA_HOME"/config/nodes.json.v1-*.bak)" = "2026-11-14T03:00:09Z" ]
@@ -40,7 +40,7 @@ setup() {
 @test "dry-run never writes the upgrade" {
   before="$(cat "$CA_HOME/config/nodes.json")"
   run "$CA" route add r2 --domain r2.test --outreach outreach-01 --app app-01 --app-ip 192.168.1.50 --dry-run
-  [ "$status" -eq 0 ] && [[ "$output" == *"schema 1"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"schema 1"* ]]
   [ "$(cat "$CA_HOME/config/nodes.json")" = "$before" ]
   [ ! -e "$CA_HOME/config/state.json" ]
 }
@@ -52,5 +52,5 @@ setup() {
   [ "$(cat "$CA_HOME/config/nodes.json")" = "$first" ]
   jq '.schema = 9' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
   run "$CA" list
-  [ "$status" -eq 3 ] && [[ "$output" == *"newer"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"newer"* ]]
 }

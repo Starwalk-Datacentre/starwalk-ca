@@ -24,6 +24,8 @@ source "$CA_CODE_DIR/lib/ssh.sh"
 source "$CA_CODE_DIR/lib/templates.sh"
 # shellcheck source=lib/state.sh
 source "$CA_CODE_DIR/lib/state.sh"
+# shellcheck source=lib/agent.sh
+source "$CA_CODE_DIR/lib/agent.sh"
 
 usage() {
   cat <<USAGE_EOF
@@ -39,6 +41,7 @@ usage() {
     node ls                List nodes
     node show <name>       Node details: services, certs, routes, host key
     node pin <name>        Pin (or --reset) a node's SSH host key
+    node upgrade <name>    Install/update the node agent (--all); retires legacy sudo rules
 
   Services and certs on a node:
     service add|set|rm|ls  Services that use certs, from a template (nginx, haproxy, ...)

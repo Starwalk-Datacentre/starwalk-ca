@@ -31,23 +31,23 @@ rotate_host_key() {
 
 @test "expected fingerprint pins without a prompt" {
   run ssh_pin 10.0.0.1 22 "$FP" </dev/null
-  [ "$status" -eq 0 ] && [[ "$output" == *"matches the expected fingerprint"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"matches the expected fingerprint"* ]]
 }
 
 @test "wrong expected fingerprint is refused and nothing is pinned" {
   run ssh_pin 10.0.0.1 22 "SHA256:not-the-real-one"
-  [ "$status" -eq 1 ] && [ ! -s "$CA_KNOWN_HOSTS" ]
+  [ "$status" -eq 1 ]; [ ! -s "$CA_KNOWN_HOSTS" ]
 }
 
 @test "no terminal, no --yes, no fingerprint: refuses to trust blindly" {
   run ssh_pin 10.0.0.1 22 "" </dev/null
-  [ "$status" -eq 64 ] && [ ! -s "$CA_KNOWN_HOSTS" ]
+  [ "$status" -eq 64 ]; [ ! -s "$CA_KNOWN_HOSTS" ]
 }
 
 @test "re-pinning the same key is a no-op" {
   CA_YES=true; ssh_pin 10.0.0.1 22 ""
   run ssh_pin 10.0.0.1 22 ""
-  [ "$status" -eq 0 ] && [[ "$output" == *"already pinned"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"already pinned"* ]]
   [ "$(grep -c . "$CA_KNOWN_HOSTS")" -eq 1 ]
 }
 
@@ -55,7 +55,7 @@ rotate_host_key() {
   CA_YES=true; ssh_pin 10.0.0.1 22 ""
   rotate_host_key
   run ssh_pin 10.0.0.1 22 ""
-  [ "$status" -eq 1 ] && [[ "$output" == *"HOST KEY CHANGED"* ]]
+  [ "$status" -eq 1 ]; [[ "$output" == *"HOST KEY CHANGED"* ]]
 }
 
 @test "unpin then pin accepts the new key" {
@@ -82,5 +82,5 @@ rotate_host_key() {
 
 @test "key_ssh disables multiplexing instead of appending a no-op option" {
   _ssh_opts yes no
-  [[ " ${SSH_OPTS[*]} " == *"ControlMaster=no"* ]] && [[ " ${SSH_OPTS[*]} " != *"ControlMaster=auto"* ]]
+  [[ " ${SSH_OPTS[*]} " == *"ControlMaster=no"* ]]; [[ " ${SSH_OPTS[*]} " != *"ControlMaster=auto"* ]]
 }

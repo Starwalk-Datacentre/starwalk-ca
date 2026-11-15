@@ -23,7 +23,7 @@ CONF
 
 @test "backup writes an encrypted archive (no plaintext inside)" {
   run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
-  [ "$status" -eq 0 ] && [ -s "$ARCHIVE" ]
+  [ "$status" -eq 0 ]; [ -s "$ARCHIVE" ]
   [ "$(head -c 8 "$ARCHIVE")" = "Salted__" ]
   ! grep -qa "correct horse" "$ARCHIVE"
   ! grep -qa "app-01" "$ARCHIVE"
@@ -33,7 +33,7 @@ CONF
   "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
   before="$(cat "$CA_HOME/config/nodes.json")"
   run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASSF" --verify-only
-  [ "$status" -eq 0 ] && [[ "$output" == *"Archive verified"* ]] && [[ "$output" == *"1 nodes"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Archive verified"* ]]; [[ "$output" == *"1 nodes"* ]]
   [ "$(cat "$CA_HOME/config/nodes.json")" = "$before" ]
 }
 
@@ -41,7 +41,7 @@ CONF
   "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
   printf 'nope nope nope nope\n' > "$BATS_TEST_TMPDIR/wrong"
   run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BATS_TEST_TMPDIR/wrong" --verify-only
-  [ "$status" -ne 0 ] && [[ "$output" == *"Cannot decrypt"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"Cannot decrypt"* ]]
 }
 
 @test "a damaged archive is refused" {
@@ -54,7 +54,7 @@ CONF
 @test "restore refuses to replace an existing CA without --force" {
   "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
   run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASSF" --yes
-  [ "$status" -eq 3 ] && [[ "$output" == *"already exists"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"already exists"* ]]
 }
 
 @test "restore after losing the CA home brings back registry, key and passphrase" {
@@ -64,7 +64,7 @@ CONF
   [ "$status" -eq 0 ]
   [ "$(jq -r '.nodes[0].name' "$CA_HOME/config/nodes.json")" = app-01 ]
   pf="$(sed -n 's/^CA_PASS_FILE="\(.*\)"$/\1/p' "$CA_HOME/config/ca.conf")"
-  [ "$pf" = "$CA_HOME/secrets/ca-pass" ] && [ "$(stat -c %a "$pf")" = 600 ]
+  [ "$pf" = "$CA_HOME/secrets/ca-pass" ]; [ "$(stat -c %a "$pf")" = 600 ]
   openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d -in "$CA_HOME/keys/root_ca_key.enc" -pass "file:$pf" >/dev/null
 }
 

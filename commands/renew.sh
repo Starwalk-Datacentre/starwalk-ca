@@ -106,7 +106,7 @@ cmd_renew() {
     set +e
     ( set -e; _renew_batch "$batch" ) 2> >(tee -a "$errlog" >&2)
     rc=$?
-    wait $! 2>/dev/null
+    [[ -n "${!:-}" ]] && { wait "$!" 2>/dev/null || true; }
     set -e
     nodes_touched+=("$(jq -r .node <<< "$batch")")
     mapfile -t missing < <(jq -r --slurpfile finished "$RENEW_RESULTS" '.certs[] | .id as $i
@@ -260,12 +260,27 @@ _renew_stage() {
   while IFS= read -r san; do san_flags+=(--san "$san"); done < <(jq -r '.sans[]' <<< "$cert_json")
 
   local cert_file="$LOCAL_CERT_DIR/$id.crt" key_file="$LOCAL_CERT_DIR/$id.key" step_out
-  step_out="$(step certificate create "$cn" "$cert_file" "$key_file" \
-    "${san_flags[@]}" --template "$RENEW_TMP/leaf-$eku.tpl" \
-    --ca "$CA_CERT" --ca-key "$PLAINTEXT_KEY" \
-    --no-password --insecure --not-after "${life}s" "${kty[@]}" --force 2>&1)" \
-    || { err "step failed to issue $id: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
-  chmod 600 "$key_file"
+  if node_is_agent "$node"; then
+    # key generated on the node; only the CSR comes here and only the cert goes back
+    local csr_out csr_file="$RENEW_TMP/$id.csr" tplf="$RENEW_TMP/$id.sign.tpl"
+    csr_out="$(agent_call "$node" csr "$id" "$key_type" "$cn")" || return 1
+    sed -n '/-----BEGIN CERTIFICATE REQUEST-----/,/-----END CERTIFICATE REQUEST-----/p' <<< "$csr_out" > "$csr_file"
+    [[ -s "$csr_file" ]] || { err "$id: no CSR in the agent's reply"; return 1; }
+    _renew_sign_template "$cert_json" "$eku" > "$tplf"
+    step_out="$(step certificate sign "$csr_file" "$CA_CERT" "$PLAINTEXT_KEY" \
+      --template "$tplf" --not-after "${life}s" 2>&1 > "$cert_file.new")" \
+      || { err "step failed to sign $id: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
+    mv -f "$cert_file.new" "$cert_file"
+    # private keys from the pre-agent era do not belong on the control plane
+    if [[ -e "$key_file" ]]; then shred -u "$key_file" 2>/dev/null || rm -f -- "$key_file"; fi
+  else
+    step_out="$(step certificate create "$cn" "$cert_file" "$key_file" \
+      "${san_flags[@]}" --template "$RENEW_TMP/leaf-$eku.tpl" \
+      --ca "$CA_CERT" --ca-key "$PLAINTEXT_KEY" \
+      --no-password --insecure --not-after "${life}s" "${kty[@]}" --force 2>&1)" \
+      || { err "step failed to issue $id: $(grep -v '^[[:space:]]*$' <<< "$step_out" | tail -1)"; return 1; }
+    chmod 600 "$key_file"
+  fi
 
   jq -nc --arg serial "$(openssl x509 -noout -serial -in "$cert_file" | cut -d= -f2)" \
     --arg nb "$(_x509_iso "$cert_file" startdate)" --arg na "$(_x509_iso "$cert_file" enddate)" \
@@ -274,9 +289,40 @@ _renew_stage() {
     '{serial: $serial, not_before: $nb, not_after: $na, sha256: $fp, node: $node, service: $svc, profile: $p}' > "$factsf"
   say "    [issued]  $id  cn=$cn  eku=$eku  $key_type  until $(jq -r .not_after "$factsf")"
 
-  node_scp "$node" "$cert_file" "$REMOTE_CERT_DIR/$id.crt.tmp"
-  node_scp "$node" "$key_file"  "$REMOTE_CERT_DIR/$id.key.tmp"
-  say "    [staged]  $id -> $node:$REMOTE_CERT_DIR"
+  if node_is_agent "$node"; then
+    agent_call "$node" stage "$id" < "$cert_file" >/dev/null || return 1
+    say "    [staged]  $id -> $node (key generated on the node)"
+  else
+    node_scp "$node" "$cert_file" "$REMOTE_CERT_DIR/$id.crt.tmp"
+    node_scp "$node" "$key_file"  "$REMOTE_CERT_DIR/$id.key.tmp"
+    say "    [staged]  $id -> $node:$REMOTE_CERT_DIR (legacy node: key made here — run 'ca node upgrade $node')"
+  fi
+}
+
+# _renew_sign_template <cert-json> <eku> — step template for signing a node's CSR.
+# Subject and SANs come from the registry, never from the CSR.
+_renew_sign_template() {
+  local eku="$2" list
+  case "$eku" in
+    server) list='["serverAuth"]' ;;
+    client) list='["clientAuth"]' ;;
+    both)   list='["serverAuth", "clientAuth"]' ;;
+  esac
+  jq -r --argjson eku "$list" '
+    (.sans | map(select(test("^[0-9.]+$") or test(":")))) as $ips
+    | (.sans - $ips) as $dns
+    | "{",
+      "  \"subject\": \({commonName: .cn} | tojson),",
+      "  \"dnsNames\": \($dns | tojson),",
+      "  \"ipAddresses\": \($ips | tojson),",
+      "{{- if typeIs \"*rsa.PublicKey\" .Insecure.CR.PublicKey }}",
+      "  \"keyUsage\": [\"keyEncipherment\", \"digitalSignature\"],",
+      "{{- else }}",
+      "  \"keyUsage\": [\"digitalSignature\"],",
+      "{{- end }}",
+      "  \"extKeyUsage\": \($eku | tojson),",
+      "  \"basicConstraints\": {\"isCA\": false}",
+      "}"' <<< "$1"
 }
 
 # _renew_batch <batch-json> — stage every cert of one (node, service), then activate
@@ -288,8 +334,19 @@ _renew_batch() {
 
   node_field "$node" .ip >/dev/null
   svc="$(service_json "$node" "$service")"
-  [[ -n "$(jq -r .reload <<< "$svc")" ]] \
-    || { err "Service '$service' on '$node' has no reload command — set one: ca service set $service --node $node --reload '<cmd>'"; return 1; }
+  local agent=false
+  if node_is_agent "$node"; then
+    agent=true
+    # also the fencing check: a node that follows a newer epoch refuses this CP
+    agent_call "$node" hello >/dev/null || return 1
+    # the agent checks every staged cert against this bundle; it goes live with the certs
+    agent_call "$node" trust < "$CA_CHAIN" >/dev/null || return 1
+    if [[ -n "$(node_json "$node" | jq -r --arg s "$service" '.services[]? | select(.name == $s) | .reload // empty')" ]]; then
+      warn "$node/$service: the reload override is not used on agent nodes — the node's own template decides (/etc/ca-agent/services/$service.conf)"
+    fi
+  elif [[ -z "$(jq -r .reload <<< "$svc")" ]]; then
+    err "Service '$service' on '$node' has no reload command — set one: ca service set $service --node $node --reload '<cmd>'"; return 1
+  fi
 
   local cert_json id rc certerr="$RENEW_TMP/cert.err" staged=() facts=() factsf
   while IFS= read -r cert_json; do
@@ -299,7 +356,7 @@ _renew_batch() {
     set +e
     ( set -e; _renew_stage "$cert_json" "$factsf" ) 2> >(tee "$certerr" >&2)
     rc=$?
-    wait $! 2>/dev/null
+    [[ -n "${!:-}" ]] && { wait "$!" 2>/dev/null || true; }
     set -e
     if (( rc == 0 )); then
       staged+=("$id"); facts+=("$(cat "$factsf")")
@@ -308,21 +365,29 @@ _renew_batch() {
       e="$(_renew_last_err "$certerr")"
       _renew_result "$cert_json" false "$rc" "${e:-staging failed (exit $rc)}"
       state_cert_fail "$id" "${e:-staging failed (exit $rc)}"
-      err "$id: not staged — the rest of the batch continues"
+      say "    [skip]    $id not staged — the rest of the batch continues"
     fi
   done < <(jq -c '.certs[]' <<< "$batch")
   (( ${#staged[@]} )) || return 0
 
   # ── activate: install → validate → reload → health, rollback on failure ──
-  node_scp "$node" "$CA_CHAIN" "$REMOTE_CERT_DIR/root_ca.crt.tmp"
-  local out arc key_mode cert_mode format validate reload health
-  { read -r key_mode; read -r cert_mode; read -r format; read -r validate; read -r reload; read -r health; } \
-    < <(jq -r '.key_mode, .cert_mode, .format, .validate, .reload, .health' <<< "$svc")
-  set +e
-  out="$(node_ssh "$node" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" "$key_mode" "$cert_mode" "$format" \
-          "$validate" "$reload" "$health" "${staged[@]}")" < "$CA_CODE_DIR/lib/remote/activate.sh" 2>&1)"
-  arc=$?
-  set -e
+  local out arc
+  if [[ "$agent" == true ]]; then
+    set +e
+    out="$(agent_call "$node" activate "$service" "$(jq -r .template <<< "$svc")" "${staged[@]}" 2>&1)"
+    arc=$?
+    set -e
+  else
+    node_scp "$node" "$CA_CHAIN" "$REMOTE_CERT_DIR/root_ca.crt.tmp"
+    local key_mode cert_mode format validate reload health
+    { read -r key_mode; read -r cert_mode; read -r format; read -r validate; read -r reload; read -r health; } \
+      < <(jq -r '.key_mode, .cert_mode, .format, .validate, .reload, .health' <<< "$svc")
+    set +e
+    out="$(node_ssh "$node" "bash -s -- $(ssh_q "$REMOTE_CERT_DIR" "$key_mode" "$cert_mode" "$format" \
+            "$validate" "$reload" "$health" "${staged[@]}")" < "$CA_CODE_DIR/lib/remote/activate.sh" 2>&1)"
+    arc=$?
+    set -e
+  fi
   grep '^STEP|' <<< "$out" | while IFS='|' read -r _ st res detail; do
     case "$res" in
       ok)   say "    [$st] ok${detail:+  $detail}" ;;
@@ -344,7 +409,7 @@ _renew_batch() {
     return 0
   fi
 
-  if [[ -n "$result" ]]; then
+  if [[ -n "$result" && "$result" != "RESULT|ok|-" ]]; then
     fail_step="${result#RESULT|fail|}"
     fail_detail="$(grep "^STEP|$fail_step|fail|" <<< "$out" | tail -1 | cut -d'|' -f4-)"
     fail_detail="$fail_step failed${fail_detail:+: $fail_detail} (previous certs restored)"
