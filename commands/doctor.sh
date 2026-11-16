@@ -341,7 +341,9 @@ _doctor_scheduling() {
     if [[ "$en" == enabled && "$act" == active ]]; then
       _dr Scheduling ok timer "ca-renew.timer is enabled and active ($(systemctl show ca-renew.timer -p NextElapseUSecRealtime --value 2>/dev/null | sed 's/^$/next run unknown/'))"
     else
-      _dr Scheduling fail timer "ca-renew.timer is ${en:-not installed}/${act:-inactive}" "sudo systemctl enable --now ca-renew.timer"
+      # a missing timer is a failure on a real install; a dev/test layout (CA_HOME) may not have one
+      _dr Scheduling "$([[ "$CA_LAYOUT" == fhs ]] && echo fail || echo warn)" timer \
+        "ca-renew.timer is ${en:-not installed}/${act:-inactive}" "sudo systemctl enable --now ca-renew.timer"
     fi
     res="$(systemctl show ca-renew.service -p Result --value 2>/dev/null || true)"
     case "$res" in
