@@ -37,7 +37,7 @@ curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
 if command -v cosign >/dev/null 2>&1; then
   curl -fsSL -o "$work/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json"
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-    --certificate-identity-regexp "^https://github.com/$REPO/" \
+    --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — aborting"
   echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"

@@ -8,7 +8,7 @@ setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
 add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2 "$@"; }
 
 @test "version and help" {
-  run "$CA" version; [ "$status" -eq 0 ]; [[ "$output" == "ca v0."* ]]
+  run "$CA" version; [ "$status" -eq 0 ]; [[ "$output" == "ca v1."* ]]
   run "$CA" help;    [ "$status" -eq 0 ]; [[ "$output" == *"node add"* ]]
 }
 
@@ -56,10 +56,14 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   [ "$status" -eq 1 ]
 }
 
-@test "legacy verbs still work and print a deprecation notice" {
-  run --separate-stderr "$CA" add-route --name web --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2
-  [ "$status" -eq 0 ]; [[ "$stderr" == *"deprecated"* ]]; [[ "$stderr" == *"route add"* ]]
-  [ "$(registry -r '.routes[0].name')" = web ]
+@test "the pre-0.2 verbs are gone and point at their replacements" {
+  run "$CA" add-route --name web;  [ "$status" -eq 64 ]; [[ "$output" == *"removed in 1.0"* && "$output" == *"ca route add"* ]]
+  run "$CA" add-node x;            [ "$status" -eq 64 ]; [[ "$output" == *"ca node add"* ]]
+  run "$CA" remove x;              [ "$status" -eq 64 ]; [[ "$output" == *"ca node rm"* ]]
+  run "$CA" add-cert --id c;       [ "$status" -eq 64 ]; [[ "$output" == *"ca cert add"* ]]
+  run "$CA" add-service x;         [ "$status" -eq 64 ]; [[ "$output" == *"ca service add"* ]]
+  run "$CA" domain add a.test;     [ "$status" -eq 64 ]; [[ "$output" == *"server cert"* ]]
+  [ "$(registry '.routes | length')" = 0 ]
 }
 
 @test "dry-run changes nothing" {
@@ -138,12 +142,11 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   [ "$("$CA" node show app-01 --json 2>/dev/null | jq -r '.routes[0].name')" = web ]
 }
 
-@test "cert add / ls / show / rm, and domain add as a deprecated alias" {
-  run --separate-stderr "$CA" domain add a.test --node app-01 --service nginx
-  [ "$status" -eq 0 ]; [[ "$stderr" == *"deprecated"* ]]
+@test "cert add / ls / show / rm" {
+  run "$CA" cert add a.test --node app-01 --service nginx --type server --san a.test; [ "$status" -eq 0 ]
   [ "$(registry -c '.certs[0] | [.id, .type, .sans, .enabled]')" = '["a.test","server",["a.test"],true]' ]
-  run "$CA" domain add a.test --node outreach-01 --service nginx; [ "$status" -eq 1 ]
-  run "$CA" domain rm a.test --yes;                               [ "$status" -eq 0 ]
+  run "$CA" cert add a.test --node outreach-01 --service nginx --type server;         [ "$status" -eq 1 ]
+  run "$CA" cert rm a.test --yes;                                                     [ "$status" -eq 0 ]
   run "$CA" cert add c1 --node app-01 --service nginx --type both --san c1.test --san 10.0.0.2; [ "$status" -eq 0 ]
   run "$CA" cert add c2 --node app-01 --service nginx --type bogus --san x;  [ "$status" -eq 64 ]
   run "$CA" cert add c3 --node app-01 --service nginx --type server --profile nope; [ "$status" -eq 64 ]

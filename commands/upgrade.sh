@@ -56,6 +56,7 @@ cmd_upgrade() {
     confirm "Roll back to $previous?" || { say "Aborted."; return 0; }
     _upgrade_snapshot "$current" "$previous"
     bash "$CA_PREFIX/releases/$previous/install.sh" --no-deps >/dev/null || die "Rollback installer failed"
+    _upgrade_completion_links
     ok "Rolled back to $previous (snapshot: $_UPGRADE_SNAPSHOT)"
     [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: $f, to: $t}' --arg f "$current" --arg t "$previous"
     return 0
@@ -85,7 +86,7 @@ cmd_upgrade() {
     if command -v cosign >/dev/null 2>&1; then
       curl -fsSL -o "$work/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" || die "Release has no signature bundle"
       cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-        --certificate-identity-regexp "^https://github.com/$CA_RELEASE_REPO/" \
+        --certificate-identity-regexp "^https://github.com/$CA_RELEASE_REPO/\.github/workflows/release\.yml@refs/tags/v" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — refusing to upgrade"
       ok "Release signature verified (sigstore)"
@@ -122,10 +123,22 @@ cmd_upgrade() {
 
   _upgrade_snapshot "$current" "$new"
   bash "$top/install.sh" --no-deps >/dev/null || die "Installer for $new failed — still on $current. Snapshot: $_UPGRADE_SNAPSHOT"
+  _upgrade_completion_links
   _upgrade_prune
   ok "Upgraded $current → $new (rollback: sudo ca upgrade --rollback)"
   say "    State snapshot: $_UPGRADE_SNAPSHOT"
   [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: $f, to: $t, snapshot: $s}' --arg f "$current" --arg t "$new" --arg s "$_UPGRADE_SNAPSHOT"
+  return 0
+}
+
+# _upgrade_completion_links — a release before 1.0 has no completions/: going back to one
+# would leave the shell completion links dangling, so remove ours
+_upgrade_completion_links() {
+  [[ -d "$CA_PREFIX/current/completions" ]] && return 0
+  local link
+  for link in /usr/share/bash-completion/completions/ca /usr/local/share/zsh/site-functions/_ca; do
+    [[ -L "$link" && "$(readlink "$link")" == "$CA_PREFIX"/* ]] && rm -f "$link"
+  done
   return 0
 }
 

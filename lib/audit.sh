@@ -28,7 +28,7 @@ audit_wanted() {
   # the timer's sync/check/recv are not events; enrolling, adopting and promoting are
   [[ "$cmd" == ha && " standby adopt promote " != *" $v1 "* ]] && return 1
   case "$cmd" in
-    node|service|domain|cert|route|pki|trust|notify)
+    node|service|cert|route|pki|trust|notify)
       [[ -z "$v1" || "$AUDIT_READ_VERBS" == *" $v1 "* ]] && return 1 ;;
   esac
   return 0
@@ -46,7 +46,7 @@ audit_log() {
   local rc="$1" cmd="$2"; shift 2
   local file="${CA_AUDIT_FILE:-$CA_DATA_DIR/audit.jsonl}" args=() a redact=false verb="$cmd" detail='null'
   case "$cmd" in
-    node|service|domain|cert|route|pki|trust|notify|ha) verb="$cmd ${1:-}"; shift || true ;;
+    node|service|cert|route|pki|trust|notify|ha) verb="$cmd ${1:-}"; shift || true ;;
   esac
   for a in "$@"; do
     # never record a secret that was given on the command line

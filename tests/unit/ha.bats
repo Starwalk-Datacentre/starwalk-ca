@@ -168,7 +168,6 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   cp "$STB/config/nodes.json" "$BATS_TEST_TMPDIR/before.json"
   run stb cert add c9 --node app-01 --service nginx --type server --san c9.test
   [ "$status" -eq 3 ]; [[ "$output" == *"standby of 10.9.9.9"* && "$output" == *"ca ha promote"* ]]
-  run stb add-cert --id c9 --node app-01 --service nginx --type server;  [ "$status" -eq 3 ]   # a path the guard does not know: the registry itself says no
   run stb route rm web --yes;       [ "$status" -eq 3 ]
   run stb trust push --all;         [ "$status" -eq 3 ]
   run stb renew --all;              [ "$status" -eq 3 ]
@@ -316,4 +315,20 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   run --separate-stderr "$CA" audit --json
   [ "$(jq -r '[.[] | select(.verb == "ha standby")] | length' <<< "$output")" = 1 ]
   [ "$(jq -r '[.[] | select(.verb | startswith("ha ")) | select(.verb != "ha standby")] | length' <<< "$output")" = 0 ]
+}
+
+@test "the write backstops: code the command guard does not cover still cannot change a standby" {
+  enroll_standby -q
+  run env CA_HOME="$STB" CA_CODE_DIR="$REPO_ROOT" bash -c '
+    set -euo pipefail
+    for l in core cli registry ssh templates state agent notify report audit ha; do source "$CA_CODE_DIR/lib/$l.sh"; done
+    registry_write ".x = 1"'
+  [ "$status" -eq 3 ]
+  run env CA_HOME="$STB" CA_CODE_DIR="$REPO_ROOT" bash -c '
+    set -euo pipefail
+    for l in core cli registry ssh templates state agent notify report audit ha; do source "$CA_CODE_DIR/lib/$l.sh"; done
+    state_write ".x = 1"'
+  [ "$status" -eq 0 ]                                    # state writes never fail the caller …
+  f="$STB/config/state.json"                             # … and on a standby they are skipped
+  [ ! -e "$f" ] || [ "$(jq 'has("x")' "$f")" = false ]
 }

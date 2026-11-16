@@ -1,0 +1,98 @@
+# Node agent protocol
+
+The control plane never gets a shell on a node. It logs in as the node's cert user
+(`cert` by default) with a per-node ed25519 key, and that key is pinned in
+`~cert/.ssh/authorized_keys` to one program:
+
+```
+command="/usr/local/lib/ca-agent/ca-agent",restrict ssh-ed25519 AAAA… ca@<node>
+```
+
+`restrict` turns off port, agent and X11 forwarding and the pty; the forced command means
+whatever the client asks for arrives in `$SSH_ORIGINAL_COMMAND` and is parsed by the agent,
+never by a shell. The node's host key is pinned on the control plane at enrollment, in a
+known_hosts file of its own; a changed key is refused until an operator re-pins it
+(`ca node pin <name> --reset`) after checking why it changed.
+
+## Files on a node
+
+| Path | |
+|---|---|
+| `/usr/local/lib/ca-agent/` | `ca-agent`, `ca-agent-priv`, `activate.sh`, `VERSION`, shipped `templates/services/*.conf` (root-owned) |
+| `/etc/ca-agent/agent.conf` | `cert_dir = /etc/certs`, `allow_self_update = no` |
+| `/etc/ca-agent/services/<service>.conf` | Optional local service templates; they win over the shipped ones |
+| `/var/lib/ca-agent/epoch` | The highest control plane epoch this node has seen |
+| `/var/lib/ca-agent/staging/` | Keys between `csr` and `stage` (mode 700) |
+| `/etc/certs/` | Live certs: `<id>.crt`, `<id>.key` (or `<id>.pem`), `root_ca.crt`, `.prev` copies of the last set |
+| `/etc/sudoers.d/ca-agent` | `cert ALL=(root) NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv`, nothing else |
+
+## Requests
+
+```
+<epoch> <verb> [args...]
+```
+
+The input (if any) is the request's stdin. Arguments are validated before use: ids and
+names are `^[A-Za-z0-9][A-Za-z0-9._-]*$`, key types come from a fixed list, a CN is a
+hostname-shaped string.
+
+**Epoch fencing.** Every request starts with the control plane's epoch (registry
+`epoch`, 1 until the first HA promotion). A request with a *lower* epoch than the highest
+the node has seen is refused with `ERR fenced: …` and exit code 3. A higher one is recorded
+first. So once a promoted standby has talked to a node, the old primary can no longer
+change anything there, even if it comes back believing it is still in charge.
+
+## Replies
+
+Line-oriented, `|`-separated fields, then a terminator:
+
+- success: data lines, then `OK` (`inventory` ends with `END`, `activate` with `RESULT|ok|-`)
+- failure: `ERR <message>` and a non-zero exit: `1` failed, `3` precondition (fenced,
+  missing template, self-update disabled), `64` malformed request
+
+## Verbs
+
+| Verb | stdin | Reply | What it does |
+|---|---|---|---|
+| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `OK` | Facts used for drift, clock skew and version checks |
+| `csr <id> <key-type> <cn>` | | the CSR (PEM), `OK` | Generates a new private key **in staging, on the node**, and prints a CSR for it. Key types: `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` |
+| `stage <id>` | the signed cert (+ chain) | `STAGED\|<id>\|<serial>`, `OK` | Checks that the cert matches the staged key **and** chains to the node's trust bundle, then stages `<id>.crt.tmp` / `<id>.key.tmp` in the cert dir |
+| `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp` |
+| `activate <svc> <tpl> [<id>…]` | | `STEP\|<step>\|ok\|skip\|fail\|<detail>` lines, `RESULT\|ok\|-` or `RESULT\|fail\|<step>` | Installs the staged files (modes from the template), then validate → reload → health. Any failure restores the previous files and reloads again. With no ids, only a staged trust bundle goes live |
+| `rollback <svc> <tpl> <id>…` | | as `activate` | Puts the `.prev` set back and reloads |
+| `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
+| `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
+| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise `ca node upgrade` tells you to re-run the installer |
+
+## What runs as root
+
+The agent itself runs as the unprivileged cert user. The only thing it can run as root is
+`ca-agent-priv`, with fixed verbs:
+
+```
+validate <service> <template>        the template's 'validate' command
+reload   <service> <template>        the template's 'reload' command
+own      <service> <template> <id>…  chown the key to the template's owner/group
+self-update <bundle>
+```
+
+The **commands come from template files on the node**, `/etc/ca-agent/services/<service>.conf`
+first, then the shipped `<template>.conf`. Templates that are not owned by root, or are
+writable by group/others, are ignored. The control plane chooses *which* service; it can
+never say *what* runs. A compromised control plane can therefore issue certificates and
+reload the services you registered, and nothing else, on the nodes.
+
+## Enrollment
+
+1. `node/install.sh` on the node creates the cert user and `/etc/certs`, and opens a
+   **bootstrap window**: an extra port (2222) on the node's sshd for one random user with a
+   random password, closed automatically after 15 minutes.
+2. `ca node add <name> --ip … --port 2222 --user bootstrap-… [--pass-file …]` connects,
+   shows the host key fingerprint for you to confirm (or checks `--host-key-fp`) and pins
+   it *before* sending the password (the same sshd answers on both ports, so one pin
+   covers both). It then generates the node's ed25519 key on the control plane, installs
+   the agent and the forced-command key, and closes the window.
+3. From then on only the agent is reachable with that key.
+
+`ca node upgrade` moves nodes enrolled before the agent existed (v0.1–0.4, broad sudo
+rules) onto it and retires the old sudoers files.

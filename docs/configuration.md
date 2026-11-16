@@ -1,0 +1,92 @@
+# Configuration
+
+## `/etc/ca/ca.conf`
+
+Written by `ca init`; edit it as root. It is **parsed, not sourced**: only
+`KEY="value"` or `KEY=value` lines with the keys below are accepted (an unknown key is a
+warning, anything else an error), and values may not contain quotes, `$`, backticks or
+backslashes.
+
+### The CA
+
+| Key | Set by | |
+|---|---|---|
+| `CA_NAME`, `CA_DNS`, `CA_PORT`, `CA_PROVISIONER` | `ca init` | Identity of the CA |
+| `CA_CERT` | `ca init` | The root certificate |
+| `CA_CHAIN` | `ca init` | The trust bundle pushed to nodes as `root_ca.crt` (default: `CA_CERT`) |
+| `CA_KEY_ENC` | `ca init` | The root key, passphrase-encrypted. Removed by `ca pki root export --remove` |
+| `CA_INTERMEDIATE_CERT`, `CA_INTERMEDIATE_KEY` | `ca pki use-intermediate` | When set, certs are signed by the intermediate |
+| `CA_PASS_STORE` | `ca init` | Where the passphrase lives: `systemd-creds` (sealed to this host, the default when available) or `file` |
+| `CA_PASS_FILE` | `ca init` | The passphrase file when `CA_PASS_STORE=file` (mode 600) |
+| `LOCAL_CERT_DIR` | | Copies of issued certs on the control plane (default `/var/lib/ca/issued`) |
+| `REMOTE_CERT_DIR` | | Cert directory on legacy nodes (default `/etc/certs`; agent nodes use their `agent.conf`) |
+
+### Notifications
+
+| Key | Default | |
+|---|---|---|
+| `NOTIFY_WEBHOOKS` | | Space-separated URLs. A plain URL gets a JSON body that Slack, Discord and Mattermost read; a `text+` prefix (`text+https://ntfy.sh/topic`) posts plain text with Title/Priority headers |
+| `NOTIFY_MAIL` | | An address; needs `mail`, `mailx` or `sendmail` (a local MTA usually cannot run inside the hardened unit) |
+| `NOTIFY_EVENTS` | all | Which events to send: `renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted ha_fenced test` |
+| `NOTIFY_REPEAT_HOURS` | `6` | How often a problem that persists is repeated |
+
+A problem is reported when it starts, repeated while it lasts, and followed by a recovery
+notice. A dead webhook is a warning; it never fails a renewal. Webhook URLs are passed to
+curl through a file descriptor, never on its command line (tokens in URLs would show in
+`ps`), and are masked in logs. Try it with `ca notify test`.
+
+### Metrics
+
+| Key | |
+|---|---|
+| `CA_METRICS_FILE` | Write Prometheus text here after every run, e.g. `/var/lib/node_exporter/textfile/ca.prom` (the directory must be writable by `ca`) |
+
+`ca metrics` prints the same text on demand. Series include
+`ca_cert_expiry_timestamp_seconds`, `ca_cert_last_success_timestamp_seconds`,
+`ca_cert_renew_failures` and `ca_cert_status` (labels `cert`, `node`, `service`),
+`ca_node_reachable`, `ca_node_last_seen_timestamp_seconds` and
+`ca_node_clock_skew_seconds` (label `node`), `ca_ca_expiry_timestamp_seconds{role}` for
+the root and intermediate, `ca_renew_last_run_timestamp_seconds`,
+`ca_renew_last_success_timestamp_seconds`, `ca_renew_last_tick_timestamp_seconds`,
+`ca_renew_last_run_certs`, and `ca_info{version,signing}`. Alert on
+`time() - ca_renew_last_tick_timestamp_seconds > 3600` to catch a timer that stopped.
+
+### High availability
+
+| Key | Default | |
+|---|---|---|
+| `HA_STALE_MINUTES` | `10` | A standby alerts (`ha_stale`) after the primary has been silent this long |
+| `HA_AUTO_PROMOTE` | `false` | Let the standby take over by itself |
+| `HA_PROMOTE_AFTER_MINUTES` | `30` | …only after this much silence, and only if the primary's ssh port is unreachable too |
+
+See [ha.md](ha.md).
+
+## `/etc/ca/ca.local.conf`
+
+Same keys and format, read after `ca.conf`, and **never copied to an HA peer**. It holds
+what belongs to this host only: chiefly how this host stores the passphrase
+(`CA_PASS_STORE`, `CA_PASS_FILE`), which a standby sets for itself at enrollment.
+
+## Environment
+
+Mostly for tests and unusual setups:
+
+| Variable | |
+|---|---|
+| `CA_HOME` | Run from one directory instead of `/etc/ca` + `/var/lib/ca` (no privilege drop) |
+| `CA_ETC_DIR`, `CA_STATE_DIR`, `CA_USER` | Relocate the FHS layout, or use another system user |
+| `CA_SSH_TIMEOUT` | ssh connect timeout in seconds (default 10) |
+| `CA_RETRIES`, `CA_RETRY_DELAY` | Retries of a failed ssh connection during renew (default 2, starting at 2s, ×3 each time) |
+| `NO_COLOR` | No colors (as `--no-color`) |
+| `SSHPASS` | The bootstrap password for `ca node add`, instead of a prompt or `--pass-file` |
+
+## Node side: `/etc/ca-agent/agent.conf`
+
+```ini
+cert_dir = /etc/certs
+allow_self_update = no
+```
+
+With `allow_self_update = yes`, `ca node upgrade` can update the agent over its own
+channel; otherwise re-run the node installer to update it. Service templates local to a
+node go in `/etc/ca-agent/services/<service>.conf` (see [templates.md](templates.md)).

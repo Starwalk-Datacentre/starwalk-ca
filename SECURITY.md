@@ -1,0 +1,49 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report security problems **privately**, not in a public issue: use
+**"Report a vulnerability"** under this repository's *Security* tab (GitHub private
+vulnerability reporting). If that is not available to you, open an issue that asks for a
+private contact, without details.
+
+Include what you can: the version (`ca version`), the affected command or file, how to
+reproduce it, and the impact you expect. We aim to acknowledge a report within a few
+working days, agree on a fix and a disclosure date with you, and credit you in the
+release notes unless you would rather not be named.
+
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| 1.0.x | yes |
+| < 1.0 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
+
+## Scope
+
+In scope: this repository's code, including the CLI, the node agent and its root helper,
+the installers, the systemd units and packaging, and the release workflow. Particularly
+interesting:
+
+- running code on a node beyond the agent's verbs, or on the control plane, through
+  registry data, templates, config files or agent replies;
+- getting a private key off a node or the CA key off the control plane;
+- bypassing host key pinning, epoch fencing or the HA payload checks;
+- secrets ending up on a command line, in a log, or in the audit log.
+
+Out of scope: attacks that already require root on the control plane or on a node (see
+[docs/security.md](docs/security.md) for the threat model), and vulnerabilities in
+OpenSSH, OpenSSL, step or gum themselves (report those upstream).
+
+## Verifying releases
+
+Every release has `SHA256SUMS` and `SHA256SUMS.sigstore.json`. To check by hand:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/Starwalk-Datacentre/CA-Control-Plane/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+```
+
+`packaging/get.sh` and `ca upgrade` do both before running anything.

@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install test deps
-        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh
       - name: bats (unit)
         run: bats tests/unit
 
