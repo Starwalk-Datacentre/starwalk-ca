@@ -1,0 +1,91 @@
+# Migrating to 1.0
+
+## From a 0.3–0.9 install
+
+Upgrade in place; nothing else is needed:
+
+```sh
+sudo ca upgrade 1.0.0          # tarball installs (verified, snapshot first; --rollback to go back)
+sudo apt install ./ca-control-plane_1.0.0_all.deb   # package installs
+```
+
+The registry is upgraded to schema 2 automatically on first use if it is still at
+schema 1. Then check:
+
+```sh
+sudo ca doctor
+sudo ca status --live          # 'agent_outdated' notes: sudo ca node upgrade --all
+```
+
+### Commands removed in 1.0
+
+These were deprecated in 0.3 and printed a warning since. They now exit with code 64
+and name the replacement:
+
+| Removed | Use |
+|---|---|
+| `ca add-node …` | `ca node add …` |
+| `ca remove <node>` | `ca node rm <node>` |
+| `ca add-service …` | `ca service add …` |
+| `ca add-cert …` | `ca cert add …` |
+| `ca add-route …` | `ca route add …` |
+| `ca add-domain <d> …`, `ca domain add <d> …` | `ca cert add <d> --type server --san <d> …` |
+| `ca domain rm <d>` | `ca cert rm <d>` |
+
+Update scripts and cron lines that still use them. Flags kept their names.
+
+## From a 0.1 / 0.2 install (`/opt/ca`)
+
+Those versions kept code, config, secrets and state together in `/opt/ca`, ran
+everything as root from cron, and gave the cert user broad sudo rights on the nodes.
+
+1. **Install 1.0** (`get.sh`, a package, or `install.sh` from a checkout). The old CA keeps
+   working: its cron job now runs the new release against `/opt/ca`.
+
+2. **Move to the new layout** (a dry run shows every step first):
+
+   ```sh
+   sudo ca migrate --layout --dry-run
+   sudo ca migrate --layout
+   ```
+
+   This copies config, keys and state into `/etc/ca` + `/var/lib/ca` owned by the `ca`
+   user, seals the passphrase with `systemd-creds` when available, replaces the cron
+   job with `ca-renew.timer`, and renames the old tree to `/opt/ca.migrated-<time>`.
+   **Nothing is deleted**: `/root/.step` is copied, not moved, and the rollback commands are
+   printed. Every step is reversible until you delete that directory.
+
+3. **Upgrade the registry** (also happens on first use; this shows the diff):
+
+   ```sh
+   sudo ca migrate --registry --dry-run
+   sudo ca migrate --registry
+   ```
+
+   Existing cert names and `/etc/certs` paths are kept, so nothing changes on the nodes.
+   A backup of the old file is kept next to it.
+
+4. **Move the nodes to the agent**, which retires the broad sudo rules:
+
+   ```sh
+   sudo ca node upgrade --all --dry-run
+   sudo ca node upgrade --all
+   ```
+
+5. **Pin host keys** of nodes enrolled before 0.2 (they were trusted on first use):
+
+   ```sh
+   sudo ca node pin --all          # shows each fingerprint; compare with the node
+   ```
+
+6. **Sign with an intermediate** and take the root key offline (recommended):
+
+   ```sh
+   sudo ca pki use-intermediate
+   sudo ca renew --all             # re-issue everything under the intermediate
+   sudo ca pki root export --output /media/offline/root_ca_key.enc --remove
+   ```
+
+7. `sudo ca doctor` should now show no failures.
+
+When everything has run cleanly for a while, delete `/opt/ca.migrated-<time>`.

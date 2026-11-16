@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.9.0"
+CA_VERSION="1.0.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"

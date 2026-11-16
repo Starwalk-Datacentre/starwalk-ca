@@ -21,7 +21,7 @@ cmd_uninstall() {
   esac
 
   say ""
-  say "  Will remove: $CA_PREFIX, /usr/bin/ca, ca-renew and ca-ha services/timers, sysusers/tmpfiles entries"
+  say "  Will remove: $CA_PREFIX, /usr/bin/ca, shell completions, ca-renew and ca-ha services/timers, sysusers/tmpfiles entries"
   if [[ "$PURGE" == true ]]; then
     say "  ${C_RED}AND DELETE THE CA:${C_RESET} $CA_ETC_DIR $CA_STATE_DIR /run/ca and the '$CA_USER' user"
     say "  The root key and every node key are destroyed. Take a backup first: sudo ca backup"
@@ -39,6 +39,14 @@ cmd_uninstall() {
   fi
 
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    # remember which timers ran, so that re-installing picks the CA back up *with* its schedule
+    local unit was=()
+    for unit in ca-renew.timer ca-ha.timer; do
+      systemctl is-enabled --quiet "$unit" 2>/dev/null && was+=("$unit")
+    done
+    if [[ "$PURGE" != true && -d "$CA_STATE_DIR" ]] && (( ${#was[@]} )); then
+      printf '%s\n' "${was[@]}" > "$CA_STATE_DIR/.timers-enabled"
+    fi
     systemctl disable --now ca-renew.timer ca-ha.timer >/dev/null 2>&1 || true
     systemctl stop ca-renew.service ca-ha.service >/dev/null 2>&1 || true
   fi
@@ -46,7 +54,7 @@ cmd_uninstall() {
   rm -rf /etc/systemd/system/ca-renew.service.d /etc/systemd/system/ca-renew.timer.d
   [[ -d /run/systemd/system ]] && systemctl daemon-reload 2>/dev/null || true
   local link
-  for link in /usr/bin/ca /usr/local/bin/ca; do
+  for link in /usr/bin/ca /usr/local/bin/ca /usr/share/bash-completion/completions/ca /usr/local/share/zsh/site-functions/_ca /usr/share/zsh/site-functions/_ca; do
     [[ -L "$link" && "$(readlink "$link")" == "$CA_PREFIX"/* ]] && rm -f "$link"
   done
   rm -f /etc/sysusers.d/ca-control-plane.conf /etc/tmpfiles.d/ca-control-plane.conf

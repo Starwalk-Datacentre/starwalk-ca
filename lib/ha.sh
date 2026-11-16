@@ -98,7 +98,7 @@ ha_guard() {
   role="$(ha_role)"
   [[ "$role" == standby || "$role" == fenced ]] || return 0
   case "$cmd" in
-    node|service|domain|cert|route|trust|pki)
+    node|service|cert|route|trust|pki)
       [[ -z "$verb" || "$AUDIT_READ_VERBS" == *" $verb "* ]] && return 0 ;;
     renew)
       for a in "$@"; do case "$a" in --dry-run|--help|-h) return 0 ;; esac; done

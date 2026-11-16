@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.0 — ready for others to run
+
+- **Documentation**: a real README (what it is, install, quick start, day-to-day) and
+  `docs/`: architecture, agent protocol, templates, configuration, high availability,
+  security model, migration. `SECURITY.md` (private reporting, supported versions,
+  release verification) and `CONTRIBUTING.md`. Licensed under **Apache-2.0** (`LICENSE`).
+- **Shell completion** for bash and zsh: commands, verbs, every flag with its
+  description, and node, route and cert names from the registry. Installed by
+  `install.sh` and the packages (symlinks into the current release, so upgrades update
+  them); `ca completion bash|zsh` prints them. Generated from the CLI's own `--help` by
+  `packaging/gen-completions.sh`; a test fails when they drift.
+- **Removed** the pre-0.2 verbs deprecated since 0.3: `add-node`, `remove`,
+  `add-service`, `add-cert`, `add-route`, `add-domain` and `ca domain`. Each now exits 64
+  and names its replacement; see `docs/migration.md`.
+- **Release verification is stricter**: `get.sh` and `ca upgrade` accept a signature
+  only from this repository's release workflow running on a `v*` tag (before: any
+  workflow in the repository).
+- Releases and packages include the docs, licence and completions. `ca uninstall`
+  removes the completion links, and so does rolling back to a release without them.
+- Fixed: re-installing after `ca uninstall` picked the CA back up but left
+  `ca-renew.timer` (and `ca-ha.timer`) disabled, so nothing renewed. Uninstall now notes
+  which timers ran and the installer turns exactly those back on.
+
 ## 0.9.0 — terminal UI
 
 - **`ca tui`**: a gum-based dashboard and menus over everything the CLI does — nodes,

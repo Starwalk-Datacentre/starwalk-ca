@@ -4,8 +4,6 @@
 #   ca <noun> <verb> [args] [flags]      e.g.  ca node add web-01 --ip 10.0.0.5 ...
 #   ca renew | status | list | version | help
 #
-# The pre-0.2 verbs (add-node, add-route, remove, ...) still work and print a
-# deprecation notice pointing at the new form.
 
 set -euo pipefail
 
@@ -85,6 +83,7 @@ usage() {
 
   Terminal UI:
     tui                    Dashboard and menus over everything above (needs gum); --once prints the dashboard
+    completion bash|zsh    Print the shell completion script
 
   Operations:
     renew                  Issue, push and activate certs  --due|--cert|--route|--node|--domain|--all
@@ -107,8 +106,6 @@ usage() {
 
 USAGE_EOF
 }
-
-deprecated() { warn "'ca $1' is deprecated and will be removed in v1.0 — use 'ca $2'"; }
 
 run_noun() {
   local noun="$1"; shift
@@ -148,19 +145,21 @@ COMMAND="$1"; shift
 dispatch() {
   local COMMAND="$1"; shift
   case "$COMMAND" in
-    node|service|domain|cert|route|template|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
+    node|service|cert|route|template|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
     renew|status|list|doctor|audit|metrics|tui) run_top "$COMMAND" "$@" ;;
     init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 
-    # ── pre-0.2 verbs ──
-    add-node)    deprecated add-node    "node add";    run_noun node    add "$@" ;;
-    remove)      deprecated remove      "node rm";     run_noun node    rm  "$@" ;;
-    add-service) deprecated add-service "service add"; run_noun service add "$@" ;;
-    add-domain)  deprecated add-domain  "domain add";  run_noun domain  add "$@" ;;
-    add-cert)    deprecated add-cert    "cert add";    run_noun cert    add "$@" ;;
-    add-route)   deprecated add-route   "route add";   run_noun route   add "$@" ;;
-
     version|--version|-v) echo "ca v$CA_VERSION" ;;
+    completion)           run_top completion "$@" ;;
+
+    # the pre-0.2 verbs, deprecated since 0.3, were removed in 1.0
+    add-node)    err "'ca add-node' was removed in 1.0 — use 'ca node add'";       exit "$EX_USAGE" ;;
+    remove)      err "'ca remove' was removed in 1.0 — use 'ca node rm'";          exit "$EX_USAGE" ;;
+    add-service) err "'ca add-service' was removed in 1.0 — use 'ca service add'"; exit "$EX_USAGE" ;;
+    add-domain|domain) err "'ca $COMMAND' was removed in 1.0 — a domain is a server cert: 'ca cert add <domain> --type server --san <domain>'"; exit "$EX_USAGE" ;;
+    add-cert)    err "'ca add-cert' was removed in 1.0 — use 'ca cert add'";       exit "$EX_USAGE" ;;
+    add-route)   err "'ca add-route' was removed in 1.0 — use 'ca route add'";     exit "$EX_USAGE" ;;
+
     help|--help|-h)       usage ;;
     *)
       err "Unknown command: $COMMAND"

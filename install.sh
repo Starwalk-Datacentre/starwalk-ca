@@ -2,7 +2,7 @@
 # install.sh — install or update the CA control plane software from this directory.
 #
 # Installs software only, and is safe to re-run:
-#   code       /opt/ca-control-plane/releases/<version>, `current` symlink, /usr/bin/ca
+#   code       /opt/ca-control-plane/releases/<version>, `current` symlink, /usr/bin/ca, shell completions
 #   account    'ca' system user (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
 #   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
@@ -141,8 +141,9 @@ mkdir -p "$PREFIX/releases"
 staging="$PREFIX/releases/.$VERSION.new"
 rm -rf "$staging"
 mkdir -p "$staging"
-cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$staging/"
-[[ -f "$SRC_DIR/README.md" ]] && cp "$SRC_DIR/README.md" "$staging/"
+cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
+for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [[ -f "$SRC_DIR/$f" ]] && cp "$SRC_DIR/$f" "$staging/"; done
+[[ -d "$SRC_DIR/docs" ]] && cp -R "$SRC_DIR/docs" "$staging/"
 chown -R root:root "$staging"
 find "$staging" -type d -exec chmod 755 {} +
 find "$staging" -type f -exec chmod 644 {} +
@@ -163,6 +164,17 @@ if [[ -L "$LEGACY_LINK" || -e "$LEGACY_LINK" ]]; then
   ln -sfn "$PREFIX/current/ca" "$LEGACY_LINK"
 fi
 ok "Release $RELEASE_DIR is current; $BIN_LINK → $PREFIX/current/ca"
+
+# Shell completion: symlinks into `current`, so an upgrade updates them too. zsh: the
+# /usr/local site-functions directory is in every distribution's default $fpath (Debian's
+# zsh does not search /usr/share/zsh/site-functions)
+install -d /usr/share/bash-completion/completions /usr/local/share/zsh/site-functions
+ln -sfn "$PREFIX/current/completions/ca.bash" /usr/share/bash-completion/completions/ca
+ln -sfn "$PREFIX/current/completions/_ca" /usr/local/share/zsh/site-functions/_ca
+# 1.0.0 release candidates linked it here, where Debian's zsh never looks
+if [[ -L /usr/share/zsh/site-functions/_ca && "$(readlink /usr/share/zsh/site-functions/_ca)" == "$PREFIX"/* ]]; then
+  rm -f /usr/share/zsh/site-functions/_ca
+fi
 
 # ── System integration ──────────────────────────────────────────────────────
 heading "System integration"
@@ -214,6 +226,16 @@ fi
 if [[ "$SYSTEMD" == true ]]; then
   systemctl daemon-reload
   ok "Units installed: ca-renew.service/.timer, ca-ha.service/.timer (the HA timer is enabled by: ca ha standby add)"
+  # `ca uninstall` (without --purge) left a note of the timers that were running
+  if [[ -f /var/lib/ca/.timers-enabled && -f /etc/ca/ca.conf ]]; then
+    while IFS= read -r unit; do
+      case "$unit" in
+        ca-renew.timer|ca-ha.timer) systemctl enable --now "$unit" >/dev/null 2>&1 && ok "Re-enabled $unit (it ran before the uninstall)" \
+                                      || warn "Could not re-enable $unit — run: systemctl enable --now $unit" ;;
+      esac
+    done < /var/lib/ca/.timers-enabled
+    rm -f /var/lib/ca/.timers-enabled
+  fi
 fi
 
 # ── What next ───────────────────────────────────────────────────────────────

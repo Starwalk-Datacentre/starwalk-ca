@@ -1,125 +1,173 @@
 # CA-Control-Plane
 
-Control plane for provisioning and managing **CA-Node** instances.
+A private certificate authority for your own network, run with **bash and ssh only**.
 
-This repository contains shell-based automation for orchestrating node setup, configuration, and lifecycle operations.  
-It is designed to work together with `Starwalk-Datacentre/CA-Node`, where the node-side bootstrapping and runtime scripts live.
+`ca` issues short-lived certificates, puts them on your servers over ssh, reloads the
+services that use them, and keeps renewing them. Its main job is **mTLS between a
+reverse proxy and the apps behind it**: one command declares a route, and the control
+plane keeps a matched client cert on the proxy and server cert on the app, plus the
+config snippets both ends need.
 
----
+There is no daemon on the nodes and no new port or protocol. The control plane reaches
+each node through an ssh key whose only possible command is a small agent, and private
+keys are generated on the node and never leave it.
 
-## Relationship to CA-Node
-
-- **CA-Control-Plane** = central orchestration logic (what to run, when to run it, where to run it)
-- **CA-Node** = node bootstrap/config logic (how a node is prepared to be managed)
-
-Typical flow:
-
-1. Control plane initiates provisioning/config steps.
-2. Node repository scripts bootstrap the target host.
-3. Node becomes manageable/registered under control plane workflows.
-4. Ongoing updates and operations are driven from control plane.
-
----
-
-## Repository Purpose
-
-Use this repo to:
-
-- define/control node deployment operations,
-- coordinate remote execution against CA nodes,
-- keep orchestration logic separate from node-local implementation.
-
----
-
-## Expected Script Areas
-
-Depending on current repo structure, common categories usually include:
-
-- initialization/orchestration entrypoints,
-- environment/host targeting,
-- execution wrappers,
-- operational tasks (update/reconfigure/restart/checks).
-
----
-
-## Quick Start
-
-> Replace script names below with the actual entrypoint scripts in this repository.
-
-```bash
-git clone https://github.com/Starwalk-Datacentre/CA-Control-Plane.git
-cd CA-Control-Plane
-
-# make scripts executable if needed
-chmod +x *.sh
-
-# run primary control-plane workflow (example)
-./control-plane.sh
+```
+                       ┌──────────────── control plane (ca) ────────────────┐
+                       │  registry.json   desired: nodes, services, certs,  │
+                       │                  routes                            │
+                       │  state.json      observed: serials, expiry, errors │
+                       │  signing CA      intermediate (root key offline-able)
+                       │  ca-renew.timer  every 15 min: renew what is due   │
+                       └───────┬───────────────────────────┬────────────────┘
+          ssh, forced command  │                           │  ssh, forced command
+                               ▼                           ▼
+                ┌── outreach node ──┐            ┌──── app node ─────┐
+ clients ──────▶│ nginx / haproxy   │── mTLS ───▶│ nginx / your app  │
+                │ ca-agent          │            │ ca-agent          │
+                └───────────────────┘            └───────────────────┘
 ```
 
-If there are multiple operational scripts, prefer documenting them in a small command table (see below).
+## What you get
 
----
+- **Certificates as the unit of work**: each cert renews, fails and is reported on its own;
+  a broken node never holds the others back.
+- **Keys made on the node.** The agent creates a CSR there; only the signed certificate
+  travels. New files are validated by the service (`nginx -t`), reloaded, health-checked,
+  and **rolled back** automatically if any step fails.
+- **Due-based renewal** from a systemd timer: a cert renews when it enters its profile's
+  renewal window (default: 7-day certs, renewed with 56h left). Parallel across nodes,
+  one node at a time inside a rolling group, retried on transient ssh errors.
+- **mTLS routes with pools**: `ca route add web --outreach edge-1 --outreach edge-2 --app app-1 --app app-2`
+  issues every cert the pair of pools needs; `ca route snippet web` prints the nginx or
+  haproxy config for each member.
+- **Templates for everything** a service needs (validate, reload, health, file format and
+  modes), cert profiles (lifetime, window, key type, EKU) and config snippets. Overridable
+  per host, parsed and never executed.
+- **Observability**: `ca status --live` compares what each node holds with what was
+  issued (drift), `ca doctor` checks the whole setup, Prometheus textfile metrics,
+  webhook/mail alerts with dedup and recovery notices, and an audit log of every change.
+- **High availability**: an optional standby control plane receives everything over
+  ssh, alerts when the primary goes quiet, and takes over with `ca ha promote`. Epoch
+  fencing at every node means an old primary that comes back cannot change anything.
+- **A terminal UI** (`ca tui`, built on [gum](https://github.com/charmbracelet/gum)) over
+  the same commands, and `--json`, `--dry-run`, `--yes` and stable exit codes on the CLI
+  for scripts.
+- **Secure by default**: pinned ssh host keys, an unprivileged `ca` system user, hardened
+  systemd units, the CA passphrase sealed with `systemd-creds`, config files that are
+  parsed rather than sourced. See [docs/security.md](docs/security.md).
 
-## Recommended Command Table (fill in as needed)
+## Requirements
 
-| Script | Purpose | Example |
-|---|---|---|
-| `./control-plane.sh` | Main orchestration flow | `./control-plane.sh` |
-| `./provision-node.sh` | Provision a new CA node | `./provision-node.sh <host>` |
-| `./sync-config.sh` | Push/update config to managed nodes | `./sync-config.sh` |
+| | |
+|---|---|
+| Control plane | Linux with systemd; bash ≥ 4.4, jq ≥ 1.6, openssl, openssh client, util-linux (`flock`, `setpriv`, `column`), [step CLI](https://smallstep.com/docs/step-cli) (installed for you, checksum-pinned) |
+| Nodes | Linux with bash, openssl, sshd and sudo. The node installer handles Debian/Ubuntu, RHEL/Alma/Rocky/CentOS, Fedora, Amazon Linux, Alpine and Arch; CI tests Debian nodes, and Arch nodes have been run live |
+| Optional | `gum` for `ca tui`; `cosign` to verify release signatures; `curl` for webhooks; `mail`/`sendmail` for mail alerts |
 
----
+## Install
 
-## Configuration
+**From a release** (verified against `SHA256SUMS`, and its sigstore signature when cosign
+is installed, before anything runs):
 
-If your scripts use environment variables, document them in this section. Example:
-
-- `NODE_HOST` – target node hostname/IP
-- `NODE_USER` – remote SSH user
-- `SSH_KEY_PATH` – path to private key
-- `CA_ENV` – environment (`dev`, `staging`, `prod`)
-
-Example usage:
-
-```bash
-export NODE_HOST=10.0.0.10
-export NODE_USER=ubuntu
-export SSH_KEY_PATH=~/.ssh/id_rsa
-export CA_ENV=prod
-./control-plane.sh
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/CA-Control-Plane/main/packaging/get.sh
+less get.sh                 # read it first
+sudo bash get.sh            # latest release, or: sudo bash get.sh 1.0.0
 ```
 
----
+**Packages**: every release has `.deb` and `.rpm` files (`apt install ./ca-control-plane_1.0.0_all.deb`).
 
-## Dependencies
+**From a checkout**: `sudo bash install.sh`.
 
-Likely requirements (adjust to actual scripts):
+Installing only installs software (code under `/opt/ca-control-plane`, `/usr/bin/ca`, the
+`ca` user, systemd units, shell completion). It never creates or touches a CA, and it is
+safe to re-run. Then create the CA once:
 
-- POSIX shell / bash
-- SSH client
-- core GNU utilities (`sed`, `awk`, `grep`, etc.)
-- optional: `curl`, `jq`, `rsync` (if used)
+```sh
+sudo ca init --name "Example Datacentre"
+```
 
----
+## Quick start
 
-## Safety Notes
+```sh
+# 1. On each node: prepare it and open a 15-minute bootstrap window
+sudo bash node/install.sh          # prints: port 2222, user bootstrap-xxxxxxxx, a password
 
-- Run with least privilege required.
-- Validate target host/environment before destructive operations.
-- Keep secrets outside the repo (env vars / secret manager).
-- Add dry-run mode for risky scripts where possible.
+# 2. On the control plane: enroll it (shows the host key fingerprint and asks you to confirm it)
+sudo ca node add edge-1 --ip 10.0.0.10 --port 2222 --user bootstrap-1a2b3c4d
+sudo ca node add app-1  --ip 10.0.0.20 --port 2222 --user bootstrap-5e6f7a8b
 
----
+# 3. Declare an mTLS route: edge-1 proxies to app-1 on :8443
+sudo ca route add web --domain web.example.com --outreach edge-1 --app app-1
 
-## Development Notes
+# 4. Issue, push and activate its certs (the timer keeps them renewed from now on)
+sudo ca renew --route web
 
-- Keep orchestration logic in this repo.
-- Keep node bootstrap/runtime specifics in `CA-Node`.
-- Prefer idempotent scripts so re-running is safe.
+# 5. Paste the config each end needs
+sudo ca route snippet web
 
----
+# 6. Look at it
+sudo ca status --live
+sudo ca tui
+```
+
+A standalone certificate for any service works the same way:
+
+```sh
+sudo ca service add postgres --node db-1
+sudo ca cert add db-1-tls --node db-1 --service postgres --type server --san db-1.internal
+sudo ca renew --cert db-1-tls
+```
+
+## Day to day
+
+| | |
+|---|---|
+| `ca status` / `ca status --live` | What was issued, and (live) what the nodes actually hold, with drift |
+| `ca doctor` | Tools, config, PKI, registry, nodes, timer, HA, notifications: one checklist |
+| `ca renew --due` | What the 15-minute timer runs; `--all`, `--route`, `--node`, `--cert`, `--dry-run` |
+| `ca tui` | Dashboard and menus; `ca tui --once` prints the dashboard as plain text |
+| `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |
+| `ca notify test` | Send a test alert to the configured webhooks/mail |
+| `ca audit` | Who changed what, when, and whether it worked |
+| `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
+| `ca upgrade 1.1.0` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
+| `ca ha standby add` | Add a standby control plane ([docs/ha.md](docs/ha.md)) |
+
+Run `ca help`, `ca <noun> --help` or `ca <noun> <verb> --help` for every flag. Shell
+completion for bash and zsh is installed with the software. It needs bash-completion to
+be loaded by your shell, which Debian's root shell does not do by default (uncomment the
+block in `/etc/bash.bashrc`, or add `source <(ca completion bash)` to `~/.bashrc`); zsh
+needs `compinit`.
+
+**Exit codes** (stable): `0` ok · `1` failed (renew: some failed) · `2` renew: all failed ·
+`3` precondition failed (config, key, lock, unknown target, standby) · `64` usage error.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `/etc/ca/ca.conf` | Configuration ([docs/configuration.md](docs/configuration.md)) |
+| `/etc/ca/ca.local.conf` | Host-local overrides, never copied to an HA peer |
+| `/etc/ca/templates/` | Your template overrides ([docs/templates.md](docs/templates.md)) |
+| `/var/lib/ca/registry.json` | Desired state: nodes, services, certs, routes |
+| `/var/lib/ca/state.json` | Observed state: serials, expiry, last success and error per cert, node health |
+| `/var/lib/ca/pki/`, `/var/lib/ca/keys/` | The CA and the per-node ssh keys (mode 700, owned by `ca`) |
+| `/var/lib/ca/audit.jsonl` | The audit log |
+| `/opt/ca-control-plane/` | The software, one directory per release |
+
+## Documentation
+
+- [Architecture](docs/architecture.md): data model, the renewal engine, layout and privileges
+- [Agent protocol](docs/agent-protocol.md): what the control plane may ask a node, and how
+- [Templates](docs/templates.md): service templates, cert profiles, config snippets
+- [Configuration](docs/configuration.md): every `ca.conf` key
+- [High availability](docs/ha.md): standby, failover, fencing, runbook
+- [Security](docs/security.md): threat model and the controls behind it
+- [Migration](docs/migration.md): from 0.1/0.2 installs and from deprecated commands
+- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ## License
 
-Add project license information here.
+Apache License 2.0, see [LICENSE](LICENSE).

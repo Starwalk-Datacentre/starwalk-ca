@@ -1,0 +1,110 @@
+# Architecture
+
+## Components
+
+| Piece | Where | What it is |
+|---|---|---|
+| `ca` | control plane | The CLI. `ca <noun> <verb>`, one shared flag parser (`lib/cli.sh`), `--json/--dry-run/--yes` everywhere they make sense |
+| `lib/*.sh` | control plane | Registry, state, ssh, templates, the renewal engine, notifications, metrics, audit, HA, TUI |
+| `ca-renew.timer` | control plane | Every 15 minutes: `ca renew --due`, as the `ca` user, in a hardened unit |
+| `ca-ha.timer` | control plane | Every 2 minutes, only when HA is set up: the primary syncs, the standby checks |
+| `ca-agent` | each node | The only program the control plane can run there (an ssh forced command). See [agent-protocol.md](agent-protocol.md) |
+| `ca-agent-priv` | each node | The agent's root half: validate/reload a service, change key ownership. The only sudo rule |
+| `step` | control plane | Signs CSRs (`step certificate sign`). The CA's root and intermediate are created by `ca init` |
+
+Nothing runs permanently on a node. The control plane holds everything: what should
+exist, what was issued, every node's ssh key and pinned host key.
+
+## Data model: desired vs observed
+
+**`registry.json`** (schema 2) is what you want:
+
+```
+nodes[]    name, ip, ssh_port, cert_user, key, agent, services[{name, template, reload?}]
+certs[]    id, node, service, type (server|client|both), cn, sans, profile, group?, enabled
+routes[]   name, domain, outreach_members[{node, cert}], app_members[{node, cert, ip}],
+           app_port, app_cert_name, service, profile, group?, enabled
+epoch      raised by every HA promotion (see ha.md)
+```
+
+**`state.json`** is what happened, per cert (`serial`, `not_after`, `signed_by`,
+`last_success`, `last_attempt`, `last_error`, `failures`), per node (`reachable`,
+`last_seen`, `last_error`, `clock_skew_s`), and for the run (`last_tick`, `last_ok`,
+notification bookkeeping). Commands that change the registry never touch state, and
+renewals never touch the registry.
+
+**The cert is the unit of work.** A route is a declaration that *expands into* certs:
+one client cert per outreach member (`outreach_<domain>`, further members get
+`-<node>`), one server cert per app member (`app_<name>`, likewise). `renew`, `status`,
+`metrics` and the TUI only ever deal with certs; they find a route's certs by their
+`route` field. The cert id is also the file name on the node: `<cert_dir>/<id>.crt` and
+`<id>.key` (or `<id>.pem` for combined-format services).
+
+## Renewing
+
+```
+select ──▶ classify ──▶ plan ──▶ jobs (parallel) ──▶ per node, per service:
+                                                         csr  (key made on the node)
+                                                         sign (step, on the control plane)
+                                                         stage (cert pushed, checked)
+                                                         activate (install → validate → reload → health)
+                                                            └─ any failure: previous files back, reload
+                                         ──▶ record (state.json) ──▶ notify, metrics, audit
+```
+
+- **Select**: `--due` (every enabled cert inside its profile's `renew_before` window or
+  never issued), `--all`, `--cert`, `--route`, `--node [--service]`, `--domain`.
+- **Classify**: `ok`, `due`, `expiring` (less than half the window left), `expired`,
+  `never`, `disabled`. `ca status` shows the same classes.
+- **Plan**: certs are grouped per node and service (one reload per service, not per cert).
+  Nodes become *jobs*. Nodes that share a `group` label form one job and run one at a time,
+  in registry order; **the first failure halts the rest of the group**, so a bad
+  rollout stops at one node. Nodes that are the same machine and login (equal
+  ip:port:user) are serialized too, since they share one agent and one service.
+- **Jobs** run up to `--parallel` (default 4) at a time. ssh connection failures (exit
+  255) are retried with backoff; a failed *activate* is never retried, it rolled back.
+- **Record**: each cert's result lands in state.json on its own. One failing cert does not
+  fail its neighbours. Exit code `1` if some failed, `2` if all did.
+- After the run: alerts for new failures and recoveries, the metrics file, an audit entry
+  with counts, and (on an HA primary) a sync to the standby.
+
+Signing uses the intermediate CA when one is configured (`ca pki use-intermediate`),
+so the root key can live offline (`ca pki root export --remove`). Nodes trust the bundle
+pushed by `ca trust push` (the root by default).
+
+## Layout and privileges
+
+| Path | Owner | |
+|---|---|---|
+| `/opt/ca-control-plane/releases/<v>/`, `current`, `previous` | root | the code; `ca upgrade --rollback` flips `current` back |
+| `/etc/ca/` (`ca.conf`, `ca.local.conf`, `templates/`, `credstore/`) | root:ca, 750 | configuration; root edits, `ca` reads |
+| `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `issued/`, `audit.jsonl`, `ha/`) | ca, 700 | data |
+| `/run/ca/` | ca | locks |
+
+Root runs `ca`, and `ca` immediately re-executes itself as the unprivileged `ca` user
+(`setpriv`, all capabilities dropped). Root opens what only root may read first, such as
+a `--pass-file` or the `systemd-creds`-sealed passphrase, and hands it down as an
+inherited file descriptor. A few commands stay root because they change root-owned
+things: `init`, `upgrade`, `migrate`, `backup`, `restore`, `uninstall`,
+`pki use-intermediate`, `pki root`, `ha standby`, `ha adopt`, `ha recv`. `ca tui` does
+not drop; every command it starts goes through the same gate.
+
+The systemd units run as `ca` with `ProtectSystem=strict`, `NoNewPrivileges`, a private
+`/tmp`, and write access only to `/var/lib/ca` and `/run/ca`.
+
+## Concurrency and consistency
+
+- `registry.json` and `state.json` are only written through `registry_write` /
+  `state_write`: a jq filter applied under `flock`, written to a temp file and renamed.
+  A half-written file is never visible.
+- One `ca renew` at a time (`/run/ca/renew.lock`). A timer tick that finds a run still
+  going exits 0 quietly.
+- Every ssh connection to a node uses its own ControlMaster socket, keyed by node, so
+  parallel jobs never share a session.
+
+## Development layout
+
+A checkout runs as-is with `CA_HOME=<dir>` (the "single" layout: config and data in one
+directory, no privilege drop); that is what the unit tests use. Without `CA_HOME`, `ca`
+uses `/etc/ca` + `/var/lib/ca` when they exist, then a v0.1/0.2 tree in `/opt/ca`, then
+the FHS layout for a fresh install.
