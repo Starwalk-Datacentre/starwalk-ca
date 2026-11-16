@@ -1,4 +1,5 @@
-# tests/lab — a control plane and two nodes on a private network.
+# tests/lab — a control plane and two nodes on a private network, plus a second
+# control plane (cp2) that the HA scenario enrolls as the standby.
 # The repo is mounted read-only at /src in every container; the tests run the
 # real install.sh on cp and the real node/install.sh on each node.
 name: calab
@@ -27,3 +28,9 @@ services:
     hostname: node2
     volumes: ["../..:/src:ro"]
     networks: { lab: { ipv4_address: 172.30.0.12 } }
+
+  cp2:
+    build: ./cp2
+    hostname: cp2
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.13 } }

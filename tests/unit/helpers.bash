@@ -11,7 +11,7 @@ setup_ca_home() {
   echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.json"
   unset REGISTRY REGISTRY_LOCK CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR \
         CA_REGISTRY_LOCK CA_RENEW_LOCK CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_PASS_FD CREDENTIALS_DIRECTORY CA_PRIV_DROPPED \
-        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED _CA_AGENT_LOADED _CA_NOTIFY_LOADED _CA_REPORT_LOADED _CA_AUDIT_LOADED _CA_RENEW_LOADED
+        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED _CA_AGENT_LOADED _CA_NOTIFY_LOADED _CA_REPORT_LOADED _CA_AUDIT_LOADED _CA_RENEW_LOADED _CA_HA_LOADED CA_HA_DIR CA_LOCAL_CONF
 }
 
 # seed_nodes <name>... — enrolled-looking nodes on 10.0.0.x, each with nginx
@@ -44,6 +44,7 @@ load_libs() {
   source "$REPO_ROOT/lib/notify.sh"
   source "$REPO_ROOT/lib/report.sh"
   source "$REPO_ROOT/lib/audit.sh"
+  source "$REPO_ROOT/lib/ha.sh"
 }
 
 state() { jq -c "$@" "$CA_HOME/config/state.json"; }
@@ -95,12 +96,27 @@ setup_fake_nodes() {
 #!/bin/bash
 # fake ssh: the "node" is the agent run locally under a relocated root
 for a in "$@"; do [[ "$a" == "-O" ]] && exit 0; done
-target=""; for a in "$@"; do [[ "$a" == *@* ]] && target="${a#*@}"; done
-cmd="${!#}"
+target=""; at=0; i=0
+for a in "$@"; do i=$((i + 1)); if [[ "$a" == *@* && $at -eq 0 ]]; then target="${a#*@}"; at=$i; fi; done
+# like ssh: everything after user@host is the command, joined with spaces
+cmd="${*:$((at + 1))}"
 if [[ -f "$FAKE/down.$target" ]]; then echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255; fi
 if [[ -f "$FAKE/flaky.$target" ]]; then
   n="$(cat "$FAKE/flaky.$target")"
   if (( n > 0 )); then echo $((n - 1)) > "$FAKE/flaky.$target"; echo "ssh: connection reset by peer" >&2; exit 255; fi
+fi
+if [[ "$target" == standby.test ]]; then
+  # the standby: with the HA key the command is replaced by `ca ha recv` (sshd's forced command),
+  # with any other key it is a plain root login (the bootstrap)
+  key=""; prev=""; for a in "$@"; do [[ "$prev" == -i ]] && key="$a"; prev="$a"; done
+  echo "standby ${key##*/} $cmd" | cut -c1-200 >> "$FAKE/ha.calls"
+  export CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS"
+  unset REGISTRY CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR CA_REGISTRY_LOCK CA_RENEW_LOCK \
+        CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_HA_DIR CA_LOCAL_CONF REGISTRY_LOCK
+  if [[ "${key##*/}" == ha_ed25519 ]]; then
+    SSH_ORIGINAL_COMMAND="$cmd" exec "$REPO_ROOT/ca" ha recv
+  fi
+  PATH="$FAKE/stbbin:$PATH" exec bash -c "$cmd"
 fi
 echo "$target $cmd" >> "$FAKE/calls"
 unset SSH_CONNECTION SSH_ORIGINAL_COMMAND
@@ -125,6 +141,8 @@ openssl x509 -req -in "$csr" -CA "$cert" -CAkey "$key" -set_serial "$RANDOM$RAND
 exit 0
 STEP
   chmod +x "$FAKE/bin/ssh" "$FAKE/bin/step"
+  mkdir -p "$FAKE/stbbin"
+  printf '#!/bin/bash\nexec "%s/ca" "$@"\n' "$REPO_ROOT" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
 }
 
@@ -154,4 +172,26 @@ CURL
 }
 
 # notified — number of calls the fake curl recorded (optionally only those containing a word)
-notified() { { grep -c -- "${1:-.}" "$FAKE/curl.log" 2>/dev/null || true; } | head -1; }
+notified() {
+  [[ -f "$FAKE/curl.log" ]] || { echo 0; return 0; }
+  { grep -c -- "${1:-.}" "$FAKE/curl.log" || true; } | head -1
+}
+
+# setup_ha — a second control plane (the standby, in its own CA_HOME) reachable as standby.test through
+# the fake ssh; ssh-keyscan answers with a fixed host key. Call after setup_fake_nodes.
+setup_ha() {
+  export STB="$BATS_TEST_TMPDIR/stb" STB_AUTHKEYS="$BATS_TEST_TMPDIR/stb_authorized_keys" REPO_ROOT
+  export CA_HA_AUTHKEYS="$STB_AUTHKEYS"
+  mkdir -p "$STB"
+  ssh-keygen -q -t ed25519 -N "" -f "$FAKE/hostkey"
+  printf '#!/bin/bash\necho "standby.test $(cut -d" " -f1,2 "%s/hostkey.pub")"\n' "$FAKE" > "$FAKE/bin/ssh-keyscan"
+  chmod +x "$FAKE/bin/ssh-keyscan"
+  : > "$BATS_TEST_TMPDIR/bootstrap_key"
+}
+
+# stb <ca args...> — the standby's ca
+stb() { CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS" "$CA" "$@"; }
+# enroll_standby [extra args] — the usual enrollment
+enroll_standby() {
+  "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.9 --yes "$@"
+}

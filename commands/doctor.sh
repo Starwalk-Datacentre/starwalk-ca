@@ -47,6 +47,7 @@ cmd_doctor() {
     if [[ "$OFFLINE" == true ]]; then _dr Nodes info nodes "skipped (--offline)"; else _doctor_nodes; fi
   fi
   _doctor_scheduling
+  _doctor_ha
   _doctor_host
   if [[ "$config_ok" == true ]]; then _doctor_notifications; fi
 
@@ -354,6 +355,54 @@ _doctor_scheduling() {
     _dr Scheduling info timer "systemd is not running here — schedule 'ca renew --due' every 15 minutes yourself"
   fi
   [[ ! -f /etc/cron.d/ca-renewal ]] || _dr Scheduling warn cron "the old cron job /etc/cron.d/ca-renewal still exists" "sudo ca migrate --layout (moves to the timer), or remove it"
+  return 0
+}
+
+# ── HA ──────────────────────────────────────────────────────────────────────
+
+_doctor_ha() {
+  local role rj sync age mins stale
+  role="$(ha_role)"; rj="$(ha_role_json)"
+  case "$role" in
+    standalone)
+      _dr HA info role "no standby: if this host is down, nothing renews until it is back (certs last through their renewal window)" "sudo ca ha standby add --host <standby>" ;;
+    primary)
+      if [[ -z "$(jq -r '.peer.host // empty' <<< "$rj")" ]]; then
+        _dr HA info role "primary at epoch $(ha_registry_epoch), with no standby (took over from $(jq -r '.previous_primary // "?"' <<< "$rj"))" "sudo ca ha standby add --host <standby> --force"
+        return 0
+      fi
+      sync="$(cat "$CA_HA_DIR/sync.json" 2>/dev/null || echo null)"
+      if [[ "$sync" == null ]]; then
+        _dr HA warn sync "primary, but nothing has been synced to the standby yet" "ca ha sync"
+      elif [[ "$(jq -r .ok <<< "$sync")" == true ]]; then
+        age=$(( ( $(date +%s) - $(date -u -d "$(jq -r .at <<< "$sync")" +%s 2>/dev/null || echo 0) ) / 60 ))
+        if (( age > 10 )); then _dr HA warn sync "primary at epoch $(ha_registry_epoch); the last successful sync was $age minutes ago" "is ca-ha.timer running? systemctl status ca-ha.timer"
+        else _dr HA ok sync "primary at epoch $(ha_registry_epoch); standby synced $age minute(s) ago"; fi
+      else
+        _dr HA fail sync "the standby is not receiving syncs: $(jq -r .error <<< "$sync") ($(jq -r .failures <<< "$sync") in a row)" "ca ha status --live; check the standby and the HA key"
+      fi
+      if [[ "$OFFLINE" != true ]]; then
+        local out
+        if out="$(peer_ssh "$(ca_epoch) hello" </dev/null 2>&1)" && grep -q '^OK$' <<< "$out"; then
+          [[ "$(ha_reply "$out" version)" == "$CA_VERSION" ]] \
+            && _dr HA ok standby "the standby answers (same release, role $(ha_reply "$out" role))" \
+            || _dr HA warn standby "the standby runs $(ha_reply "$out" version), this host $CA_VERSION" "upgrade both to the same release"
+        else
+          _dr HA fail standby "the standby does not answer: $(grep -v '^[[:space:]]*$' <<< "$out" | tail -1)" "check the standby and the link"
+        fi
+        peer_close
+      fi ;;
+    standby)
+      age="$(ha_heartbeat_age)"; mins=$((age / 60)); stale="$(ha_stale_minutes)"
+      if (( mins >= stale )); then _dr HA fail heartbeat "standby: the primary has been silent for $mins minutes (alert after $stale)" "check the primary; to take over: ca ha promote"
+      else _dr HA ok heartbeat "standby of $(jq -r '.primary_host // "?"' <<< "$rj"); heard from the primary $mins minute(s) ago"; fi
+      [[ -f "$CA_CONF" ]] || _dr HA warn data "no state received from the primary yet" "wait for the next sync (2 minutes)"
+      [[ "${HA_AUTO_PROMOTE:-false}" == true ]] \
+        && _dr HA info failover "automatic takeover is ON (after $(ha_promote_minutes) minutes, only if the primary is also unreachable)" \
+        || _dr HA info failover "takeover is manual: ca ha promote" ;;
+    fenced)
+      _dr HA fail role "this control plane was fenced by a newer one: $(jq -r '.fenced_by // "?"' <<< "$rj")" "it changes nothing; re-adopt it from the new primary: ca ha standby add --host <this host> --force" ;;
+  esac
   return 0
 }
 

@@ -226,7 +226,7 @@ node_rm() {
 
   say ""
   say "  Node to remove:   $NAME ($ip)"
-  (( ${#routes[@]} )) && say "  Routes to remove: ${routes[*]}"
+  (( ${#routes[@]} )) && say "  Routes using it:  ${routes[*]} (removed if it is the only member of a pool, otherwise just left)"
   (( ${#certs[@]} ))  && say "  Certs to remove:  ${certs[*]}"
   [[ "$PURGE" == true ]] && say "  Keypair will be shredded: $key"
   say ""
@@ -234,15 +234,24 @@ node_rm() {
     confirm "Remove node '$NAME'?" || { say "Aborted."; return 0; }
   fi
 
-  registry_write '
+  # a route loses the node from its pools, and goes away only if that empties a pool
+  registry_write "$REG_DEFS"'
     .nodes  |= map(select(.name != $n))
-    | .routes = ((.routes // []) | map(select(.outreach_node != $n and .app_node != $n)))
+    | .routes = ((.routes // []) | map(
+        if route_uses(.; $n) then
+          route_materialize
+          | .outreach_members |= map(select(.node != $n))
+          | .app_members |= map(select(.node != $n))
+          | select((.outreach_members | length) > 0 and (.app_members | length) > 0)
+          | .outreach_node = .outreach_members[0].node | .outreach_cert = .outreach_members[0].cert
+          | .app_node = .app_members[0].node | .app_ip = .app_members[0].ip
+        else . end))
     | .certs  = ((.certs // []) | map(select(.node != $n)))' \
     --arg n "$NAME"
   [[ "$CA_DRY_RUN" == true ]] && { say "[dry-run] nothing removed"; return 0; }
 
   ok "'$NAME' removed from registry"
-  (( ${#routes[@]} )) && ok "Removed route(s): ${routes[*]}"
+  (( ${#routes[@]} )) && ok "Routes updated or removed: ${routes[*]}"
 
   # Drop the host key pin unless another node still uses that address
   if ! registry_has 'any(.nodes[]?; .ip == $ip and ((.ssh_port // 22) | tostring) == $p)' --arg ip "$ip" --arg p "$port"; then
@@ -272,7 +281,7 @@ node_ls() {
   registry_require
 
   if [[ "$CA_JSON" == true ]]; then
-    registry_query '[.nodes[]? as $n | $n + {routes: [.routes[]? | select(.outreach_node == $n.name or .app_node == $n.name) | .name]}]' -c \
+    registry_query "$REG_DEFS"'. as $r | [.nodes[]? as $n | $n + {routes: [$r.routes[]? | select(route_uses(.; $n.name)) | .name]}]' -c \
       | json_print
     return 0
   fi
@@ -282,7 +291,7 @@ node_ls() {
     . as $r | all_certs as $c | .nodes[]? | .name as $nn | [
       .name, .ip, ((.ssh_port // 22) | tostring), (.distro_family // "-"), (.agent // "legacy"),
       ((.services // []) | map(.name) | join(",") | if . == "" then "-" else . end),
-      ([$r.routes[]? | select(.outreach_node == $nn or .app_node == $nn)] | length | tostring),
+      ([$r.routes[]? | select(route_uses(.; $nn))] | length | tostring),
       ([$c[] | select(.node == $nn)] | length | tostring),
       (.enrolled_at // "-")
     ] | @tsv')"
@@ -308,15 +317,15 @@ node_show() {
   certs="$(registry_certs 'map(select(.node == $n))' -c --arg n "$NAME" \
            | jq -c --argjson st "$(state_query '.certs' -c)" 'map(. + {state: ($st[.id] // null)})')"
   if [[ "$CA_JSON" == true ]]; then
-    registry_query '. as $r | .nodes[] | select(.name == $n)
-      | . + {routes: [$r.routes[]? | select(.outreach_node == $n or .app_node == $n)],
+    registry_query "$REG_DEFS"'. as $r | .nodes[] | select(.name == $n)
+      | . + {routes: [$r.routes[]? | select(route_uses(.; $n))],
              certs: $certs,
              pinned_host_keys: ($pinned | split(" ") | map(select(. != "")))}' \
       -c --arg n "$NAME" --arg pinned "$pinned" --argjson certs "$certs" | json_print
     return 0
   fi
 
-  registry_query '. as $r | .nodes[] | select(.name == $n) |
+  registry_query "$REG_DEFS"'. as $r | .nodes[] | select(.name == $n) |
     "  \(.name)  [\(.ip):\(.ssh_port // 22)]  distro: \(.distro_family // "-")",
     "  cert user:    \(.cert_user // "cert")",
     "  agent:        \(.agent // "none (legacy node: CA keys are made on the control plane) — run: ca node upgrade \(.name)")",
@@ -336,9 +345,10 @@ node_show() {
     end),
     "",
     "  routes:",
-    ([$r.routes[]? | select(.outreach_node == $n or .app_node == $n)] as $rt |
+    ([$r.routes[]? | select(route_uses(.; $n))] as $rt |
       if $rt == [] then "    none" else
-      ($rt[] | "    \(.name)  \(.domain)  (\(if .outreach_node == $n then "outreach" else "app" end)\(if .app_node == $n and .outreach_node == $n then " + app" else "" end))") end)
+      ($rt[] | . as $x | "    \(.name)  \(.domain)  (\([(if (route_outreach($x) | map(.node) | index($n)) != null then "outreach" else empty end),
+                                              (if (route_apps($x) | map(.node) | index($n)) != null then "app" else empty end)] | join(" + ")))") end)
   ' --arg n "$NAME" --argjson certs "$certs"
   say ""
   say "  pinned host key: ${pinned:-NOT PINNED (pinned on next contact, or run: ca node pin $NAME)}"

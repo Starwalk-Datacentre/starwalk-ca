@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.7.0"
+CA_VERSION="0.8.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -57,11 +57,21 @@ core_resolve_layout() {
   # Template lookup: local overrides first, then the templates shipped with the code
   : "${CA_TEMPLATE_DIR:=$CA_CONFIG_DIR/templates}"
   : "${CA_CONF:=$CA_CONFIG_DIR/ca.conf}"
+  # host-specific overrides (how this host stores the passphrase, ...): read after
+  # ca.conf and never copied to or from the HA peer
+  : "${CA_LOCAL_CONF:=$CA_CONFIG_DIR/ca.local.conf}"
   : "${CA_KEYS_DIR:=$CA_DATA_DIR/keys}"
   : "${CA_CREDSTORE:=$CA_CONFIG_DIR/credstore/ca-pass.cred}"
   REGISTRY_LOCK="${REGISTRY_LOCK:-$CA_REGISTRY_LOCK}"
 }
 core_resolve_layout
+
+# Tables and status lines use ✓ ✗ and friends. On a host without a UTF-8 locale (a minimal
+# install, a service with an empty environment) util-linux's `column` prints them as \xe2\x9c\x93.
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;;
+  *) export LC_CTYPE=C.UTF-8 ;;
+esac
 
 # ── Exit codes (stable, documented in `ca help`) ────────────────────────────
 EX_OK=0          # success
@@ -150,27 +160,16 @@ CA_CONFIG_KEYS=(
   CA_CERT CA_CHAIN CA_KEY_ENC CA_PASS_FILE CA_PASS_STORE
   CA_INTERMEDIATE_CERT CA_INTERMEDIATE_KEY
   CA_METRICS_FILE NOTIFY_WEBHOOKS NOTIFY_MAIL NOTIFY_EVENTS NOTIFY_REPEAT_HOURS
+  HA_AUTO_PROMOTE HA_STALE_MINUTES HA_PROMOTE_AFTER_MINUTES
   LOCAL_CERT_DIR REMOTE_CERT_DIR
 )
 
 core_load_config() {
-  local file="${1:-$CA_CONF}" line n=0 key val
+  local file="${1:-$CA_CONF}"
   [[ -f "$file" ]] || die "$EX_PRECOND" "CA config not found: $file — has install.sh been run?"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1))
-    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
-    if [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=\"([^\"\$\`\\]*)\"[[:space:]]*$ ]] \
-    || [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=([^\"\'\$\`\\[:space:]]*)[[:space:]]*$ ]]; then
-      key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
-      if [[ " ${CA_CONFIG_KEYS[*]} " == *" $key "* ]]; then
-        printf -v "$key" '%s' "$val"
-      else
-        warn "$file:$n: unknown key '$key' ignored"
-      fi
-    else
-      die "$EX_PRECOND" "$file:$n: not a KEY=\"value\" line (quotes, \$, \` and \\ are not allowed in values)"
-    fi
-  done < "$file"
+  _core_parse_conf "$file"
+  # the host-local overrides apply to the real config only (not when validating a copy)
+  if [[ -z "${1:-}" && -f "$CA_LOCAL_CONF" ]]; then _core_parse_conf "$CA_LOCAL_CONF"; fi
 
   # Installs before v0.1.1 never wrote CA_CHAIN: nodes get the signing cert.
   CA_CHAIN="${CA_CHAIN:-${CA_CERT:-}}"
@@ -207,6 +206,25 @@ core_conf_unset() {
   chmod --reference="$file" "$tmp" 2>/dev/null || chmod 640 "$tmp"
   chown --reference="$file" "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$file"
+}
+
+_core_parse_conf() {
+  local file="$1" line n=0 key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=\"([^\"\$\`\\]*)\"[[:space:]]*$ ]] \
+    || [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=([^\"\'\$\`\\[:space:]]*)[[:space:]]*$ ]]; then
+      key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+      if [[ " ${CA_CONFIG_KEYS[*]} " == *" $key "* ]]; then
+        printf -v "$key" '%s' "$val"
+      else
+        warn "$file:$n: unknown key '$key' ignored"
+      fi
+    else
+      die "$EX_PRECOND" "$file:$n: not a KEY=\"value\" line (quotes, \$, \` and \\ are not allowed in values)"
+    fi
+  done < "$file"
 }
 
 # ── Validation ──────────────────────────────────────────────────────────────
@@ -279,7 +297,7 @@ core_ca_passphrase() {
 # account. Root invocations of ordinary commands re-exec as that user, after
 # opening anything only root can read (--pass-file, the systemd-creds sealed
 # passphrase) and handing it down as an inherited descriptor.
-CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root "
+CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv "
 
 core_privilege_gate() {
   [[ "$CA_LAYOUT" == fhs ]] || return 0
@@ -287,7 +305,10 @@ core_privilege_gate() {
   local cmd="${1:-}" uid gate_key
   uid="$(id -u)"
   gate_key="$cmd"
-  [[ "$cmd" == pki ]] && gate_key="pki:${2:-}"    # pki status is for everyone; use-intermediate and root edit root-owned files
+  # pki status is for everyone; use-intermediate and root edit root-owned files.
+  # ha status/sync/check/promote run as the ca user; standby, adopt and recv are root
+  # (they seal the passphrase, edit authorized_keys and enable units)
+  [[ "$cmd" == pki || "$cmd" == ha ]] && gate_key="$cmd:${2:-}"
 
   if [[ "$CA_ROOT_COMMANDS" == *" $gate_key "* ]]; then
     (( uid == 0 )) || die "$EX_PRECOND" "'ca $*' must run as root: sudo ca $*"

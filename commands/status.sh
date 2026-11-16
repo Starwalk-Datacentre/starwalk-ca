@@ -238,6 +238,11 @@ _status_print() {
   local classified="$1" node_rows="$2" drift="$3" summary="$4" live="$5"
   say ""
   say "  CA status — $(date -u '+%Y-%m-%d %H:%M UTC')   ($([[ "$live" == true ]] && echo "live: nodes were asked just now" || echo "stored state; --live asks the nodes"))"
+  case "$(ha_role)" in
+    primary)  say "  HA: primary at epoch $(ha_registry_epoch) — standby $(ha_peer_fields | head -1)" ;;
+    standby)  say "  HA: STANDBY — this control plane changes nothing; the primary is $(ha_role_json | jq -r '.primary_host // "?"') (ca ha status)" ;;
+    fenced)   say "  HA: FENCED — a newer control plane took over (ca ha status)" ;;
+  esac
   say ""
 
   if [[ "$classified" == "[]" ]]; then

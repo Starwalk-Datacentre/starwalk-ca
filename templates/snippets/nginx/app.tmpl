@@ -3,8 +3,8 @@ server {
     listen {{app_port}} ssl;
     server_name {{app_cert}};
 
-    ssl_certificate         {{cert_dir}}/{{app_cert}}.crt;
-    ssl_certificate_key     {{cert_dir}}/{{app_cert}}.key;
+    ssl_certificate         {{cert_dir}}/{{app_cert_file}}.crt;
+    ssl_certificate_key     {{cert_dir}}/{{app_cert_file}}.key;
     ssl_client_certificate  {{cert_dir}}/{{ca_file}};
     ssl_verify_client       on;
     ssl_verify_depth        2;

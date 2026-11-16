@@ -56,6 +56,10 @@ contents:
     dst: /usr/lib/systemd/system/ca-renew.service
   - src: ./packaging/systemd/ca-renew.timer
     dst: /usr/lib/systemd/system/ca-renew.timer
+  - src: ./packaging/systemd/ca-ha.service
+    dst: /usr/lib/systemd/system/ca-ha.service
+  - src: ./packaging/systemd/ca-ha.timer
+    dst: /usr/lib/systemd/system/ca-ha.timer
   - src: ./packaging/sysusers.d/ca-control-plane.conf
     dst: /usr/lib/sysusers.d/ca-control-plane.conf
   - src: ./packaging/tmpfiles.d/ca-control-plane.conf
