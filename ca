@@ -83,6 +83,9 @@ usage() {
     notify show|test       Webhook/mail destinations and a test message
     audit                  Who ran which changing command
 
+  Terminal UI:
+    tui                    Dashboard and menus over everything above (needs gum); --once prints the dashboard
+
   Operations:
     renew                  Issue, push and activate certs  --due|--cert|--route|--node|--domain|--all
                            (--due is what the 15-minute timer runs; --parallel N nodes at once)
@@ -146,7 +149,7 @@ dispatch() {
   local COMMAND="$1"; shift
   case "$COMMAND" in
     node|service|domain|cert|route|template|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
-    renew|status|list|doctor|audit|metrics) run_top "$COMMAND" "$@" ;;
+    renew|status|list|doctor|audit|metrics|tui) run_top "$COMMAND" "$@" ;;
     init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 
     # ── pre-0.2 verbs ──

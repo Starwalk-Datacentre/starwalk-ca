@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.8.0"
+CA_VERSION="0.9.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -303,6 +303,12 @@ core_privilege_gate() {
   [[ "$CA_LAYOUT" == fhs ]] || return 0
   [[ -n "${CA_PRIV_DROPPED:-}" ]] && return 0
   local cmd="${1:-}" uid gate_key
+  # the TUI only starts other ca commands, and each of those goes through this gate itself
+  # (root-only ones as root, the rest dropped to the ca user), so it must not drop first
+  if [[ "$cmd" == tui ]]; then
+    [[ "$(id -u)" == 0 || "$(id -un)" == "$CA_USER" ]] || die "$EX_PRECOND" "Run the TUI as root (sudo ca tui) or as the '$CA_USER' user"
+    return 0
+  fi
   uid="$(id -u)"
   gate_key="$cmd"
   # pki status is for everyone; use-intermediate and root edit root-owned files.

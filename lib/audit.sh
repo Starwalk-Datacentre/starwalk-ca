@@ -22,7 +22,7 @@ audit_wanted() {
     case "$a" in --dry-run|--help|-h) return 1 ;; esac
   done
   case "$cmd" in
-    ""|help|--help|-h|version|--version|-v|template) return 1 ;;
+    ""|help|--help|-h|version|--version|-v|template|tui) return 1 ;;
   esac
   [[ "$AUDIT_READ_VERBS" == *" $cmd "* ]] && return 1
   # the timer's sync/check/recv are not events; enrolling, adopting and promoting are
