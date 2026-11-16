@@ -15,7 +15,8 @@ homepage: https://github.com/Starwalk-Datacentre/CA-Control-Plane
 description: |
   Bash + SSH control plane for a private certificate authority.
   Issues and rotates mTLS certificate pairs for services on your own network,
-  pushing them to nodes over SSH; no agent or daemon on the nodes.
+  pushing them to nodes over SSH. Nothing runs permanently on the nodes: a small
+  agent there is the only command the control plane's key can run.
 
 depends:
   - bash
