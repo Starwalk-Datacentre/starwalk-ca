@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.7.0 — observability
+
+- **`ca status` is instant; `--live` asks the nodes.** Without `--live` it shows
+  what the control plane knows: every cert with its status (`ok`, `due`,
+  `expiring` = less than half its renewal window left, `expired`, `never`), last
+  renewal and last error, plus what the last contact with each node showed. No
+  network. With `--live` it also asks every node (agent `hello` + `inventory`, up
+  to 8 at a time) and reports **drift**: `node_unreachable`, `missing`,
+  `expired_on_node`, `serial_mismatch`, `service_down`, `clock_skew` (warning over
+  60 s, critical over 300 s), `fenced` (the node follows a newer control plane and
+  refuses this one), `unmanaged_cert`, `agent_outdated`. `--check` exits 1 when
+  anything needs attention. `--json` gains `summary`, `problems` and `drift`.
+  (The old always-live behaviour is now `ca status --live`.)
+- **`ca doctor`**: tools and versions, config and permissions, PKI (CA expiry,
+  signing CA, root key still online, passphrase storage, does the signing key
+  decrypt and match), registry references, state and the timer's last tick, every
+  node (host key pinned, agent answers, version, clock skew, service templates),
+  the timer and last service result, time sync, disk, notifications. Each warning
+  or failure says what to do. Exit 1 on failures (`--strict`: warnings too),
+  `--offline` skips the nodes, `--json` for monitoring.
+- **Prometheus metrics**: `ca metrics` prints them; with `CA_METRICS_FILE` in
+  `ca.conf` every renew run (the 15-minute timer included) rewrites that file
+  atomically for node_exporter's textfile collector: cert expiry and status,
+  consecutive failures, last tick / run / clean run, node reachability and clock
+  skew, CA expiry.
+- **Notifications** (`NOTIFY_WEBHOOKS`, `NOTIFY_MAIL`, `NOTIFY_EVENTS`,
+  `NOTIFY_REPEAT_HOURS` in `ca.conf`): `renew_failed`, `renew_recovered`,
+  `expiring_soon`, `node_unreachable`, `node_recovered` (and `ha_stale` /
+  `ha_promoted` for Phase 6). A plain webhook URL gets JSON that Slack, Discord and
+  Mattermost read; a `text+` prefix posts plain text with Title/Priority headers
+  (ntfy). Webhook URLs reach curl through a file descriptor, never argv. A
+  problem is reported once, repeated every 6 hours while it lasts (only once a
+  message was actually delivered) and its recovery is announced. `ca notify
+  show|test`. A dead webhook is a warning, never a failed renewal.
+  Mail goes through `mail`/`mailx`/`sendmail`; a local MTA usually cannot run
+  inside the hardened systemd unit, so prefer a webhook.
+- **Audit log** (`/var/lib/ca/audit.jsonl`, `ca audit [--tail N --since T --verb v
+  --user u --failed --json]`): every command that can change something, with the
+  user (sudo user, login or `systemd`), its arguments (secrets given on the
+  command line are redacted), exit code and, for renew, the outcome. Reads,
+  `--dry-run` and timer ticks that found nothing to do are not logged. For
+  tamper resistance against a local admin, `chattr +a` the file.
+- `state.json` additionally records node contact (`nodes`), the last tick, the
+  last clean run and the notification bookkeeping; existing state files keep working.
+- Fixed while building this: `CA_SKIP_TCP_PROBE=1` skips the quick port check
+  (tests, or networks where only ssh gets through).
+
 ## 0.6.0 — renewal engine
 
 - **Due-based renewal.** `ca renew --due` renews only certs inside their profile's

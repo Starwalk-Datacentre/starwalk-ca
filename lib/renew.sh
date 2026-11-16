@@ -63,6 +63,32 @@ renew_due() {
       | select($d.due) | . + {due_reason: $d.why})' <<< "$1"
 }
 
+# renew_classify <certs-json> — every cert with what state.json knows, and a status:
+#   disabled · never (not issued yet) · ok · due (inside renew_before) ·
+#   expiring (less than half of renew_before left: renewal is not working) · expired
+# Used by status, doctor, metrics and the expiry notifications.
+renew_classify() {
+  local profiles
+  profiles="$(_renew_profiles "$1")"
+  jq -c --argjson st "$(state_query '.certs' -c)" --argjson prof "$profiles" --argjson now "$(date +%s)" '
+    map(. as $c
+      | ($st[$c.id] // {}) as $s
+      | ($prof[$c.profile].renew_before_s // null) as $rb
+      | ($s.not_after // null) as $na
+      | (if $na == null then null else (($na | fromdateiso8601) - $now) end) as $left
+      | {id, node, service, type, route, role, group, enabled, profile,
+         serial: ($s.serial // null), signed_by: ($s.signed_by // null), not_after: $na,
+         hours_left: (if $left == null then null else ($left / 3600 | floor) end),
+         last_success: ($s.last_success // null), last_attempt: ($s.last_attempt // null),
+         last_error: ($s.last_error // null), failures: ($s.failures // 0),
+         status: (if $c.enabled == false then "disabled"
+                  elif $na == null then "never"
+                  elif $left <= 0 then "expired"
+                  elif $rb != null and $left <= ($rb / 2) then "expiring"
+                  elif $rb != null and $left <= $rb then "due"
+                  else "ok" end)})' <<< "$1"
+}
+
 # ── Planning ────────────────────────────────────────────────────────────────
 
 # renew_plan <certs-json> <node-order-json> <targets-json> — jobs as JSON:
@@ -213,7 +239,17 @@ _renew_abort() {
   for pid in "${_RENEW_JOB_PID[@]}"; do kill "$pid" 2>/dev/null || true; done
   renew_cleanup
   trap - EXIT
+  [[ "${RENEW_AUDIT:-false}" == true ]] && audit_log 130 "${CA_ARGV[@]}"
   exit 130
+}
+
+# _renew_exit — the EXIT trap of `ca renew`: clean up, then record the run in the audit log
+# (unless it was a timer tick with nothing to do: RENEW_AUDIT=false)
+_renew_exit() {
+  local rc=$?
+  renew_cleanup
+  [[ "${RENEW_AUDIT:-false}" == true ]] && audit_log "$rc" "${CA_ARGV[@]}"
+  return 0
 }
 
 # step templates, one per EKU — the only way to pin extKeyUsage with
@@ -376,6 +412,21 @@ _renew_node_prepare() {
   fi
 }
 
+# _renew_node_report <node> <prepare-exit> <error> — remember the contact, and tell
+# someone when a node drops off (255 = ssh could not reach it) or comes back
+_renew_node_report() {
+  local node="$1" rc="$2" e="$3"
+  if (( rc == 255 )); then
+    state_node_seen "$node" false "$e"
+    notify_problem "node:$node" node_unreachable critical "$node is unreachable: $e" "$(jq -nc --arg n "$node" '{node: $n}')"
+  else
+    state_node_seen "$node" true
+    if notify_clear "node:$node"; then
+      notify_send node_recovered info "$node is reachable again" "$(jq -nc --arg n "$node" '{node: $n}')" || true
+    fi
+  fi
+}
+
 # _renew_batch <node> <batch-json> — stage every cert of one service, then activate once
 _renew_batch() {
   local node="$1" batch="$2" service svc
@@ -486,6 +537,7 @@ _renew_job() {
           prep_err="${prep_err:-node preparation failed (exit $prep_rc)}"
           err "$node: $prep_err — its certs are skipped this run"
         fi
+        _renew_node_report "$node" "$prep_rc" "$prep_err"
       fi
       if (( prep_rc )); then
         while IFS= read -r cert; do _renew_fail "$cert" "$prep_rc" "$prep_err"; done < <(jq -c '.certs[]' <<< "$batch")
@@ -630,4 +682,74 @@ renew_dry_run() {
          certs: [$c[] | {id, node, service, type, profile, route, group, due_reason}],
          routes: [$c | group_by(.route)[] | select(.[0].route != null) | {name: .[0].route, certs: map(.id)}]}' <<< "$plan" | json_print
   fi
+}
+
+# ── After a run: notifications, metrics ─────────────────────────────────────
+
+# _renew_notify_failures <report-json> — one message for the certs that newly failed
+# (or are still failing and due for a repeat), one for the ones that recovered
+_renew_notify_failures() {
+  notify_configured || return 0
+  local report="$1" id where e lines=() ids=() keys=() k summary
+  if notify_event_enabled renew_failed; then
+    while IFS=$'\t' read -r id where e; do
+      notify_due "cert:$id" || continue
+      lines+=("$id ($where): $e"); ids+=("$id")
+    done < <(jq -r '.certs[] | select(.ok | not) | select(.halted // false | not) | [.id, "\(.node)/\(.service)", .error] | @tsv' <<< "$report")
+  fi
+  if (( ${#ids[@]} )); then
+    summary="$(printf '%s; ' "${lines[@]}")"
+    if notify_send renew_failed critical "${#ids[@]} cert(s) failed to renew: ${summary%; }" \
+         "$(jq -nc '{certs: $ARGS.positional}' --args "${ids[@]}")"; then
+      for id in "${ids[@]}"; do notify_mark "cert:$id" renew_failed; done
+    fi
+  fi
+  ids=()
+  mapfile -t keys < <(state_query '(.notified // {}) | keys[] | select(startswith("cert:"))')
+  for k in ${keys[@]+"${keys[@]}"}; do
+    id="${k#cert:}"
+    jq -e --arg i "$id" '.certs[] | select(.id == $i and .ok)' <<< "$report" >/dev/null || continue
+    notify_clear "$k" && ids+=("$id")
+  done
+  if (( ${#ids[@]} )); then
+    notify_send renew_recovered info "${#ids[@]} cert(s) renewed again: ${ids[*]}" \
+      "$(jq -nc '{certs: $ARGS.positional}' --args "${ids[@]}")" || true
+  fi
+}
+
+# _renew_notify_expiring — certs less than half their renewal window from expiry:
+# renewal has been failing for long. Looks at state only, so every tick can do it.
+_renew_notify_expiring() {
+  notify_configured || return 0
+  local classified id where hours lines=() ids=() keys=() k summary worst=warning
+  classified="$(renew_classify "$(registry_certs 'map(select(.enabled != false))' -c)")"
+  if notify_event_enabled expiring_soon; then
+    while IFS=$'\t' read -r id where hours; do
+      [[ "$hours" == -* || "$hours" == 0 ]] && worst=critical
+      notify_due "expiring:$id" || continue
+      lines+=("$id ($where): ${hours}h left"); ids+=("$id")
+    done < <(jq -r '.[] | select(.status == "expiring" or .status == "expired") | [.id, "\(.node)/\(.service)", .hours_left] | @tsv' <<< "$classified")
+  fi
+  if (( ${#ids[@]} )); then
+    summary="$(printf '%s; ' "${lines[@]}")"
+    if notify_send expiring_soon "$worst" "${#ids[@]} cert(s) close to expiry and not renewed: ${summary%; }" \
+         "$(jq -nc '{certs: $ARGS.positional}' --args "${ids[@]}")"; then
+      for id in "${ids[@]}"; do notify_mark "expiring:$id" expiring_soon; done
+    fi
+  fi
+  mapfile -t keys < <(state_query '(.notified // {}) | keys[] | select(startswith("expiring:"))')
+  for k in ${keys[@]+"${keys[@]}"}; do
+    jq -e --arg i "${k#expiring:}" '.[] | select(.id == $i and (.status == "expiring" or .status == "expired"))' <<< "$classified" >/dev/null \
+      || notify_clear "$k" || true
+  done
+}
+
+# renew_housekeeping — every run, with work or not: the timer is alive, nodes that
+# left the registry are forgotten, expiry warnings, metrics. Never fails the run.
+renew_housekeeping() {
+  state_tick
+  state_prune_nodes "$(registry_query '[.nodes[]?.name]' -c)"
+  _renew_notify_expiring || true
+  report_metrics_write || true
+  return 0
 }

@@ -9,13 +9,17 @@
 #   { "schema": 1,
 #     "certs": { "<cert id>": { serial, not_before, not_after, sha256, node, service,
 #                               profile, last_attempt, last_success, last_error,
-#                               failures, validated } },
-#     "last_run": { started, finished, renewed, failed } }
+#                               failures, validated, signed_by } },
+#     "nodes": { "<node>": { reachable, last_check, last_seen, last_error, clock_skew_s } },
+#     "notified": { "<key>": { at, event } },     (dedup for notifications, see lib/notify.sh)
+#     "last_run": { started, finished, renewed, failed, halted, skipped },
+#     "last_ok": <finish time of the last run with no failure>,
+#     "last_tick": <last time a renew run looked at the certs, work or not> }
 
 [[ -n "${_CA_STATE_LOADED:-}" ]] && return 0
 _CA_STATE_LOADED=1
 
-STATE_EMPTY='{"schema":1,"certs":{},"last_run":null}'
+STATE_EMPTY='{"schema":1,"certs":{},"nodes":{},"last_run":null}'
 
 # state_json — current state (empty state if the file is missing or unreadable)
 state_json() {
@@ -74,4 +78,20 @@ state_cert_fail() {
 # state_prune <ids-json> — forget certs that are no longer in the registry
 state_prune() {
   state_write '.certs |= with_entries(select(.key as $k | $ids | index($k)))' --argjson ids "$1"
+}
+
+# state_node_seen <node> <true|false> [error] [clock-skew-seconds] — what the last contact with a node showed
+state_node_seen() {
+  state_write '.nodes[$n] = ((.nodes[$n] // {}) + {reachable: $ok, last_check: $ts}
+                 + (if $ok then {last_seen: $ts, last_error: null} else {last_error: $e} end)
+                 + (if $skew == "" then {} else {clock_skew_s: ($skew | tonumber)} end))' \
+    --arg n "$1" --argjson ok "$2" --arg e "${3:-}" --arg skew "${4:-}" --arg ts "$(now_utc)"
+}
+
+# state_tick — a renew run looked at the certs (even if nothing was due): the timer is alive
+state_tick() { state_write '.last_tick = $ts' --arg ts "$(now_utc)"; }
+
+# state_prune_nodes <names-json> — forget nodes that are no longer in the registry
+state_prune_nodes() {
+  state_write '.nodes |= with_entries(select(.key as $k | $names | index($k)))' --argjson names "$1"
 }

@@ -127,7 +127,7 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
 
 @test "status --json reports an unreachable node without failing" {
   jq '.nodes[0].ip = "127.0.0.1" | .nodes[0].ssh_port = 1' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
-  run --separate-stderr "$CA" status --node outreach-01 --json
+  run --separate-stderr "$CA" status --live --node outreach-01 --json
   [ "$status" -eq 0 ]; [ "$(jq -r '.nodes[0].reachable' <<< "$output")" = false ]
   [ "$(jq -c '.certs' <<< "$output")" = '[]' ]
 }

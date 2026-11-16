@@ -71,11 +71,13 @@ cmd_renew() {
   fi
 
   # ── One renew at a time ──
+  RENEW_AUDIT=true
+  trap '_renew_exit' EXIT
   mkdir -p "$CA_RUN_DIR"
   exec {_RENEW_LOCK_FD}>"$CA_RENEW_LOCK"
   if ! flock -n "$_RENEW_LOCK_FD"; then
     # the timer fires every 15 minutes: a run that is still busy is not an error
-    [[ "$DUE" == true ]] && { say "A previous 'ca renew' is still running — nothing to do"; return "$EX_OK"; }
+    [[ "$DUE" == true ]] && { RENEW_AUDIT=false; say "A previous 'ca renew' is still running — nothing to do"; return "$EX_OK"; }
     die "$EX_PRECOND" "Another 'ca renew' is already running — exiting"
   fi
 
@@ -88,11 +90,14 @@ cmd_renew() {
   if [[ "$DUE" == true ]]; then
     certs="$(renew_due "$certs")"
     if [[ "$certs" == "[]" ]]; then
+      RENEW_AUDIT=false
+      renew_housekeeping
       info "Nothing is due for renewal"
       [[ "$CA_JSON" == true ]] && json_out '{renewed: 0, failed: 0, halted: 0, skipped: $s, certs: [], routes: [], groups: []}' --argjson s "$skipped"
       return "$EX_OK"
     fi
   elif [[ "$certs" == "[]" ]]; then
+    renew_housekeeping
     info "No enabled certs to renew"
     [[ "$CA_JSON" == true ]] && json_out '{renewed: 0, failed: 0, halted: 0, skipped: $s, certs: [], routes: [], groups: []}' --argjson s "$skipped"
     return "$EX_OK"
@@ -102,7 +107,6 @@ cmd_renew() {
   require_cmd step
   mkdir -p "$LOCAL_CERT_DIR"
   RENEW_TMP="$(mktemp -d "$CA_RUN_DIR/renew.XXXXXX")"
-  trap 'renew_cleanup' EXIT
   trap '_renew_abort' INT TERM
   renew_signer_setup
   _renew_step_templates
@@ -121,8 +125,11 @@ cmd_renew() {
   report="$(renew_report "$results" "$started" "$skipped")"
   ok_n="$(jq .renewed <<< "$report")" fail_n="$(jq .failed <<< "$report")" halted_n="$(jq .halted <<< "$report")"
 
-  state_write '.last_run = ($r | {started, finished, renewed, failed, halted, skipped})' --argjson r "$report"
+  state_write '.last_run = ($r | {started, finished, renewed, failed, halted, skipped})
+               | if ($r.failed == 0 and $r.halted == 0) then .last_ok = $r.finished else . end' --argjson r "$report"
   state_prune "$(registry_certs 'map(.id)' -c)"
+  _renew_notify_failures "$report" || true
+  renew_housekeeping
 
   renew_print_summary "$report"
   [[ "$CA_JSON" == true ]] && json_print <<< "$report"
