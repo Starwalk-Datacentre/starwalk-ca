@@ -26,6 +26,12 @@ source "$CA_CODE_DIR/lib/templates.sh"
 source "$CA_CODE_DIR/lib/state.sh"
 # shellcheck source=lib/agent.sh
 source "$CA_CODE_DIR/lib/agent.sh"
+# shellcheck source=lib/notify.sh
+source "$CA_CODE_DIR/lib/notify.sh"
+# shellcheck source=lib/report.sh
+source "$CA_CODE_DIR/lib/report.sh"
+# shellcheck source=lib/audit.sh
+source "$CA_CODE_DIR/lib/audit.sh"
 
 usage() {
   cat <<USAGE_EOF
@@ -62,10 +68,16 @@ usage() {
     template ls            Service templates, cert profiles and snippets
     template show <kind> <name>  (copy to /etc/ca/templates/<kind>/ to override)
 
+  Observability:
+    status [--live]        Certs and nodes from stored state; --live asks the nodes and shows drift
+    doctor                 Check tools, config, PKI, registry, nodes, scheduling, notifications
+    metrics                Prometheus text (cert expiry, renewals, node health)
+    notify show|test       Webhook/mail destinations and a test message
+    audit                  Who ran which changing command
+
   Operations:
     renew                  Issue, push and activate certs  --due|--cert|--route|--node|--domain|--all
                            (--due is what the 15-minute timer runs; --parallel N nodes at once)
-    status                 Live cert expiry and service health
     list                   Overview of nodes, routes and certs
 
   Lifecycle (root):
@@ -122,24 +134,47 @@ core_privilege_gate "$@"
 
 COMMAND="$1"; shift
 
-case "$COMMAND" in
-  node|service|domain|cert|route|template|pki|trust) run_noun "$COMMAND" "$@" ;;
-  renew|status|list)              run_top  "$COMMAND" "$@" ;;
-  init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
+dispatch() {
+  local COMMAND="$1"; shift
+  case "$COMMAND" in
+    node|service|domain|cert|route|template|pki|trust|notify) run_noun "$COMMAND" "$@" ;;
+    renew|status|list|doctor|audit|metrics) run_top "$COMMAND" "$@" ;;
+    init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 
-  # ── pre-0.2 verbs ──
-  add-node)    deprecated add-node    "node add";    run_noun node    add "$@" ;;
-  remove)      deprecated remove      "node rm";     run_noun node    rm  "$@" ;;
-  add-service) deprecated add-service "service add"; run_noun service add "$@" ;;
-  add-domain)  deprecated add-domain  "domain add";  run_noun domain  add "$@" ;;
-  add-cert)    deprecated add-cert    "cert add";    run_noun cert    add "$@" ;;
-  add-route)   deprecated add-route   "route add";   run_noun route   add "$@" ;;
+    # ── pre-0.2 verbs ──
+    add-node)    deprecated add-node    "node add";    run_noun node    add "$@" ;;
+    remove)      deprecated remove      "node rm";     run_noun node    rm  "$@" ;;
+    add-service) deprecated add-service "service add"; run_noun service add "$@" ;;
+    add-domain)  deprecated add-domain  "domain add";  run_noun domain  add "$@" ;;
+    add-cert)    deprecated add-cert    "cert add";    run_noun cert    add "$@" ;;
+    add-route)   deprecated add-route   "route add";   run_noun route   add "$@" ;;
 
-  version|--version|-v) echo "ca v$CA_VERSION" ;;
-  help|--help|-h)       usage ;;
-  *)
-    err "Unknown command: $COMMAND"
-    echo "    Run 'ca help' for usage" >&2
-    exit "$EX_USAGE"
-    ;;
-esac
+    version|--version|-v) echo "ca v$CA_VERSION" ;;
+    help|--help|-h)       usage ;;
+    *)
+      err "Unknown command: $COMMAND"
+      echo "    Run 'ca help' for usage" >&2
+      exit "$EX_USAGE"
+      ;;
+  esac
+}
+
+# Commands that can change something are recorded in the audit log, with their
+# exit code. They run in a subshell so that die/exit inside them is still seen.
+# shellcheck disable=SC2034  # read by audit_log
+CA_ARGV=("$COMMAND" "$@")      # what the audit log records
+if [[ "$COMMAND" == renew ]]; then
+  # renew holds the signing key and must see signals itself, so it writes its own
+  # audit entry from its exit trap (and skips timer ticks that found nothing to do)
+  dispatch "$COMMAND" "$@"
+  exit $?
+fi
+if audit_wanted "$COMMAND" "$@"; then
+  set +e
+  ( dispatch "$COMMAND" "$@" )
+  rc=$?
+  set -e
+  audit_log "$rc" "$COMMAND" "$@"
+  exit "$rc"
+fi
+dispatch "$COMMAND" "$@"

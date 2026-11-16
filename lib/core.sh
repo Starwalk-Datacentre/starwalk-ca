@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="0.6.0"
+CA_VERSION="0.7.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -149,6 +149,7 @@ CA_CONFIG_KEYS=(
   CA_NAME CA_DNS CA_PORT CA_PROVISIONER
   CA_CERT CA_CHAIN CA_KEY_ENC CA_PASS_FILE CA_PASS_STORE
   CA_INTERMEDIATE_CERT CA_INTERMEDIATE_KEY
+  CA_METRICS_FILE NOTIFY_WEBHOOKS NOTIFY_MAIL NOTIFY_EVENTS NOTIFY_REPEAT_HOURS
   LOCAL_CERT_DIR REMOTE_CERT_DIR
 )
 
@@ -312,7 +313,7 @@ core_privilege_gate() {
     esac
   done
 
-  if [[ "$cmd" == renew && -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
+  if [[ "$cmd" == renew || "$cmd" == doctor ]] && [[ -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
     exec {fd}< <(systemd-creds decrypt --name=ca-pass "$CA_CREDSTORE" - 2>/dev/null)
     export CA_PASS_FD="$fd"
   fi

@@ -108,7 +108,9 @@ node_close() {
 }
 
 # ── Reachability ────────────────────────────────────────────────────────────
+# CA_SKIP_TCP_PROBE=1 skips the quick port check (tests, or networks where only ssh gets through)
 tcp_probe() {  # tcp_probe <host> <port> [timeout]
+  [[ -z "${CA_SKIP_TCP_PROBE:-}" ]] || return 0
   timeout "${3:-5}" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null
 }
 

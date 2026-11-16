@@ -11,7 +11,7 @@ setup_ca_home() {
   echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.json"
   unset REGISTRY REGISTRY_LOCK CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR \
         CA_REGISTRY_LOCK CA_RENEW_LOCK CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_PASS_FD CREDENTIALS_DIRECTORY CA_PRIV_DROPPED \
-        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED _CA_AGENT_LOADED
+        _CA_CORE_LOADED _CA_CLI_LOADED _CA_REGISTRY_LOADED _CA_SSH_LOADED _CA_STATE_LOADED _CA_TEMPLATES_LOADED _CA_AGENT_LOADED _CA_NOTIFY_LOADED _CA_REPORT_LOADED _CA_AUDIT_LOADED _CA_RENEW_LOADED
 }
 
 # seed_nodes <name>... — enrolled-looking nodes on 10.0.0.x, each with nginx
@@ -41,6 +41,9 @@ load_libs() {
   source "$REPO_ROOT/lib/templates.sh"
   source "$REPO_ROOT/lib/state.sh"
   source "$REPO_ROOT/lib/agent.sh"
+  source "$REPO_ROOT/lib/notify.sh"
+  source "$REPO_ROOT/lib/report.sh"
+  source "$REPO_ROOT/lib/audit.sh"
 }
 
 state() { jq -c "$@" "$CA_HOME/config/state.json"; }
@@ -51,11 +54,11 @@ make_pki() {
   PKI="$BATS_TEST_TMPDIR/pki"; mkdir -p "$PKI"
   echo 'correct horse battery staple' > "$PKI/pass"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$PKI/root.key" -out "$PKI/root.crt" \
-    -subj "/CN=Test Root" -days 30 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign >/dev/null 2>&1
+    -subj "/CN=Test Root" -days 3650 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign >/dev/null 2>&1
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -pass "file:$PKI/pass" -out "$PKI/int.key" 2>/dev/null
   openssl req -new -key "$PKI/int.key" -passin "file:$PKI/pass" -subj "/CN=Test Intermediate" -out "$PKI/int.csr" 2>/dev/null
   printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$PKI/int.ext"
-  openssl x509 -req -in "$PKI/int.csr" -CA "$PKI/root.crt" -CAkey "$PKI/root.key" -set_serial 2 -days 20 \
+  openssl x509 -req -in "$PKI/int.csr" -CA "$PKI/root.crt" -CAkey "$PKI/root.key" -set_serial 2 -days 1825 \
     -extfile "$PKI/int.ext" -out "$PKI/int.crt" >/dev/null 2>&1
   {
     printf 'CA_NAME="Test CA"\nCA_CERT="%s"\nCA_CHAIN="%s"\nCA_PASS_FILE="%s"\n' "$PKI/root.crt" "$PKI/root.crt" "$PKI/pass"
@@ -102,6 +105,13 @@ fi
 echo "$target $cmd" >> "$FAKE/calls"
 unset SSH_CONNECTION SSH_ORIGINAL_COMMAND
 export CA_AGENT_TEST_ROOT="$FAKE/nodes/$target"
+if [[ -f "$FAKE/skew.$target" ]]; then
+  # a node whose clock is off by N seconds
+  skew="$(cat "$FAKE/skew.$target")"
+  bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd" \
+    | awk -F'|' -v s="$skew" 'BEGIN{OFS="|"} ($1 == "AGENT" && $2 == "time") || $1 == "TIME" { $NF = $NF + s } { print }'
+  exit "${PIPESTATUS[0]}"
+fi
 exec bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
 SSH
   cat > "$FAKE/bin/step" <<'STEP'
@@ -115,7 +125,7 @@ openssl x509 -req -in "$csr" -CA "$cert" -CAkey "$key" -set_serial "$RANDOM$RAND
 exit 0
 STEP
   chmod +x "$FAKE/bin/ssh" "$FAKE/bin/step"
-  export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0
+  export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
 }
 
 # agent_nodes — mark every registry node as an agent node
@@ -123,3 +133,25 @@ agent_nodes() {
   jq '.nodes |= map(. + {agent: "9.9.9"})' "$CA_HOME/config/nodes.json" > "$CA_HOME/config/nodes.json.t"
   mv "$CA_HOME/config/nodes.json.t" "$CA_HOME/config/nodes.json"
 }
+
+# setup_fake_curl — a curl that records what it was asked to send, and always succeeds
+# (touch $FAKE/curl.fail to make it fail). $FAKE/curl.log: one line per call:
+#   <argv>|<url from -K file>|<body>
+setup_fake_curl() {
+  mkdir -p "$FAKE/bin"
+  cat > "$FAKE/bin/curl" <<'CURL'
+#!/bin/bash
+args="$*"; url=""
+while (( $# )); do
+  if [[ "$1" == -K ]]; then url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; shift; fi
+  shift
+done
+body="$(cat)"
+printf '%s|%s|%s\n' "$args" "$url" "$(tr '\n' ' ' <<< "$body")" >> "$FAKE/curl.log"
+[[ ! -e "$FAKE/curl.fail" ]]
+CURL
+  chmod +x "$FAKE/bin/curl"
+}
+
+# notified — number of calls the fake curl recorded (optionally only those containing a word)
+notified() { { grep -c -- "${1:-.}" "$FAKE/curl.log" 2>/dev/null || true; } | head -1; }

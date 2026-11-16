@@ -175,6 +175,16 @@ nginx -t -q && nginx -s reload'
   [ "$status" -eq 0 ]; [[ "$output" == *"Nothing is due"* ]]
 }
 
+@test "observability: doctor has no failures, metrics and the audit log reflect the renewals" {
+  run cpca doctor
+  [ "$status" -eq 0 ]; [[ "$output" == *"0 failed"* ]]
+  run cpca metrics
+  [[ "$output" == *'ca_cert_expiry_timestamp_seconds{cert="app_web",node="node2",service="nginx"}'* ]]
+  [[ "$output" == *'ca_node_reachable{node="node1"} 1'* ]]
+  [ "$(cpca audit --verb renew --json | jq 'length')" -ge 1 ]
+  [ "$(cpca status --json | jq -r '.summary.certs.ok')" -ge 2 ]
+}
+
 @test "renewing again rotates the cert under live traffic" {
   before="$(serial_via_outreach)"
   run cpca renew --route web -q
@@ -194,7 +204,7 @@ nginx -t -q && nginx -s reload'
 
 @test "status --json sees fresh certs and active services" {
   sleep 2   # node2 restarting
-  run --separate-stderr cpca status --json
+  run --separate-stderr cpca status --live --json
   [ "$status" -eq 0 ]
   [ "$(jq '[.nodes[] | select(.reachable and .ssh_ok)] | length' <<< "$output")" -eq 2 ]
   [ "$(jq '[.routes[].certs[] | select(.missing or .hours_left < 23)] | length' <<< "$output")" -eq 0 ]
@@ -242,7 +252,7 @@ nginx -t -q && nginx -s reload'
   [[ "$output" == *"DNS:extra.lab.test"* && "$output" == *"IP Address:172.30.0.12"* ]]
   run --separate-stderr cpca cert show extra --json
   [ "$(jq -c '[.state.failures, (.state.serial != null), .profile]' <<< "$output")" = '[0,true,"mtls-short"]' ]
-  run --separate-stderr cpca status --json
+  run --separate-stderr cpca status --live --json
   [ "$(jq -c '.certs[] | select(.id == "extra") | [.missing, (.hours_left <= 24)]' <<< "$output")" = '[false,true]' ]
 }
 
