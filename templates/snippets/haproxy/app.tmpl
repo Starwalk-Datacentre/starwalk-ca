@@ -1,5 +1,5 @@
 # ── app HAProxy ({{app_node}}) — route {{route}} ──
 frontend {{route}}_mtls
-    bind :{{app_port}} ssl crt {{cert_dir}}/{{app_cert}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required
+    bind :{{app_port}} ssl crt {{cert_dir}}/{{app_cert_file}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required
     http-request deny unless { ssl_c_s_dn(CN) -m str {{domain}} }
     # default_backend <your app>

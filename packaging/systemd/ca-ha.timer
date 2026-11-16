@@ -1,0 +1,13 @@
+[Unit]
+Description=CA control plane HA: sync or check every 2 minutes
+Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+
+[Timer]
+# Enabled by `ca ha standby add` (primary) and `ca ha adopt` (standby); `ca ha run`
+# does nothing on a control plane that is neither.
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

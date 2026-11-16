@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.8.0 — high availability, route pools
+
+- **Standby control plane.** `sudo ca ha standby add --host <standby>` enrolls one
+  (install the same release there first; do not run `ca init`). The primary pushes
+  everything the standby needs to take over — registry, state, pinned host keys, ca.conf,
+  node keys, PKI, template overrides — over ssh with bash and tar (no rsync, no daemon):
+  every 2 minutes (`ca-ha.timer`), and right after any change (a primary hands each
+  changing command's result to its standby before returning). Unchanged state is
+  just a heartbeat.
+  - The standby's door is a **forced command** (`command="… ca ha recv",restrict` on
+    the HA key in root's authorized_keys): only protocol verbs run there. Payloads
+    are accepted only as regular files and directories under a fixed set of names
+    (no `..`, no links), must match their sha256, and must be a usable CA (registry
+    schema 2, parsable ca.conf, epoch not behind) before anything is replaced.
+  - The CA passphrase is handed over once at enrollment and **sealed on the standby
+    itself** (systemd-creds, or a 0600 file). How a host keeps it lives in
+    `ca.local.conf`, a new host-local override read after `ca.conf` that is never
+    replicated; neither is the HA key (`keys/ha_*`), the audit log or the HA files.
+  - A standby (and a fenced primary) **changes nothing**: renewals, registry changes,
+    trust pushes and state writes are refused (`renew --due` from its timer is a clean
+    no-op). Reads, `status`, `doctor` work.
+- **Failover.** The standby alerts (`ha_stale`) when the primary has been silent
+  for `HA_STALE_MINUTES` (default 10). `ca ha promote` takes over: it raises the
+  registry epoch, takes the primary role, and contacts every agent node at once so
+  they refuse the old primary from then on. It refuses while the primary seems
+  alive unless `--force`. Automatic takeover is **opt-in** (`HA_AUTO_PROMOTE=true`)
+  and happens only after `HA_PROMOTE_AFTER_MINUTES` (default 30) of silence *and*
+  only if the primary's ssh port is also unreachable from the standby (a broken sync
+  link with a live primary must not split the brain).
+- **Fencing.** An old primary that comes back is refused by every node (epoch), and
+  its first sync to the new primary is refused too: it marks itself `fenced`, notifies
+  (`ha_fenced`), and changes nothing until re-adopted as the new standby:
+  `ca ha standby add --host <it> --force` from the new primary (its old data is backed
+  up first).
+- `ca ha status [--live]`, `ca ha standby rm`, `ca ha sync|check|run`. `ca doctor`
+  checks the HA link (sync age, standby answers, heartbeat); `ca status` shows the role.
+  HA alert bookkeeping lives in `ha/notified.json` so it survives syncs.
+- **Route pools (N outreach × M app).** `ca route add --outreach a --outreach b
+  --app c --app d:10.0.0.7`, and `ca route member add|rm <route> --outreach|--app <node>`
+  to change a pool later. Every member gets its own cert; the first member of each
+  pool keeps the plain cert id (existing routes and certs are untouched), the rest
+  are `<id>-<node>`, and member ids stay stable when others leave. All app certs
+  share the route's app name, so one `proxy_ssl_name` verifies any member. A pool of
+  several members is an implicit rolling group (`<route>/outreach`, `<route>/app`):
+  renewed one node at a time, halted at the first failure. `ca route snippet` renders
+  per member (`--node`); nginx outreach snippets get an `upstream` block for a pool, and
+  the HAProxy outreach backend lists every app node (now with `check`, so a dead member
+  is taken out). New snippet-template blocks: `{{#app}}…{{/app}}`,
+  `{{#outreach}}…{{/outreach}}`, `{{#pool}}…{{/pool}}`; `{{app_cert_file}}` is the member's
+  own cert file. `ca node rm --with-routes` takes a node out of its pools and removes a
+  route only if that empties one.
+
 ## 0.7.0 — observability
 
 - **`ca status` is instant; `--live` asks the nodes.** Without `--live` it shows

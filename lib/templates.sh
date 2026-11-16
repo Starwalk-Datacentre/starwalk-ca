@@ -117,12 +117,61 @@ dur_seconds() {
 # Every placeholder must have a value; values may not contain anything that
 # could end a directive or open a block in the target config (; { } quotes,
 # whitespace, newlines), so registry data can't inject config.
+#
+# Blocks, each on a line of its own:
+#   {{#app}} … {{/app}}            once per app node of the route; inside: {{node}} {{ip}} {{cert}}
+#   {{#outreach}} … {{/outreach}}  once per outreach node; inside: {{node}} {{cert}}
+#   {{#pool}} … {{/pool}}          only if the route has more than one app node
+# vars-json may hold app_members / outreach_members arrays and app_count for these.
 tpl_render() {
-  local file="$1" vars="$2" missing
-  jq -e 'to_entries | all(.value | tostring | test("^[A-Za-z0-9._:/@*-]*$"))' <<< "$vars" >/dev/null \
+  local file="$1" vars="$2"
+  jq -e '[.. | scalars | tostring] | all(test("^[A-Za-z0-9._:/@*,-]*$"))' <<< "$vars" >/dev/null \
     || { err "Refusing to render $file: a value contains unsafe characters"; return 1; }
-  missing="$({ grep -o '{{[a-z_]*}}' "$file" || true; } | tr -d '{}' | sort -u \
-             | jq -Rr --argjson v "$vars" 'select($v[.] == null)' | paste -sd, -)"
-  [[ -z "$missing" ]] || { err "$file: no value for placeholder(s): $missing"; return 1; }
-  jq -Rr --argjson v "$vars" 'gsub("\\{\\{(?<k>[a-z_]+)\\}\\}"; $v[.k] | tostring)' "$file"
+  mapfile -t _TPL_LINES < "$file"
+  _TPL_FILE="$file"
+  _tpl_block "$vars" 0 "${#_TPL_LINES[@]}"
+}
+
+# _tpl_line <text> <vars-json> — one line with its placeholders filled in
+_tpl_line() {
+  local missing
+  missing="$({ grep -o '{{[a-z_]*}}' <<< "$1" || true; } | tr -d '{}' | sort -u \
+             | jq -Rr --argjson v "$2" 'select($v[.] == null)' | paste -sd, -)"
+  [[ -z "$missing" ]] || { err "$_TPL_FILE: no value for placeholder(s): $missing"; return 1; }
+  jq -Rr --argjson v "$2" 'gsub("\\{\\{(?<k>[a-z_]+)\\}\\}"; $v[.k] | tostring)' <<< "$1"
+}
+
+# _tpl_block <vars-json> <first-line> <end-line> — expand lines [first, end) of _TPL_LINES
+_tpl_block() {
+  local vars="$1" i="$2" end="$3" line name j depth member
+  while (( i < end )); do
+    line="${_TPL_LINES[$i]}"
+    if [[ "$line" =~ ^[[:space:]]*\{\{#([a-z_]+)\}\}[[:space:]]*$ ]]; then
+      name="${BASH_REMATCH[1]}"
+      depth=1 j=$((i + 1))
+      while (( j < end )); do
+        [[ "${_TPL_LINES[$j]}" =~ ^[[:space:]]*\{\{#$name\}\}[[:space:]]*$ ]] && depth=$((depth + 1))
+        if [[ "${_TPL_LINES[$j]}" =~ ^[[:space:]]*\{\{/$name\}\}[[:space:]]*$ ]]; then
+          depth=$((depth - 1)); (( depth == 0 )) && break
+        fi
+        j=$((j + 1))
+      done
+      (( j < end )) || { err "$_TPL_FILE: {{#$name}} is never closed"; return 1; }
+      case "$name" in
+        app|outreach)
+          while IFS= read -r member; do
+            _tpl_block "$(jq -c --argjson m "$member" '. + $m' <<< "$vars")" $((i + 1)) "$j" || return 1
+          done < <(jq -c --arg k "${name}_members" '.[$k] // [] | .[]' <<< "$vars") ;;
+        pool)
+          if [[ "$(jq -r '(.app_count // 1) > 1' <<< "$vars")" == true ]]; then
+            _tpl_block "$vars" $((i + 1)) "$j" || return 1
+          fi ;;
+        *) err "$_TPL_FILE: unknown block {{#$name}}"; return 1 ;;
+      esac
+      i=$((j + 1))
+      continue
+    fi
+    _tpl_line "$line" "$vars" || return 1
+    i=$((i + 1))
+  done
 }

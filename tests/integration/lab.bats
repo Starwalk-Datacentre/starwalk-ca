@@ -3,6 +3,7 @@
 #   cp     172.30.0.10  real install.sh + ca init (FHS layout, 'ca' user)
 #   node1  172.30.0.11  outreach for route "web", outreach + app for route "loop"
 #   node2  172.30.0.12  app for route "web"
+#   cp2    172.30.0.13  a second control plane: the HA scenario at the end enrolls it as the standby
 #
 # Run:  bats tests/integration        (KEEP_LAB=1 leaves the containers up)
 
@@ -386,4 +387,82 @@ nginx -t -q && nginx -s reload'
   [[ "$code" == 200 || "$code" == 404 ]]
   # straight to the app without a client cert: refused
   [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:9555/')" = 400 ]
+}
+
+# ── High availability ───────────────────────────────────────────────────────
+# These run last: taking over fences the first control plane, which must not be needed afterwards.
+
+@test "ha: a second control plane is enrolled as the standby and holds a copy of the CA" {
+  on cp2 'cd /src && bash install.sh' > "$BATS_FILE_TMPDIR/install-cp2.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install-cp2.log" >&3; return 1; }
+  # the bootstrap login: one root key, which only exists for the enrollment
+  on cp 'rm -f /root/ha-bootstrap* && ssh-keygen -q -t ed25519 -N "" -C lab-bootstrap -f /root/ha-bootstrap'
+  on cp 'cat /root/ha-bootstrap.pub' \
+    | dc exec -T cp2 bash -c 'mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys'
+  fp="$(on cp2 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub' | awk '{print $2}')"
+  run cpca ha standby add --host 172.30.0.13 --identity /root/ha-bootstrap --primary-addr 172.30.0.10 --host-key-fp "$fp" --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"Standby ready"* ]]
+
+  run --separate-stderr cpca ha status --json
+  [ "$(jq -r '[.role, .sync.ok] | join(",")' <<< "$output")" = "primary,true" ]
+  run --separate-stderr dc exec -T cp2 ca ha status --json
+  [ "$(jq -r .role <<< "$output")" = standby ]
+  # everything needed to take over arrived, and the passphrase is the standby's own copy
+  [ "$(on cp 'sha256sum < /var/lib/ca/registry.json')" = "$(on cp2 'sha256sum < /var/lib/ca/registry.json')" ]
+  [ "$(on cp 'sha256sum < /var/lib/ca/keys/node1_ed25519')" = "$(on cp2 'sha256sum < /var/lib/ca/keys/node1_ed25519')" ]
+  [ "$(on cp2 'cat /var/lib/ca/secrets/ca-pass')" = "$(on cp 'cat /root/.capass')" ]
+  # the HA link's own key stays on the primary; the standby's door is a forced command
+  on cp2 'test ! -e /var/lib/ca/keys/ha_ed25519'
+  [ "$(on cp2 'stat -c %a /var/lib/ca/keys')" = 700 ]
+  [ "$(on cp2 "grep -c '^command=\"/usr/bin/ca ha recv\",restrict ssh-ed25519 .* ca-ha-primary\$' /root/.ssh/authorized_keys")" = 1 ]
+}
+
+@test "ha: the standby changes nothing; a change on the primary reaches it at once" {
+  run dc exec -T cp2 ca cert add nope --node node2 --service nginx --type server --san nope.lab
+  [ "$status" -eq 3 ]; [[ "$output" == *"standby of 172.30.0.10"* ]]
+  run dc exec -T cp2 ca renew --due
+  [ "$status" -eq 0 ]; [[ "$output" == *"renewals are the primary's job"* ]]
+  cpca cert add hatest --node node2 --service nginx --type server --san hatest.lab -q
+  [ "$(on cp2 'jq -r "[.certs[].id] | index(\"hatest\") != null" /var/lib/ca/registry.json')" = true ]
+  cpca cert rm hatest --yes -q
+  [ "$(on cp2 'jq -r "[.certs[].id] | index(\"hatest\") != null" /var/lib/ca/registry.json')" = false ]
+  run cpca ha status --live
+  [ "$status" -eq 0 ]; [[ "$output" == *"answers"* && "$output" == *"role standby"* ]]
+  run cpca doctor
+  [ "$status" -eq 0 ]; [[ "$output" == *" 0 failed"* ]]
+}
+
+@test "ha: a standby will not take over while the primary is alive" {
+  run dc exec -T cp2 ca ha promote --yes
+  [ "$status" -eq 3 ]; [[ "$output" == *"seems to be alive"* ]]
+  [ "$(dc exec -T cp2 ca ha status --json | jq -r .role)" = standby ]
+}
+
+@test "ha: a silent primary is noticed; the standby takes over, fences the old primary and renews" {
+  # the lab has no minutes to wait: a stale threshold of 0 counts any silence
+  on cp 'printf "HA_STALE_MINUTES=\"0\"\n" >> /etc/ca/ca.conf'
+  cpca ha sync --force -q
+  run dc exec -T cp2 ca ha check
+  [ "$status" -eq 0 ]; [[ "$output" == *"silent"* ]]
+  before="$(serial_via_outreach)"
+  [ -n "$before" ]
+
+  run dc exec -T cp2 ca ha promote --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Promoted to primary at epoch 2"* && "$output" == *"now follow epoch 2"* ]]
+  [ "$(on node1 'cat /var/lib/ca-agent/epoch')" = 2 ]; [ "$(on node2 'cat /var/lib/ca-agent/epoch')" = 2 ]
+  [ "$(dc exec -T cp2 ca ha status --json | jq -r .role)" = primary ]
+
+  # the old primary is refused by every node, finds out, and from then on changes nothing
+  run cpca renew --all
+  [ "$status" -ne 0 ]; [[ "$output" == *"fenced"* ]]
+  [ "$(cpca ha status --json | jq -r .role)" = fenced ]
+  run cpca cert add nope --node node2 --service nginx --type server --san nope.lab
+  [ "$status" -eq 3 ]; [[ "$output" == *"was fenced"* ]]
+
+  # the new primary renews with what it received: node keys, CA files, its own sealed passphrase
+  run dc exec -T cp2 ca renew --all
+  [ "$status" -eq 0 ]; [[ "$output" == *"0 failed"* ]]
+  after="$(serial_via_outreach)"
+  [ -n "$after" ]; [ "$before" != "$after" ]
+  [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok client=CN=web.lab.test"* ]]
 }

@@ -193,13 +193,41 @@ ssh_pin() {
   return 0
 }
 
-# ── Bootstrap (password) connections ────────────────────────────────────────
+# ── The HA peer ─────────────────────────────────────────────────────────────
+# peer_ssh <remote command...> — the standby, over the HA key. That key is the
+# standby's forced command (ca ha recv): only HA protocol verbs run there.
+# Host, port, user and key come from the HA role file (lib/ha.sh).
+peer_ssh() {
+  local host port user key
+  { read -r host; read -r port; read -r user; read -r key; } < <(ha_peer_fields)
+  [[ -n "$host" && -n "$key" ]] || { err "No HA peer configured (ca ha status)"; return 1; }
+  _ssh_prepare; _ssh_opts yes yes ha-peer
+  ssh -i "$key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}" -p "$port" "${user}@${host}" "$@"
+}
+
+peer_close() {
+  local host port user key
+  { read -r host; read -r port; read -r user; read -r key; } < <(ha_peer_fields)
+  [[ -n "$host" ]] || return 0
+  _ssh_prepare; _ssh_opts yes yes ha-peer
+  ssh -i "$key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}" -p "$port" -O exit "${user}@${host}" >/dev/null 2>&1 || true
+}
+
+# ── Bootstrap (password or key) connections ─────────────────────────────────
 # bootstrap_ssh <host> <port> <user> <remote command...>
-# Password comes from $SSHPASS (sshpass -e), never from argv. The host key
-# must already be pinned with ssh_pin.
+# Password comes from $SSHPASS (sshpass -e), never from argv; with
+# $BOOTSTRAP_IDENTITY (a private key file) that key is used instead. The host
+# key must already be pinned with ssh_pin.
 bootstrap_ssh() {
   local host="$1" port="$2" user="$3"; shift 3
   _ssh_prepare
+  if [[ -n "${BOOTSTRAP_IDENTITY:-}" ]]; then
+    ssh -i "$BOOTSTRAP_IDENTITY" -o IdentitiesOnly=yes \
+      -o "UserKnownHostsFile=$CA_KNOWN_HOSTS" -o "GlobalKnownHostsFile=/dev/null" \
+      -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes -o LogLevel=ERROR \
+      -p "$port" "${user}@${host}" "$@"
+    return
+  fi
   sshpass -e ssh \
     -o "UserKnownHostsFile=$CA_KNOWN_HOSTS" \
     -o "GlobalKnownHostsFile=/dev/null" \

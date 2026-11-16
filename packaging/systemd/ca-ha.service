@@ -1,0 +1,47 @@
+[Unit]
+Description=CA control plane: sync to the standby (primary) or watch the primary (standby)
+Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+Wants=network-online.target
+After=network-online.target
+# a standby has no ca.conf until its first sync; the role file exists from adoption on
+ConditionPathExists=/var/lib/ca/ha/role.json
+
+[Service]
+Type=oneshot
+User=ca
+Group=ca
+ExecStart=/usr/bin/ca ha run
+SyslogIdentifier=ca-ha
+TimeoutStartSec=5min
+
+# ── Sandboxing ──
+UMask=0077
+RuntimeDirectory=ca
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/var/lib/ca
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

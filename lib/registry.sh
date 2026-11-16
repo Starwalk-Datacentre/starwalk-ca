@@ -11,7 +11,10 @@
 #   nodes[]   {name, ip, ssh_port, cert_user, key, host_key_fp, distro_family,
 #              services: [{name, template, reload?}]}
 #   routes[]  {name, domain, outreach_node, app_node, app_ip, app_port,
-#              app_cert_name, outreach_cert, service, profile, group?}
+#              app_cert_name, outreach_cert, service, profile, group?,
+#              outreach_members?: [{node, cert}], app_members?: [{node, cert, ip}]}
+#             (the *_node/_ip/_cert fields are the first member; a pool of several
+#             members is an implicit rolling group "<route>/<role>")
 #   certs[]   standalone certs {id, node, service, type, cn, sans, profile, enabled, group?}
 # A "group" label puts certs on different nodes into one rolling set: renewal
 # activates them one node at a time and stops the group at its first failure.
@@ -137,6 +140,10 @@ registry_has() {
 # Takes the lock itself if the caller does not already hold it.
 registry_write() {
   local filter="$1"; shift
+  # a standby or fenced control plane never changes the registry (promotion bypasses this)
+  if [[ -z "${CA_HA_BYPASS:-}" ]] && declare -F ha_role >/dev/null; then
+    case "$(ha_role)" in standby|fenced) ha_refuse "$(ha_role)" ;; esac
+  fi
   local own_lock=false tmp rc=0
   if [[ -z "$REGISTRY_LOCK_FD" ]]; then registry_lock; own_lock=true; fi
 
@@ -167,15 +174,26 @@ registry_write() {
 # ── Certs: standalone + route-expanded ─────────────────────────────────────
 # shellcheck disable=SC2016
 REG_DEFS='
+  # A route has pools of outreach and app nodes. Routes written before 0.8 name one
+  # of each (outreach_node/outreach_cert, app_node/app_cert_name/app_ip); newer ones
+  # list members with a stable cert id each, and keep the old fields as aliases for the first.
+  def route_outreach($r): ($r.outreach_members // [{node: $r.outreach_node, cert: $r.outreach_cert}]);
+  def route_apps($r): ($r.app_members // [{node: $r.app_node, cert: $r.app_cert_name, ip: $r.app_ip}]);
+  def route_uses($r; $n): ((route_outreach($r) + route_apps($r)) | map(.node) | index($n)) != null;
+  def route_materialize: . + {outreach_members: route_outreach(.), app_members: route_apps(.)};
   def route_certs($r; $nodes):
-    ($nodes | map(select(.name == $r.outreach_node)) | first | .ip // null) as $oip
-    | [{id: $r.outreach_cert, node: $r.outreach_node, type: "client",
-        cn: $r.domain, sans: ([$r.domain, $oip] | map(select(. != null)))},
-       {id: $r.app_cert_name, node: $r.app_node, type: "server",
-        cn: $r.app_cert_name, sans: [$r.app_cert_name, $r.app_ip]}]
-    | map(. + {service: ($r.service // "nginx"), profile: ($r.profile // "default"),
-               enabled: ($r.enabled != false), route: $r.name, group: ($r.group // null),
-               role: (if .type == "client" then "outreach" else "app" end)});
+    def nip($n): ($nodes | map(select(.name == $n)) | first | .ip // null);
+    route_outreach($r) as $os | route_apps($r) as $as
+    | ([$os[] | {id: .cert, node: .node, type: "client", cn: $r.domain, role: "outreach",
+                 sans: ([$r.domain, nip(.node)] | map(select(. != null)))}]
+       + [$as[] | {id: .cert, node: .node, type: "server", cn: $r.app_cert_name, role: "app",
+                   sans: [$r.app_cert_name, (.ip // nip(.node))]}])
+    | map(. as $c | $c + {service: ($r.service // "nginx"), profile: ($r.profile // "default"),
+               enabled: ($r.enabled != false), route: $r.name,
+               # a pool renews one member at a time, unless the route names its own group
+               group: ($r.group // (if ($c.role == "outreach" and ($os | length) > 1)
+                                       or ($c.role == "app" and ($as | length) > 1)
+                                    then "\($r.name)/\($c.role)" else null end))});
   def all_certs:
     . as $reg
     | [(.routes // [])[] as $r | route_certs($r; $reg.nodes // [])[]]
@@ -212,5 +230,5 @@ service_json() {
 }
 # routes_using_node <node> — route names, one per line
 routes_using_node() {
-  registry_query '.routes[]? | select(.outreach_node == $n or .app_node == $n) | .name' --arg n "$1"
+  registry_query "$REG_DEFS"'.routes[]? | select(route_uses(.; $n)) | .name' --arg n "$1"
 }

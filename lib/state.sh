@@ -40,6 +40,10 @@ state_query() {
 state_write() {
   local filter="$1"; shift
   [[ "${CA_DRY_RUN:-false}" == true ]] && return 0
+  # a standby's state is whatever the primary sent; local observations would be overwritten anyway
+  if [[ -z "${CA_HA_BYPASS:-}" ]] && declare -F ha_role >/dev/null; then
+    case "$(ha_role)" in standby|fenced) return 0 ;; esac
+  fi
   local fd tmp
   {
     exec {fd}>"$CA_STATE_LOCK" && flock -w 30 "$fd"

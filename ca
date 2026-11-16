@@ -32,6 +32,8 @@ source "$CA_CODE_DIR/lib/notify.sh"
 source "$CA_CODE_DIR/lib/report.sh"
 # shellcheck source=lib/audit.sh
 source "$CA_CODE_DIR/lib/audit.sh"
+# shellcheck source=lib/ha.sh
+source "$CA_CODE_DIR/lib/ha.sh"
 
 usage() {
   cat <<USAGE_EOF
@@ -67,6 +69,12 @@ usage() {
   Templates:
     template ls            Service templates, cert profiles and snippets
     template show <kind> <name>  (copy to /etc/ca/templates/<kind>/ to override)
+
+  High availability:
+    ha standby add|rm      Enroll (or release) a standby control plane (root)
+    ha status [--live]     Role, epoch, last sync / heartbeat
+    ha promote             On the standby: take over (raises the epoch; nodes then refuse the old primary)
+    ha sync|check|run      What the 2-minute timer does
 
   Observability:
     status [--live]        Certs and nodes from stored state; --live asks the nodes and shows drift
@@ -137,7 +145,7 @@ COMMAND="$1"; shift
 dispatch() {
   local COMMAND="$1"; shift
   case "$COMMAND" in
-    node|service|domain|cert|route|template|pki|trust|notify) run_noun "$COMMAND" "$@" ;;
+    node|service|domain|cert|route|template|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
     renew|status|list|doctor|audit|metrics) run_top "$COMMAND" "$@" ;;
     init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 
@@ -159,10 +167,15 @@ dispatch() {
   esac
 }
 
+# what the audit log records (read by audit_log and _renew_exit)
+# shellcheck disable=SC2034
+CA_ARGV=("$COMMAND" "$@")
+
+# a standby (or fenced) control plane changes nothing
+ha_guard "$COMMAND" "$@"
+
 # Commands that can change something are recorded in the audit log, with their
 # exit code. They run in a subshell so that die/exit inside them is still seen.
-# shellcheck disable=SC2034  # read by audit_log
-CA_ARGV=("$COMMAND" "$@")      # what the audit log records
 if [[ "$COMMAND" == renew ]]; then
   # renew holds the signing key and must see signals itself, so it writes its own
   # audit entry from its exit trap (and skips timer ticks that found nothing to do)
@@ -175,6 +188,8 @@ if audit_wanted "$COMMAND" "$@"; then
   rc=$?
   set -e
   audit_log "$rc" "$COMMAND" "$@"
+  # a primary hands every change to its standby right away (the timer is only the safety net)
+  (( rc != 0 )) || ha_push_after_change
   exit "$rc"
 fi
 dispatch "$COMMAND" "$@"

@@ -5,7 +5,7 @@
 #   code       /opt/ca-control-plane/releases/<version>, `current` symlink, /usr/bin/ca
 #   account    'ca' system user (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
-#   units      ca-renew.service + ca-renew.timer (hardened, runs as 'ca')
+#   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
 #   deps       jq, openssh client, openssl, sshpass, util-linux, step (checksum-pinned)
 #
 # It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
@@ -171,6 +171,8 @@ install -D -m 644 "$SRC_DIR/packaging/sysusers.d/ca-control-plane.conf" /etc/sys
 install -D -m 644 "$SRC_DIR/packaging/tmpfiles.d/ca-control-plane.conf" /etc/tmpfiles.d/ca-control-plane.conf
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.service" /etc/systemd/system/ca-renew.service
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/system/ca-renew.timer
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.service"    /etc/systemd/system/ca-ha.service
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.timer"      /etc/systemd/system/ca-ha.timer
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /etc/sysusers.d/ca-control-plane.conf
@@ -211,7 +213,7 @@ fi
 
 if [[ "$SYSTEMD" == true ]]; then
   systemctl daemon-reload
-  ok "Units installed: ca-renew.service, ca-renew.timer"
+  ok "Units installed: ca-renew.service/.timer, ca-ha.service/.timer (the HA timer is enabled by: ca ha standby add)"
 fi
 
 # ── What next ───────────────────────────────────────────────────────────────

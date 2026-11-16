@@ -21,7 +21,7 @@ cmd_uninstall() {
   esac
 
   say ""
-  say "  Will remove: $CA_PREFIX, /usr/bin/ca, ca-renew.service/.timer, sysusers/tmpfiles entries"
+  say "  Will remove: $CA_PREFIX, /usr/bin/ca, ca-renew and ca-ha services/timers, sysusers/tmpfiles entries"
   if [[ "$PURGE" == true ]]; then
     say "  ${C_RED}AND DELETE THE CA:${C_RESET} $CA_ETC_DIR $CA_STATE_DIR /run/ca and the '$CA_USER' user"
     say "  The root key and every node key are destroyed. Take a backup first: sudo ca backup"
@@ -39,10 +39,10 @@ cmd_uninstall() {
   fi
 
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now ca-renew.timer >/dev/null 2>&1 || true
-    systemctl stop ca-renew.service >/dev/null 2>&1 || true
+    systemctl disable --now ca-renew.timer ca-ha.timer >/dev/null 2>&1 || true
+    systemctl stop ca-renew.service ca-ha.service >/dev/null 2>&1 || true
   fi
-  rm -f /etc/systemd/system/ca-renew.service /etc/systemd/system/ca-renew.timer
+  rm -f /etc/systemd/system/ca-renew.service /etc/systemd/system/ca-renew.timer /etc/systemd/system/ca-ha.service /etc/systemd/system/ca-ha.timer
   rm -rf /etc/systemd/system/ca-renew.service.d /etc/systemd/system/ca-renew.timer.d
   [[ -d /run/systemd/system ]] && systemctl daemon-reload 2>/dev/null || true
   local link

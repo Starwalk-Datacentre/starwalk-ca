@@ -12,7 +12,7 @@
 #   NOTIFY_REPEAT_HOURS=6             how often a persisting problem is repeated
 #
 # Events: renew_failed renew_recovered expiring_soon node_unreachable
-#         node_recovered ha_stale ha_promoted test
+#         node_recovered ha_stale ha_promoted ha_fenced test
 #
 # A problem is reported when it starts, repeated every NOTIFY_REPEAT_HOURS while
 # it lasts, and a recovery notice follows when it ends. The bookkeeping is
@@ -22,7 +22,7 @@
 [[ -n "${_CA_NOTIFY_LOADED:-}" ]] && return 0
 _CA_NOTIFY_LOADED=1
 
-NOTIFY_ALL_EVENTS=" renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted test "
+NOTIFY_ALL_EVENTS=" renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted ha_fenced test "
 NOTIFY_URL_RE='^(text\+)?https?://[A-Za-z0-9._~:/?&=%#@+,;-]+$'
 
 # notify_destinations — one destination per line (webhooks, then "mail:<address>")
@@ -56,7 +56,7 @@ notify_send() {
   notify_event_enabled "$event" || return 0
   notify_configured || return 0
   local host body
-  host="$(hostname 2>/dev/null || echo ca)"
+  host="$(hostname 2>/dev/null || uname -n 2>/dev/null || echo ca)"
   body="$(jq -nc --arg e "$event" --arg s "$severity" --arg m "$summary" --arg h "$host" --arg t "$(now_utc)" \
            --argjson d "$details" --arg v "${CA_VERSION:-}" \
     '{event: $e, severity: $s, summary: $m, text: "[\($h)] \($m)", content: "[\($h)] \($m)",
@@ -102,25 +102,44 @@ _notify_one() {
 
 # ── Dedup: report once, repeat while it lasts, report the recovery ──
 
+# Where a problem's bookkeeping lives: state.json, except for "ha:*" keys. A standby's
+# state.json is replaced by every sync and it may not write it, so HA alerts keep
+# their record in the (never replicated) ha directory.
+_notify_at() {  # <key> — when it was reported (empty if not)
+  if [[ "$1" == ha:* ]]; then jq -r --arg k "$1" '.[$k].at // empty' "$CA_HA_DIR/notified.json" 2>/dev/null || true
+  else state_query '.notified[$k].at // empty' --arg k "$1"; fi
+}
+
 # notify_due <key> — true if this problem has not been reported lately
 notify_due() {
   notify_configured || return 1
   local hours="${NOTIFY_REPEAT_HOURS:-6}" last
   [[ "$hours" =~ ^[0-9]+$ ]] || hours=6
-  last="$(state_query '.notified[$k].at // empty' --arg k "$1")"
+  last="$(_notify_at "$1")"
   [[ -n "$last" ]] || return 0
   (( $(date +%s) - $(date -u -d "$last" +%s 2>/dev/null || echo 0) >= hours * 3600 ))
 }
 
 # notify_mark <key> <event> — remember that the problem was reported now
 notify_mark() {
-  state_write '.notified[$k] = {at: $ts, event: $e}' --arg k "$1" --arg e "$2" --arg ts "$(now_utc)"
+  if [[ "$1" == ha:* ]]; then
+    local current
+    current="$(cat "$CA_HA_DIR/notified.json" 2>/dev/null)" || current='{}'
+    [[ -n "$current" ]] || current='{}'
+    ha_write notified.json "$(jq -c --arg k "$1" --arg e "$2" --arg ts "$(now_utc)" '. + {($k): {at: $ts, event: $e}}' <<< "$current")"
+  else
+    state_write '.notified[$k] = {at: $ts, event: $e}' --arg k "$1" --arg e "$2" --arg ts "$(now_utc)"
+  fi
 }
 
 # notify_clear <key> — the problem is over; true if it had been reported (send a recovery notice)
 notify_clear() {
-  [[ -n "$(state_query '.notified[$k].at // empty' --arg k "$1")" ]] || return 1
-  state_write 'del(.notified[$k])' --arg k "$1"
+  [[ -n "$(_notify_at "$1")" ]] || return 1
+  if [[ "$1" == ha:* ]]; then
+    ha_write notified.json "$(jq -c --arg k "$1" 'del(.[$k])' "$CA_HA_DIR/notified.json")"
+  else
+    state_write 'del(.notified[$k])' --arg k "$1"
+  fi
 }
 
 # notify_problem <key> <event> <severity> <summary> [details-json] — one problem, deduplicated

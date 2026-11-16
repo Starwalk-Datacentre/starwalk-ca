@@ -11,7 +11,7 @@ Usage:
   ca notify show                        Configured destinations (URLs masked) and events
   ca notify test [--event <e>]          Send a test message to every destination
 
-Events: renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted
+Events: renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted ha_fenced
 
 USAGE_EOF
 }

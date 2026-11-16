@@ -751,5 +751,6 @@ renew_housekeeping() {
   state_prune_nodes "$(registry_query '[.nodes[]?.name]' -c)"
   _renew_notify_expiring || true
   report_metrics_write || true
+  ha_push_after_change || true          # a primary's new state reaches the standby at once
   return 0
 }
