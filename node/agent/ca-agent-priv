@@ -7,6 +7,11 @@
 #   reload   <service> <template>     run the template's 'reload'
 #   own      <service> <template> <id>...   chown the key (and pem) to the template's owner/group
 #   self-update <bundle>              only if allow_self_update = yes in /etc/ca-agent/agent.conf
+#   config-install <service> <template> <name> <staged-file>
+#                                     put a config file into the template's include_dir
+#                                     (only if allow_config = yes; the directory comes from
+#                                     the root-owned template, never from the caller)
+#   config-restore <service> <template> <name>   undo the last config-install of <name>
 #
 # The commands come from root-owned template files on this node only
 # (/etc/ca-agent/services/<service>.conf, then the shipped <template>.conf);
@@ -86,6 +91,36 @@ case "$verb" in
     exec "${w[@]}"
     ;;
 
+  config-install|config-restore)
+    [[ "$(conf_get "$CONF_DIR/agent.conf" allow_config || echo no)" == yes ]] || fail "installing config is disabled" 3
+    svc="${2:-}" tpl="${3:-}" name="${4:-}"
+    { valid_name "$svc" && valid_name "$tpl"; } || fail "bad service/template name" 64
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.conf$ && "$name" != *..* ]] || fail "bad config file name" 64
+    dir=""
+    for c in "$CONF_DIR/services/$svc.conf" "$AGENT_DIR/templates/services/$tpl.conf"; do
+      [[ -f "$c" ]] || continue
+      trusted "$c" || fail "$c is not root-owned or is writable by others — refusing" 3
+      dir="$(conf_get "$c" include_dir || true)"
+      [[ -n "$dir" ]] && break
+    done
+    [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ && "$dir" != *..* ]] || fail "no usable include_dir in the '$svc' template on this node" 3
+    dir="$ROOT$dir"; target="$dir/$name"
+    if [[ "$verb" == config-restore ]]; then
+      if [[ -f "$target.prev" ]]; then mv -f -- "$target.prev" "$target"; else rm -f -- "$target"; fi
+      exit 0
+    fi
+    staged="${5:-}"
+    [[ "$staged" == "$ROOT/var/lib/ca-agent/staging/"* && "$staged" != *..* && -f "$staged" && ! -L "$staged" ]] || fail "bad staged file" 64
+    install -d -m 0755 "$dir"
+    if [[ -f "$target" ]] && cmp -s -- "$staged" "$target"; then echo "UNCHANGED|${target#"$ROOT"}"; exit 0; fi
+    if [[ -f "$target" ]]; then cp -p -- "$target" "$target.prev"; state=replaced
+    else rm -f -- "$target.prev"; state=new; fi
+    if [[ -n "$ROOT" ]]; then install -m 0644 -- "$staged" "$target"
+    else install -m 0644 -o root -g root -- "$staged" "$target"; fi
+    echo "INSTALLED|${target#"$ROOT"}|$state"
+    exit 0
+    ;;
+
   self-update)
     [[ "$(conf_get "$CONF_DIR/agent.conf" allow_self_update || echo no)" == yes ]] || fail "self-update disabled" 3
     b="${2:-}"
@@ -93,5 +128,5 @@ case "$verb" in
     exec bash "$b" --self-update
     ;;
 
-  *) fail "usage: ca-agent-priv validate|reload|own <service> <template> [id...] | self-update <bundle>" 64 ;;
+  *) fail "usage: ca-agent-priv validate|reload|own <service> <template> [id...] | config-install|config-restore … | self-update <bundle>" 64 ;;
 esac

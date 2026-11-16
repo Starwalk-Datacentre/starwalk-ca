@@ -4,6 +4,7 @@
 #   node1  172.30.0.11  outreach for route "web", outreach + app for route "loop"
 #   node2  172.30.0.12  app for route "web"
 #   cp2    172.30.0.13  a second control plane: the HA scenario at the end enrolls it as the standby
+#   node3  172.30.0.14  Rocky Linux 9      node4  172.30.0.15  Arch Linux
 #
 # Run:  bats tests/integration        (KEEP_LAB=1 leaves the containers up)
 
@@ -12,6 +13,7 @@ bats_require_minimum_version 1.5.0
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
 LAB="$REPO_ROOT/tests/lab"
 VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"/\1/p' "$REPO_ROOT/lib/core.sh")"
+AGENT_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/node/AGENT_VERSION")"   # nodes run "<this>+<content hash>"
 
 dc() { docker compose -f "$LAB/docker-compose.yml" "$@"; }
 on() { local svc="$1"; shift; dc exec -T "$svc" bash -c "$*"; }
@@ -57,7 +59,8 @@ setup_file() {
   on cp 'cd /src && bash install.sh \
          && umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.capass \
          && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.bpass \
-         && ca init --name "Lab CA" --dns ca.lab.test --passphrase-file /root/.capass --yes' \
+         && printf "# answers for ca init\nname = \"Lab CA\"\ndns = ca.lab.test\npassphrase-file = /root/.capass\n" > /root/init.answers \
+         && ca init --answers /root/init.answers --yes' \
     > "$BATS_FILE_TMPDIR/install.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install.log" >&3; return 1; }
 
   # node1 pinned by fingerprint read out-of-band; node2 by trust-on-first-use
@@ -270,7 +273,7 @@ nginx -t -q && nginx -s reload'
     [ "$(on "$n" 'sudo -u cert sudo -n -l 2>/dev/null' | grep -c NOPASSWD)" -eq 1 ]
     on "$n" 'sudo -u cert sudo -n -l 2>/dev/null | grep -q "NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv"'
   done
-  [ "$(cpca node ls --json | jq -c 'map(.agent) | unique')" = "[\"$VERSION\"]" ]
+  [ "$(cpca node ls --json | jq -c --arg v "$AGENT_VERSION+" 'map(.agent | startswith($v)) | unique')" = "[true]" ]
 }
 
 @test "private keys are made on the nodes and never stored on the control plane" {
@@ -304,7 +307,7 @@ nginx -t -q && nginx -s reload'
   on node2 'test -e /etc/sudoers.d/cert-ssh-mgmt'
 
   run --separate-stderr cpca node upgrade node2 --yes --json
-  [ "$status" -eq 0 ]; [ "$(jq -c '.nodes[0] | [.ok, .agent]' <<< "$output")" = "[true,\"$VERSION\"]" ]
+  [ "$status" -eq 0 ]; [ "$(jq -c --arg v "$AGENT_VERSION+" '.nodes[0] | [.ok, (.agent | startswith($v))]' <<< "$output")" = "[true,true]" ]
   on node2 'test ! -e /etc/sudoers.d/cert-ssh-mgmt && test ! -e /etc/sudoers.d/cert-nginx && test -x /usr/local/lib/ca-agent/ca-agent'
   run node_ssh_raw node2 172.30.0.12 id
   [[ "$output" == "ERR "* ]]
@@ -387,6 +390,60 @@ nginx -t -q && nginx -s reload'
   [[ "$code" == 200 || "$code" == 404 ]]
   # straight to the app without a client cert: refused
   [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:9555/')" = 400 ]
+}
+
+# ── 1.1 ─────────────────────────────────────────────────────────────────────
+
+@test "nodes on Rocky 9 and Arch enroll with the real installer and get working certs" {
+  local spec n ip
+  for spec in node3:172.30.0.14 node4:172.30.0.15; do
+    n="${spec%%:*}" ip="${spec#*:}"
+    enroll "$n" "$ip" --yes > "$BATS_FILE_TMPDIR/enroll-$n.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/enroll-$n.log"; false; }
+    cpca service add nginx --node "$n" -q
+    cpca cert add "tls-$n" --node "$n" --service nginx --type server --san "$n.lab.test" -q
+    run cpca renew --node "$n"
+    [ "$status" -eq 0 ]
+    on "$n" "openssl x509 -in /etc/certs/tls-$n.crt -noout -checkend 3600"
+    on "$n" 'grep -q "^command=\"/usr/local/lib/ca-agent/ca-agent\",restrict " /home/cert/.ssh/authorized_keys && test -f /etc/sudoers.d/ca-agent'
+  done
+  [ "$(on node3 '. /etc/os-release; echo $ID')" = rocky ]; [ "$(on node4 '. /etc/os-release; echo $ID')" = arch ]
+  run cpca status --live --json
+  [ "$(jq -c '[.nodes[] | select(.name == "node3" or .name == "node4") | .reachable] | unique' <<< "$output")" = '[true]' ]
+}
+
+@test "cert revoke replaces a cert under live traffic and records the old serial" {
+  local before after rec
+  before="$(serial_via_outreach)"; [ -n "$before" ]
+  run cpca cert revoke outreach_web.lab.test --reason "lab test" --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"replaced"* ]]
+  after="$(serial_via_outreach)"; [ -n "$after" ]; [ "$before" != "$after" ]
+  [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok"* ]]
+  rec="$(cpca cert show outreach_web.lab.test --json | jq -r '.revocations[0].serial')"
+  [ "$(tr a-f A-F <<< "$rec" | sed 's/^0*//')" = "$(sed 's/^0*//' <<< "$before")" ]
+}
+
+@test "snippet --install: ca's include files carry real mTLS traffic and stay current" {
+  on node1 'sed -i "s/^allow_config .*/allow_config      = yes/" /etc/ca-agent/agent.conf'
+  on node2 'sed -i "s/^allow_config .*/allow_config      = yes/" /etc/ca-agent/agent.conf'
+  cpca route add inst --domain inst.lab.test --outreach node1 --app node2 --app-ip 172.30.0.12 --app-port 9556 -q
+  run cpca renew --route inst -q
+  [ "$status" -eq 0 ]
+  run cpca route snippet inst --install
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"/etc/nginx/ca/inst.proxy.conf (new)"* ]]
+  # the operator's part, written once: where ca's files are included
+  printf '%s\n' 'server {' '  listen 9556 ssl;' '  include /etc/nginx/ca/inst.server.conf;' \
+                '  location / { return 200 "inst ok"; }' '}' | on node2 'cat > /etc/nginx/conf.d/inst-app.conf && nginx -t -q && nginx -s reload'
+  printf '%s\n' 'include /etc/nginx/ca/*.http.conf;' 'server {' '  listen 8097;' \
+                '  location / { include /etc/nginx/ca/inst.proxy.conf; }' '}' | on node1 'cat > /etc/nginx/conf.d/inst-outreach.conf && nginx -t -q && nginx -s reload'
+  sleep 1
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:9556/')" = 400 ]   # no client cert
+  run --separate-stderr cpca route snippet inst --install --json
+  [ "$(jq -c '[.files[].state] | unique' <<< "$output")" = '["unchanged"]' ]
+  # a renewal keeps the file names: traffic flows on with the new certs
+  cpca renew --route inst -q
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
 }
 
 # ── High availability ───────────────────────────────────────────────────────

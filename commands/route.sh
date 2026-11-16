@@ -98,6 +98,14 @@ route_add() {
     cert_exists "$c" && die "A cert named '$c' already exists — pick another --app-cert-name / --domain"
   done < <(jq -r '.[].cert' <<< "$outreach_json"; jq -r '.[].cert' <<< "$app_json")
 
+  # The profile's san_patterns must allow every name these certs will carry
+  local rprof rnames=()
+  rprof="$(tpl_profile "$PROFILE")" || exit "$EX_USAGE"
+  mapfile -t rnames < <(registry_query "$REG_DEFS"'route_certs({name: $name, domain: $domain, app_cert_name: $app_cert,
+      outreach_members: $om, app_members: $am}; .nodes // []) | .[] | [.cn] + .sans | .[] | select(. != null)' \
+      --arg name "$NAME" --arg domain "$DOMAIN" --arg app_cert "$APP_CERT_NAME" --argjson om "$outreach_json" --argjson am "$app_json" | sort -u)
+  tpl_names_check "$rprof" ${rnames[@]+"${rnames[@]}"} || die "$EX_USAGE" "$TPL_NAMES_ERR"
+
   # The service must exist on every member; register it from its template if not
   local nn added=()
   for nn in $(jq -r '[.[].node] | .[]' <<< "$outreach_json") $(jq -r '[.[].node] | .[]' <<< "$app_json"); do
@@ -190,6 +198,14 @@ route_member() {
     valid_cert_id "$id" || die "$EX_USAGE" "'$id' is not usable as a file name"
     cert_exists "$id" && die "A cert named '$id' already exists"
     [[ "$role" == outreach || -n "$ip" ]] || ip="$(registry_query '.nodes[] | select(.name == $n) | .ip' --arg n "$node")"
+    local mprof mnames=()
+    mprof="$(tpl_profile "$(jq -r '.profile // "default"' <<< "$route")")" || exit "$EX_USAGE"
+    if [[ "$role" == outreach ]]; then
+      mnames=("$(jq -r .domain <<< "$route")" "$(registry_query '.nodes[] | select(.name == $n) | .ip // empty' --arg n "$node")")
+    else
+      mnames=("$(jq -r .app_cert_name <<< "$route")" "$ip")
+    fi
+    tpl_names_check "$mprof" "${mnames[@]}" || die "$EX_USAGE" "$TPL_NAMES_ERR"
     [[ "$role" == outreach ]] || valid_host "$ip" || die "$EX_USAGE" "'$ip' is not a valid address for '$node' (give name:ip)"
     service="$(jq -r '.service // "nginx"' <<< "$route")"
     if ! service_exists "$node" "$service"; then
@@ -300,14 +316,16 @@ route_show() {
 }
 
 route_snippet() {
-  local NAME ROLE NODE
-  cli_begin "route snippet" "Render the config each node of a route needs, from the service's snippet templates." "json"
+  local NAME ROLE NODE INSTALL
+  cli_begin "route snippet" "Render the config each node of a route needs, or --install ca's part of it on the nodes." "json dry-run"
   cli_arg NAME
-  cli_opt --name name! NAME "Route name"
-  cli_opt --role str   ROLE "outreach | app (default: both)"
-  cli_opt --node name  NODE "Only this member node"
+  cli_opt --name    name! NAME    "Route name"
+  cli_opt --role    str   ROLE    "outreach | app (default: both)"
+  cli_opt --node    name  NODE    "Only this member node"
+  cli_opt --install bool  INSTALL "Write ca's part (TLS settings, the app pool) as include files on the nodes and reload; the node must allow it (allow_config = yes)"
   cli_example "ca route snippet web --role app > /tmp/app.conf"
   cli_example "ca route snippet web --node edge-2"
+  cli_example "ca route snippet web --install --dry-run"
   cli_parse "$@"
   [[ -z "$ROLE" || "$ROLE" =~ ^(outreach|app)$ ]] || _cli_usage_error "--role must be outreach or app"
   registry_require
@@ -331,6 +349,11 @@ route_snippet() {
      outreach_cert: .outreach_members[0].cert, app_cert_file: .app_members[0].cert, app_ip: .app_members[0].ip,
      app_count: (.app_members | length), outreach_members, app_members,
      app_target: (if (.app_members | length) > 1 then "\(.name)_app" else "\(.app_members[0].ip):\(.app_port)" end)}' <<< "$route")"
+
+  if [[ "$INSTALL" == true ]]; then
+    _route_snippet_install "$route" "$base" "$service" "$NODE" "${roles[@]}"
+    return
+  fi
 
   for r in "${roles[@]}"; do
     f="$(tpl_path snippets "$service/$r")" \
@@ -358,4 +381,81 @@ route_snippet() {
     first=false
     jq -r .snippet <<< "$o"
   done
+}
+
+# _snippet_parts <service> <role> — the include-file parts this service has for a role
+# (templates/snippets/<service>/<role>.<part>.inc.tmpl, overrides merged in)
+_snippet_parts() {
+  local d f
+  for d in "$CA_CODE_DIR/templates/snippets/$1" "$CA_TEMPLATE_DIR/snippets/$1"; do
+    for f in "$d/$2".*.inc.tmpl; do
+      [[ -f "$f" ]] || continue
+      f="${f##*/}"; f="${f#"$2".}"; printf '%s\n' "${f%.inc.tmpl}"
+    done
+  done | sort -u
+}
+
+# _route_snippet_install <route-json> <vars-json> <service> <only-node> <role>...
+_route_snippet_install() {
+  local route="$1" base="$2" service="$3" only="$4"; shift 4
+  local name inc r part f member m vars rendered tpl file reply state target results=() fails=0 n_files=0
+  local -A hints=()
+  name="$(jq -r .name <<< "$route")"
+  inc="$(tpl_service "$service" 2>/dev/null | jq -r '.include_dir // empty')"
+  [[ -n "$inc" ]] || die "$EX_PRECOND" "The '$service' template has no include_dir, so its config cannot be installed — paste it instead: ca route snippet $name"
+  base="$(jq -c --arg d "$inc" '. + {include_dir: $d}' <<< "$base")"
+
+  for r in "$@"; do
+    local parts=()
+    mapfile -t parts < <(_snippet_parts "$service" "$r")
+    (( ${#parts[@]} )) || die "$EX_PRECOND" "No install templates for '$service' ($r): add $CA_TEMPLATE_DIR/snippets/$service/$r.<part>.inc.tmpl, or paste: ca route snippet $name"
+    while IFS= read -r member; do
+      m="$(jq -r .node <<< "$member")"
+      [[ -z "$only" || "$only" == "$m" ]] || continue
+      if [[ "$r" == outreach ]]; then vars="$(jq -c --argjson m "$member" '. + {outreach_node: $m.node, outreach_cert: $m.cert}' <<< "$base")"
+      else vars="$(jq -c --argjson m "$member" '. + {app_node: $m.node, app_cert_file: $m.cert, app_ip: $m.ip}' <<< "$base")"; fi
+      tpl="$(registry_query 'first(.nodes[] | select(.name == $n) | .services[]? | select(.name == $s)) | .template // .name' --arg n "$m" --arg s "$service")"
+      for part in "${parts[@]}"; do
+        f="$(tpl_path snippets "$service/$r.$part.inc")" || continue
+        rendered="$(tpl_render "$f" "$vars")" || exit "$EX_PRECOND"
+        file="$name.$part.conf"
+        n_files=$((n_files + 1))
+        if [[ "$CA_DRY_RUN" == true ]]; then
+          say "── $m: $inc/$file"
+          say "$rendered"
+          say ""
+          results+=("$(jq -nc --arg n "$m" --arg f "$inc/$file" --arg c "$rendered" '{node: $n, file: $f, dry_run: true, content: $c}')")
+          continue
+        fi
+        if ! node_is_agent "$m"; then
+          err "$m: no agent — install it first (ca node upgrade $m)"; fails=$((fails + 1))
+          results+=("$(jq -nc --arg n "$m" --arg f "$inc/$file" '{node: $n, file: $f, ok: false, error: "no agent"}')"); continue
+        fi
+        if reply="$(agent_call "$m" config "$service" "$tpl" "$file" <<< "$rendered" 2>&1)"; then
+          IFS='|' read -r _ _ state target <<< "$(grep '^CONFIG|' <<< "$reply" | tail -1)"
+          ok "$m: ${target:-$inc/$file} ($state)"
+          # each file's first line says where it is included: show that once per kind of file
+          hints["$r.$part"]="$r: $(head -1 <<< "$rendered" | sed -E 's/^#[^:]*: //')"
+          results+=("$(jq -nc --arg n "$m" --arg f "${target:-$inc/$file}" --arg s "$state" '{node: $n, file: $f, ok: true, state: $s}')")
+        else
+          err "$m: $file: $(grep -v '^[[:space:]]*$' <<< "$reply" | tail -1 | sed 's/^\[✗\] //')"; fails=$((fails + 1))
+          results+=("$(jq -nc --arg n "$m" --arg f "$inc/$file" --arg e "$(tail -1 <<< "$reply")" '{node: $n, file: $f, ok: false, error: $e}')")
+        fi
+      done
+    done < <(jq -c --arg k "${r}_members" '.[$k][]' <<< "$route")
+  done
+  (( n_files )) || die "$EX_PRECOND" "Nothing to install (no member matches)"
+
+  if [[ "$CA_JSON" == true ]]; then
+    printf '%s\n' "${results[@]}" | jq -sc --arg r "$name" --arg s "$service" --arg d "$inc" \
+      '{route: $r, service: $s, include_dir: $d, files: .}' | json_print
+  elif [[ "$CA_DRY_RUN" == true ]]; then
+    say "[dry-run] nothing installed"
+  elif (( ${#hints[@]} )); then
+    say ""
+    say "  The files only take effect where your config includes them (once; ca keeps them current):"
+    local h
+    for h in "${!hints[@]}"; do say "    ${hints[$h]}"; done | sort
+  fi
+  (( fails == 0 )) || return "$EX_FAIL"
 }

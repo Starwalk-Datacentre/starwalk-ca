@@ -38,7 +38,7 @@ macOS ships bash 3.2; run the tests on Linux (a VM or a container).
 shellcheck -x -S warning ca install.sh node/install.sh node/agent/* lib/*.sh lib/remote/*.sh \
   commands/*.sh packaging/*.sh packaging/scripts/*.sh
 bats tests/unit              # fast; fake ssh/step/curl/gum, the real agent run locally
-bats tests/integration       # docker lab: control planes + nodes with real sshd and nginx (~10 min)
+bats tests/integration       # docker lab: 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
 ```
 
 Unit tests need `bats`, `jq`, `openssl`, `openssh-client`, util-linux and `zsh` (for the
@@ -48,6 +48,23 @@ Every change needs a test: a unit test for logic, and a lab test when the behavi
 shows with real ssh, sshd or nginx. `tests/unit/helpers.bash` has the fakes: nodes
 (`setup_fake_nodes`), a PKI (`make_pki`), webhooks (`setup_fake_curl`), an HA standby
 (`setup_ha`) and a scripted gum (`setup_fake_gum`).
+
+## The node agent's version
+
+`node/AGENT_VERSION` is the agent's own version, independent of `CA_VERSION`. Nodes report
+it with a hash of the bundle's contents appended, so any change to the agent, its root
+helper, `activate.sh` or a shipped service template already shows as an update. Bump the
+number when the agent's behaviour or protocol changes, so people can tell versions apart.
+
+## Packages
+
+`tests/package/check.sh` installs the `.deb`/`.rpm` in a clean container, creates a CA with
+`ca init --answers`, uses it, and removes the package (CI runs it on Debian and Rocky 9):
+
+```sh
+VERSION=1.1.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh 1.1.0
+```
 
 ## Shell completion
 

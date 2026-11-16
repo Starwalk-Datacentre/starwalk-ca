@@ -183,16 +183,16 @@ REG_DEFS='
   def route_materialize: . + {outreach_members: route_outreach(.), app_members: route_apps(.)};
   def route_certs($r; $nodes):
     def nip($n): ($nodes | map(select(.name == $n)) | first | .ip // null);
-    route_outreach($r) as $os | route_apps($r) as $as
-    | ([$os[] | {id: .cert, node: .node, type: "client", cn: $r.domain, role: "outreach",
+    route_outreach($r) as $outs | route_apps($r) as $apps
+    | ([$outs[] | {id: .cert, node: .node, type: "client", cn: $r.domain, role: "outreach",
                  sans: ([$r.domain, nip(.node)] | map(select(. != null)))}]
-       + [$as[] | {id: .cert, node: .node, type: "server", cn: $r.app_cert_name, role: "app",
+       + [$apps[] | {id: .cert, node: .node, type: "server", cn: $r.app_cert_name, role: "app",
                    sans: [$r.app_cert_name, (.ip // nip(.node))]}])
     | map(. as $c | $c + {service: ($r.service // "nginx"), profile: ($r.profile // "default"),
                enabled: ($r.enabled != false), route: $r.name,
                # a pool renews one member at a time, unless the route names its own group
-               group: ($r.group // (if ($c.role == "outreach" and ($os | length) > 1)
-                                       or ($c.role == "app" and ($as | length) > 1)
+               group: ($r.group // (if ($c.role == "outreach" and ($outs | length) > 1)
+                                       or ($c.role == "app" and ($apps | length) > 1)
                                     then "\($r.name)/\($c.role)" else null end))});
   def all_certs:
     . as $reg

@@ -67,9 +67,12 @@ if [[ ! -f "$ETC/agent.conf" ]]; then
 #   cert_dir           where certs are installed
 #   allow_self_update  yes = the control plane may push new agent versions
 #                      (that lets it run code as root here — leave 'no' unless you
-#                      want hands-off upgrades); otherwise re-run the node installer
+#                      want hands-off upgrades); otherwise run 'ca node bundle' output here
+#   allow_config       yes = 'ca route snippet --install' may write config files into a
+#                      service's include_dir (e.g. /etc/nginx/ca) and reload it
 cert_dir          = /etc/certs
 allow_self_update = ${ALLOW_SELF_UPDATE:-no}
+allow_config      = no
 CONF
   chmod 0644 "$ETC/agent.conf"
 elif [[ -n "$ALLOW_SELF_UPDATE" ]]; then

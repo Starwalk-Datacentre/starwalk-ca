@@ -52,6 +52,9 @@ contents:
   - src: ./templates
     dst: /usr/lib/ca-control-plane/templates
     type: tree
+  - src: ./completions
+    dst: /usr/lib/ca-control-plane/completions
+    type: tree
   - src: ./completions/ca.bash
     dst: /usr/share/bash-completion/completions/ca
   - src: ./completions/_ca

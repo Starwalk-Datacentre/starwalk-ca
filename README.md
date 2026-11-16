@@ -86,6 +86,7 @@ safe to re-run. Then create the CA once:
 
 ```sh
 sudo ca init --name "Example Datacentre"
+# or unattended: sudo ca init --answers /root/ca-init.conf --yes   (name = …, dns = …, passphrase-file = …)
 ```
 
 ## Quick start
@@ -131,6 +132,9 @@ sudo ca renew --cert db-1-tls
 | `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |
 | `ca notify test` | Send a test alert to the configured webhooks/mail |
 | `ca audit` | Who changed what, when, and whether it worked |
+| `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
+| `ca route snippet <r> --install` | Keep ca's part of the nginx config (TLS, the app pool) on the nodes as include files |
+| `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
 | `ca upgrade 1.1.0` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
 | `ca ha standby add` | Add a standby control plane ([docs/ha.md](docs/ha.md)) |

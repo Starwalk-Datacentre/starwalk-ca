@@ -58,6 +58,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Keys never travel.** The node generates each private key and sends a CSR. The agent
   accepts a certificate only if it matches the staged key and chains to the node's trust
   bundle.
+- **Opt-in powers.** Two things widen what the control plane can do on a node, and both are
+  off unless the node's root-owned `agent.conf` says otherwise: `allow_self_update` (push a new
+  agent, i.e. run code as root there) and `allow_config` (write files into a service's
+  `include_dir` and reload it).
 - **Fail closed.** A cert or config that does not validate, or a service that is not
   healthy after the reload, is rolled back automatically.
 - **Fencing.** Nodes refuse a control plane whose epoch is lower than one they have seen,
@@ -77,8 +81,9 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 ## Short-lived certificates instead of revocation
 
 There is no CRL or OCSP. The defaults keep certs short (7 days, `mtls-short` 24 hours)
-so a stolen service key stops working soon, and `ca renew --cert <id>` replaces one at
-once. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an
+so a stolen service key stops working soon, and `ca cert revoke <id>` replaces one at once
+with a new key and records the old serial. The old certificate itself stays valid until it
+expires. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an
 intermediate is compromised, create a new one, push the new bundle with
 `ca trust push --all`, and `ca renew --all`.
 
@@ -95,6 +100,7 @@ intermediate is compromised, create a new one, push the new bundle with
 
 - [ ] `sudo ca pki use-intermediate`, then `sudo ca pki root export --output <offline> --remove`
 - [ ] `CA_PASS_STORE=systemd-creds` (`ca doctor` shows which store is used)
+- [ ] `san_patterns` in your profiles, so the CA cannot be made to sign names outside your domains
 - [ ] All nodes on the agent: `ca node upgrade --all`; host keys pinned: `ca node pin --all`
 - [ ] Notifications configured and tested: `ca notify test`
 - [ ] `ca backup` to offline storage after changes; test `ca restore --verify-only`

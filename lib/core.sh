@@ -14,7 +14,7 @@
 [[ -n "${_CA_CORE_LOADED:-}" ]] && return 0
 _CA_CORE_LOADED=1
 
-CA_VERSION="1.0.0"
+CA_VERSION="1.1.0"
 
 : "${CA_CODE_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${CA_ETC_DIR:=/etc/ca}"
@@ -340,7 +340,9 @@ core_privilege_gate() {
     esac
   done
 
-  if [[ "$cmd" == renew || "$cmd" == doctor ]] && [[ -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
+  # the commands that sign: renew, doctor (checks the key), cert revoke (re-issues at once)
+  if [[ "$cmd" == renew || "$cmd" == doctor || "$cmd ${2:-}" == "cert revoke" ]] \
+     && [[ -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
     exec {fd}< <(systemd-creds decrypt --name=ca-pass "$CA_CREDSTORE" - 2>/dev/null)
     export CA_PASS_FD="$fd"
   fi

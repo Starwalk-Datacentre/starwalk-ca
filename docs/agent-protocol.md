@@ -19,7 +19,7 @@ known_hosts file of its own; a changed key is refused until an operator re-pins 
 | Path | |
 |---|---|
 | `/usr/local/lib/ca-agent/` | `ca-agent`, `ca-agent-priv`, `activate.sh`, `VERSION`, shipped `templates/services/*.conf` (root-owned) |
-| `/etc/ca-agent/agent.conf` | `cert_dir = /etc/certs`, `allow_self_update = no` |
+| `/etc/ca-agent/agent.conf` | `cert_dir = /etc/certs`, `allow_self_update = no`, `allow_config = no` |
 | `/etc/ca-agent/services/<service>.conf` | Optional local service templates; they win over the shipped ones |
 | `/var/lib/ca-agent/epoch` | The highest control plane epoch this node has seen |
 | `/var/lib/ca-agent/staging/` | Keys between `csr` and `stage` (mode 700) |
@@ -62,7 +62,8 @@ Line-oriented, `|`-separated fields, then a terminator:
 | `rollback <svc> <tpl> <id>…` | | as `activate` | Puts the `.prev` set back and reloads |
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
-| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise `ca node upgrade` tells you to re-run the installer |
+| `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
+| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node |
 
 ## What runs as root
 
@@ -73,6 +74,8 @@ The agent itself runs as the unprivileged cert user. The only thing it can run a
 validate <service> <template>        the template's 'validate' command
 reload   <service> <template>        the template's 'reload' command
 own      <service> <template> <id>…  chown the key to the template's owner/group
+config-install <service> <template> <name> <staged-file>   into the template's include_dir
+config-restore <service> <template> <name>                 undo the last config-install
 self-update <bundle>
 ```
 
@@ -93,6 +96,13 @@ reload the services you registered, and nothing else, on the nodes.
    covers both). It then generates the node's ed25519 key on the control plane, installs
    the agent and the forced-command key, and closes the window.
 3. From then on only the agent is reachable with that key.
+
+**Versions.** The agent's version is its own (`node/AGENT_VERSION`), followed by a hash of
+everything in the bundle, e.g. `1.1.0+3fa2c1d9`. A node is "outdated" only when that
+differs, which includes a control-plane service template override that has not reached it.
+`ca node upgrade` pushes it where `allow_self_update = yes`; elsewhere,
+`ca node bundle > agent.sh`, copy it over and run `sudo bash agent.sh` on the node (keys and
+configuration stay), then `ca node upgrade <node>` records the new version.
 
 `ca node upgrade` moves nodes enrolled before the agent existed (v0.1–0.4, broad sudo
 rules) onto it and retires the old sudoers files.

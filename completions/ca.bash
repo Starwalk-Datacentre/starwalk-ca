@@ -31,9 +31,9 @@ _ca() {
   local verbs="" key="" flags="" types=""
   if [[ -n "$noun" ]]; then
     case "$noun" in
-      cert) verbs="add disable enable ls rm show" ;;
+      cert) verbs="add disable enable ls revoke rm show" ;;
       ha) verbs="check promote run standby status sync" ;;
-      node) verbs="add ls pin rm show upgrade" ;;
+      node) verbs="add bundle ls pin rm show upgrade" ;;
       notify) verbs="show test" ;;
       pki) verbs="root status use-intermediate" ;;
       route) verbs="add ls member rm show snippet" ;;
@@ -54,12 +54,13 @@ _ca() {
     key="$p0"
   fi
   case "$key" in
-    "audit") types="--tail:int --since:str --verb:str --user:str --failed:bool" ;;
+    "audit") types="--tail:int --since:str --verb:str --user:str --failed:bool --all:bool" ;;
     "backup") types="--output:str --passphrase-file:str" ;;
     "cert add") types="--id:name --node:name --service:name --type:str  client :  both: --san:list --cn:host --profile:name --peer:list --group:name" ;;
     "cert disable") types="--id:name" ;;
     "cert enable") types="--id:name" ;;
     "cert ls") types="--node:name --service:name" ;;
+    "cert revoke") types="--id:name --reason:str --remove:bool" ;;
     "cert rm") types="--id:name" ;;
     "cert show") types="--id:name" ;;
     "completion") types="" ;;
@@ -71,11 +72,12 @@ _ca() {
     "ha standby rm") types="" ;;
     "ha status") types="--live:bool" ;;
     "ha sync") types="--force:bool" ;;
-    "init") types="--name:str --dns:host --provisioner:str --passphrase-file:str --passphrase-store:str  systemd-creds :  file: --renew-at:str --keep-plaintext-root:bool --no-timer:bool" ;;
+    "init") types="--name:str --answers:str --dns:host --provisioner:str --passphrase-file:str --passphrase-store:str  systemd-creds :  file: --renew-at:str --keep-plaintext-root:bool --no-timer:bool" ;;
     "list") types="" ;;
     "metrics") types="--write:bool" ;;
     "migrate") types="--layout:bool --registry:bool" ;;
     "node add") types="--name:name --ip:host --port:port --user:user --pass-file:str --ssh-port:port --host-key-fp:str --cert-user:user --pass:str" ;;
+    "node bundle") types="" ;;
     "node ls") types="" ;;
     "node pin") types="--name:name --all:bool --reset:bool --host-key-fp:str" ;;
     "node rm") types="--name:name --purge:bool --with-routes:bool" ;;
@@ -94,7 +96,7 @@ _ca() {
     "route member rm") types="--name:name --outreach:str --app:str" ;;
     "route rm") types="--name:name" ;;
     "route show") types="--name:name" ;;
-    "route snippet") types="--name:name --role:str  app (default: both) --node:name" ;;
+    "route snippet") types="--name:name --role:str  app (default: both) --node:name --install:bool" ;;
     "service add") types="--service:name --node:name --template:name --reload:str" ;;
     "service ls") types="--node:name" ;;
     "service rm") types="--service:name --node:name" ;;

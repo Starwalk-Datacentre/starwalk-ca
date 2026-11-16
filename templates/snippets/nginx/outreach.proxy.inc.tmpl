@@ -1,0 +1,10 @@
+# managed by ca — route {{route}} on {{outreach_node}}: mTLS to the app. Include in the location that proxies to it:  include {{include_dir}}/{{route}}.proxy.conf;
+proxy_pass                    https://{{app_target}};
+proxy_ssl_certificate         {{cert_dir}}/{{outreach_cert}}.crt;
+proxy_ssl_certificate_key     {{cert_dir}}/{{outreach_cert}}.key;
+proxy_ssl_trusted_certificate {{cert_dir}}/{{ca_file}};
+proxy_ssl_verify              on;
+proxy_ssl_verify_depth        2;
+proxy_ssl_name                "{{app_cert}}";
+proxy_ssl_server_name         on;
+proxy_ssl_session_reuse       on;

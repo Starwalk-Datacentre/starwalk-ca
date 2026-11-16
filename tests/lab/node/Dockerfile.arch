@@ -1,0 +1,9 @@
+# Node on Arch Linux: same shims as the Debian node (see Dockerfile).
+FROM archlinux:base
+RUN pacman -Syu --noconfirm --needed openssh nginx sudo openssl procps-ng iproute2 which >/dev/null \
+    && pacman -Scc --noconfirm >/dev/null
+COPY systemctl   /usr/bin/systemctl
+COPY systemd-run /usr/bin/systemd-run
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod 755 /usr/bin/systemctl /usr/bin/systemd-run /entrypoint.sh
+CMD ["/entrypoint.sh"]

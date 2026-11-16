@@ -197,7 +197,7 @@ ok "System user: $(id ca)"
 # Renewals run as 'ca', so step must be executable by it. Installers before
 # v0.3 used a bare `chmod +x`, which honours the umask and can leave step 0700.
 STEP_BIN="$(command -v step || true)"
-if [[ -n "$STEP_BIN" ]] && ! setpriv --reuid=ca --regid=ca --clear-groups "$STEP_BIN" version >/dev/null 2>&1; then
+if [[ -n "$STEP_BIN" ]] && ! (cd / && setpriv --reuid=ca --regid=ca --clear-groups env HOME=/var/lib/ca "$STEP_BIN" version >/dev/null 2>&1); then
   if [[ -f "$STEP_BIN" && ! -L "$STEP_BIN" && "$STEP_BIN" == /usr/local/bin/* ]]; then
     old_mode="$(stat -c %a "$STEP_BIN" 2>/dev/null || echo "?")"
     chmod 755 "$STEP_BIN"

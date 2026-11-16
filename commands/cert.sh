@@ -1,5 +1,5 @@
 #!/bin/bash
-# commands/cert.sh — ca cert add | rm | ls | show | enable | disable
+# commands/cert.sh — ca cert add | rm | ls | show | enable | disable | revoke
 #
 # A cert belongs to a service on a node and is issued by 'ca renew' with the
 # lifetime, key type and EKU of its profile (templates/profiles). Its id is
@@ -18,6 +18,7 @@ Usage:
   ca cert ls [--node <node>] [--service <svc>]
   ca cert show <id>
   ca cert enable <id> | ca cert disable <id>
+  ca cert revoke <id> [--reason <text>] [--remove]
 
 Profiles: $(tpl_names profiles | paste -sd' ' -)   (details: ca template show profiles <p>)
 
@@ -60,7 +61,9 @@ cert_add() {
     [[ -n "$CN" ]] || CN="$ID"
   fi
   (( ${#SANS[@]} )) || SANS=("$CN")
-  tpl_profile "$PROFILE" >/dev/null || exit "$EX_USAGE"
+  local prof
+  prof="$(tpl_profile "$PROFILE")" || exit "$EX_USAGE"
+  tpl_names_check "$prof" "$CN" "${SANS[@]}" || die "$EX_USAGE" "$TPL_NAMES_ERR"
 
   registry_require
   registry_lock
@@ -101,6 +104,83 @@ cert_rm() {
   state_write 'del(.certs[$id])' --arg id "$ID"
   [[ "$CA_JSON" == true ]] && { json_out '{ok: true, removed: $id}' --arg id "$ID"; return 0; }
   ok "Cert '$ID' removed"
+}
+
+# ── revoke ──────────────────────────────────────────────────────────────────
+# There is no CRL or OCSP (short lifetimes are the revocation). Revoking replaces the
+# cert at once with a new key made on the node, records the old serial, and with
+# --remove takes a standalone cert off the node and out of the registry altogether.
+cert_revoke() {
+  local ID REASON REMOVE
+  cli_begin "cert revoke" "Replace a cert now with a new key (and record the old serial), or --remove it entirely." "json dry-run yes"
+  cli_arg ID
+  cli_opt --id     name! ID     "Cert id"
+  cli_opt --reason str   REASON "Why (kept in the record and the audit log)"
+  cli_opt --remove bool  REMOVE "Also delete it from the node and the registry (standalone certs only)"
+  cli_example "ca cert revoke grafana --reason 'key copied to a laptop'"
+  cli_example "ca cert revoke old-api --remove --yes"
+  cli_parse "$@"
+  [[ -z "$REASON" || "$REASON" != *[[:cntrl:]]* ]] || die "$EX_USAGE" "--reason may not contain control characters"
+  registry_require
+  local c route enabled node old_serial old_until
+  c="$(_cert_get "$ID")"
+  route="$(jq -r '.route // empty' <<< "$c")" enabled="$(jq -r '.enabled != false' <<< "$c")" node="$(jq -r .node <<< "$c")"
+  [[ -z "$route" || "$REMOVE" != true ]] || die "$EX_USAGE" "Cert '$ID' belongs to route '$route': revoke it without --remove, or take its node out of the route (ca route member rm) or remove the route"
+  [[ "$enabled" == true || "$REMOVE" == true ]] || die "$EX_PRECOND" "Cert '$ID' is disabled: enable it first (ca cert enable $ID) to replace it, or use --remove"
+  old_serial="$(state_query '.certs[$id].serial // ""' --arg id "$ID")"
+  old_until="$(state_query '.certs[$id].not_after // ""' --arg id "$ID")"
+
+  say ""
+  say "  Revoke $ID ($node$([[ -n "$route" ]] && echo ", route $route"))"
+  say "    old serial:  ${old_serial:-none issued yet}${old_until:+  (valid until $old_until)}"
+  if [[ "$REMOVE" == true ]]; then
+    say "    then:        delete its files on $node and remove it from the registry"
+  else
+    say "    then:        issue a new cert with a new key on $node, right now"
+  fi
+  [[ -z "$old_serial" ]] || say "    note:        there is no revocation list, so the old certificate stays valid until it expires; anyone holding its key can use it until then"
+  say ""
+  if [[ "$CA_DRY_RUN" == true ]]; then say "[dry-run] nothing changed"; return 0; fi
+  confirm "Revoke $ID?" || { say "Aborted."; return 0; }
+
+  local rc=0 replaced=false removed=false new_serial=""
+  if [[ "$REMOVE" == true ]]; then
+    if node_is_agent "$node"; then
+      agent_call "$node" remove "$ID" >/dev/null && removed=true || { err "Could not delete $ID on $node — remove /etc/certs/$ID.* there by hand"; rc=$EX_FAIL; }
+    else
+      warn "$node runs no agent: delete its files for $ID by hand (ca node upgrade $node installs the agent)"
+    fi
+    registry_lock
+    registry_write '.certs |= map(select(.id != $id))' --arg id "$ID"
+    state_write 'del(.certs[$id])' --arg id "$ID"
+  else
+    local rflags=()
+    [[ "$CA_QUIET" == true ]] && rflags+=(-q)
+    set +e
+    "$CA_CODE_DIR/ca" renew --cert "$ID" ${rflags[@]+"${rflags[@]}"} >&2
+    rc=$?
+    set -e
+    new_serial="$(state_query '.certs[$id].serial // ""' --arg id "$ID")"
+    [[ $rc -eq 0 && -n "$new_serial" && "$new_serial" != "$old_serial" ]] && replaced=true
+  fi
+
+  [[ -z "$old_serial" ]] || state_write '.revoked = ((.revoked // []) + [{id: $id, serial: $s, not_after: (if $u == "" then null else $u end),
+      at: $ts, reason: (if $r == "" then null else $r end), replaced_by: (if $n == "" then null else $n end), removed: $rm}])' \
+      --arg id "$ID" --arg s "$old_serial" --arg u "$old_until" --arg ts "$(now_utc)" --arg r "$REASON" \
+      --arg n "$([[ "$replaced" == true ]] && echo "$new_serial")" --argjson rm "$removed"
+
+  if [[ "$CA_JSON" == true ]]; then
+    json_out '{ok: ($rc == 0), id: $id, old_serial: (if $s == "" then null else $s end), new_serial: (if $n == "" then null else $n end),
+               replaced: $rep, removed: $rm, old_valid_until: (if $u == "" then null else $u end)}' \
+      --argjson rc "$rc" --arg id "$ID" --arg s "$old_serial" --arg n "$new_serial" --argjson rep "$replaced" --argjson rm "$removed" --arg u "$old_until"
+  elif [[ "$REMOVE" == true ]]; then
+    (( rc == 0 )) && ok "Cert '$ID' revoked and removed"
+  elif [[ "$replaced" == true ]]; then
+    ok "Cert '$ID' replaced: serial $new_serial (new key on $node)${old_serial:+; the old one ($old_serial) expires $old_until}"
+  else
+    err "Cert '$ID' was NOT replaced — the renewal above failed; the old cert is still in use"
+  fi
+  return "$rc"
 }
 
 _cert_set_enabled() {
@@ -177,6 +257,8 @@ cert_show() {
   c="$(_cert_get "$ID")"
   profile="$(tpl_profile "$(jq -r .profile <<< "$c")" 2>/dev/null || echo null)"
   state="$(state_query '.certs[$id] // null' -c --arg id "$ID")"
+  local revs
+  revs="$(state_query '[(.revoked // [])[] | select(.id == $id)]' -c --arg id "$ID")"
   [[ -f "$CA_CONF" ]] && core_load_config 2>/dev/null || true
   file="${LOCAL_CERT_DIR:-}/$ID.crt"
   if [[ -n "${LOCAL_CERT_DIR:-}" && -r "$file" ]]; then
@@ -185,11 +267,11 @@ cert_show() {
   fi
 
   if [[ "$CA_JSON" == true ]]; then
-    json_out '$c + {profile_detail: $p, state: $st, issued_file: (if $f == "" then null else $f end)}' \
-      --argjson c "$c" --argjson p "$profile" --argjson st "$state" --arg f "${issued:+$file}"
+    json_out '$c + {profile_detail: $p, state: $st, revocations: $rv, issued_file: (if $f == "" then null else $f end)}' \
+      --argjson c "$c" --argjson p "$profile" --argjson st "$state" --argjson rv "$revs" --arg f "${issued:+$file}"
     return 0
   fi
-  jq -r --argjson p "$profile" --argjson st "$state" '
+  jq -r --argjson p "$profile" --argjson st "$state" --argjson rv "$revs" '
     "  \(.id)\(if .enabled then "" else "  (disabled)" end)",
     "  node/service: \(.node) → \(.service)",
     "  type:         \(.type)    cn: \(.cn)",
@@ -201,7 +283,8 @@ cert_show() {
     "  last success: \($st.last_success // "never")",
     "  last attempt: \($st.last_attempt // "never")",
     (if ($st.last_error // null) != null then "  last error:   \($st.last_error)  (\($st.failures) consecutive)" else empty end),
-    (if ($st.serial // null) != null then "  serial:       \($st.serial)", "  valid:        \($st.not_before) → \($st.not_after)" else empty end)
+    (if ($st.serial // null) != null then "  serial:       \($st.serial)", "  valid:        \($st.not_before) → \($st.not_after)" else empty end),
+    ($rv[] | "  revoked:      \(.serial) at \(.at)\(if .reason then " — \(.reason)" else "" end)\(if .not_after then " (valid until \(.not_after))" else "" end)")
   ' <<< "$c"
   [[ -n "$issued" ]] && { say ""; say "  issued file ($file):"; say "$issued"; }
   return 0

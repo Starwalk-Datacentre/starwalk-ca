@@ -30,7 +30,7 @@ agent_call() {
   errf="$(mktemp "$CA_RUN_DIR/agent-err.XXXXXX")"
   # only payload verbs read stdin; the others must not swallow the caller's input
   case "${1:-}" in
-    stage|trust|self-update) out="$(node_ssh "$node" "$(ca_epoch) $*" 2>"$errf")" || rc=$? ;;
+    stage|trust|self-update|config) out="$(node_ssh "$node" "$(ca_epoch) $*" 2>"$errf")" || rc=$? ;;
     *)                       out="$(node_ssh "$node" "$(ca_epoch) $*" </dev/null 2>"$errf")" || rc=$? ;;
   esac
   sshmsg="$(grep -v '^[[:space:]]*$' "$errf" | tail -1 || true)"
@@ -74,21 +74,53 @@ agent_hello() {
   grep '^AGENT|' <<< "$out" | jq -Rn '[inputs | split("|") | {(.[1]): .[2]}] | add'
 }
 
+# agent_template_files — the service templates that travel with the agent, one path per line:
+# the shipped ones, each replaced by a control-plane override of the same name, plus
+# override-only ones. (A node's own /etc/ca-agent/services/ still wins over all of them.)
+agent_template_files() {
+  local f name
+  for f in "$CA_CODE_DIR"/templates/services/*.conf "$CA_TEMPLATE_DIR"/services/*.conf; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f")"
+    if [[ "$f" == "$CA_CODE_DIR"/* && -f "$CA_TEMPLATE_DIR/services/$name" ]]; then continue; fi
+    printf '%s\n' "$f"
+  done
+}
+
+# agent_release — what a node should run: the agent's own version (node/AGENT_VERSION, which
+# is independent of the control plane's) and a short hash of everything in the bundle, so a
+# changed template (shipped or overridden here) also shows as an update, and nothing else does.
+agent_release() {
+  if [[ -n "${_AGENT_RELEASE:-}" ]]; then printf '%s\n' "$_AGENT_RELEASE"; return 0; fi
+  local base f hash
+  base="$(tr -d '[:space:]' < "$CA_CODE_DIR/node/AGENT_VERSION" 2>/dev/null)"
+  [[ -n "$base" ]] || base="$CA_VERSION"
+  hash="$( { for f in "$CA_CODE_DIR/node/agent/ca-agent" "$CA_CODE_DIR/node/agent/ca-agent-priv" \
+                      "$CA_CODE_DIR/node/agent/install-agent.sh" "$CA_CODE_DIR/lib/remote/activate.sh"; do
+                printf '%s\n' "${f##*/}"; cat "$f"; done
+              while IFS= read -r f; do printf '%s\n' "${f##*/}"; cat "$f"; done < <(agent_template_files)
+            } | { sha256sum 2>/dev/null || cksum; } | cut -c1-8)"
+  _AGENT_RELEASE="$base+$hash"
+  printf '%s\n' "$_AGENT_RELEASE"
+}
+
 # agent_bundle — path to a self-installing agent bundle for this release
 # (install-agent.sh with the agent files embedded as base64 tar.gz)
 agent_bundle() {
   if [[ -n "${_AGENT_BUNDLE:-}" && -f "$_AGENT_BUNDLE" ]]; then printf '%s\n' "$_AGENT_BUNDLE"; return 0; fi
-  local stage out
+  local stage out rel f
+  rel="$(agent_release)"
   mkdir -p "$CA_RUN_DIR"
   stage="$(mktemp -d "$CA_RUN_DIR/agent.XXXXXX")"
-  out="$CA_RUN_DIR/agent-bundle-$CA_VERSION.sh"
+  out="$CA_RUN_DIR/agent-bundle-$rel.sh"
   mkdir -p "$stage/templates/services"
   cp "$CA_CODE_DIR/node/agent/ca-agent" "$CA_CODE_DIR/node/agent/ca-agent-priv" "$CA_CODE_DIR/lib/remote/activate.sh" "$stage/"
-  cp "$CA_CODE_DIR"/templates/services/*.conf "$stage/templates/services/"
-  printf '%s\n' "$CA_VERSION" > "$stage/VERSION"
+  while IFS= read -r f; do cp "$f" "$stage/templates/services/"; done < <(agent_template_files)
+  printf '%s\n' "$rel" > "$stage/VERSION"
   {
     echo '#!/bin/bash'
-    echo "# ca-agent $CA_VERSION bundle — built by ca on $(now_utc)"
+    echo "# ca-agent $rel bundle — built by ca $CA_VERSION on $(now_utc)"
+    echo "#   on the node, as root:  bash <this file>      (updates the agent; keys and config stay)"
     echo "_ca_payload() { base64 -d <<'__CA_AGENT_PAYLOAD__'"
     tar -czf - -C "$stage" . | base64
     echo '__CA_AGENT_PAYLOAD__'

@@ -1,5 +1,5 @@
 #!/bin/bash
-# commands/node.sh — ca node add | rm | ls | show | pin
+# commands/node.sh — ca node add | rm | ls | show | pin | upgrade | bundle
 
 node_usage() {
   cat <<USAGE_EOF
@@ -12,6 +12,7 @@ Usage:
   ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]
   ca node pin --all
   ca node upgrade <name> | --all
+  ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update
 
 Run 'ca node <verb> --help' for flags.
 
@@ -173,7 +174,7 @@ node_add() {
   Enrolled:    $ts
 
   Next — add a service and a route:
-  ca service add nginx --node $NAME --reload 'sudo /usr/bin/systemctl reload nginx'
+  ca service add nginx --node $NAME
   ca route add <route> --domain <domain> --outreach <node> --app $NAME --app-ip $IP
 ════════════════════════════════════════════════════════
 SUMMARY
@@ -399,6 +400,19 @@ node_pin() {
   (( failed == 0 ))
 }
 
+# ── node bundle ─────────────────────────────────────────────────────────────
+# The agent as one self-installing script, for nodes that do not allow self-update.
+node_bundle() {
+  cli_begin "node bundle" "Print the node agent as a self-installing script (for nodes that refuse self-update)." ""
+  cli_example "ca node bundle > agent.sh && scp agent.sh web-01: && ssh web-01 sudo bash agent.sh"
+  cli_parse "$@"
+  local b
+  b="$(agent_bundle)"
+  [[ -t 1 ]] && die "$EX_USAGE" "Redirect it to a file: ca node bundle > agent.sh"
+  cat "$b"
+  info "agent $(agent_release): copy it to the node and run 'sudo bash <file>' there; keys and config stay" >&2
+}
+
 # ── node upgrade ────────────────────────────────────────────────────────────
 # Legacy node (pre-agent): uses the old broad sudo rules one last time to
 # install the agent, force the CA key to it and delete those rules. Agent
@@ -429,13 +443,13 @@ node_upgrade() {
   local p a b c
   for p in ${plan[@]+"${plan[@]}"}; do
     IFS='|' read -r a b c <<< "$p"
-    if [[ "$b" == install ]]; then say "  $a: install agent $CA_VERSION, force the CA key to it, remove sudoers cert-ssh-mgmt + cert-nginx"
-    else say "  $a: agent $c → $CA_VERSION (if the node allows self-update)"; fi
+    if [[ "$b" == install ]]; then say "  $a: install agent $(agent_release), force the CA key to it, remove sudoers cert-ssh-mgmt + cert-nginx"
+    else say "  $a: agent $c → $(agent_release) (if the node allows self-update)"; fi
   done
   say ""
   if [[ "$CA_DRY_RUN" == true ]]; then
     say "[dry-run] nothing changed"
-    [[ "$CA_JSON" == true ]] && printf '%s\n' ${plan[@]+"${plan[@]}"} | jq -Rsc --arg v "$CA_VERSION" \
+    [[ "$CA_JSON" == true ]] && printf '%s\n' ${plan[@]+"${plan[@]}"} | jq -Rsc --arg v "$(agent_release)" \
       'split("\n") | map(select(. != "") | split("|") | {node: .[0], action: .[1], from: .[2], to: $v}) | {dry_run: true, nodes: .}' | json_print
     return 0
   fi
@@ -491,9 +505,14 @@ _node_upgrade_one() {
     node_close "$n"
   else
     hello="$(agent_hello "$n")" || return 1
-    if [[ "$(jq -r .version <<< "$hello")" == "$CA_VERSION" ]]; then ok "$n: agent already at $CA_VERSION"; return 0; fi
+    if [[ "$(jq -r .version <<< "$hello")" == "$(agent_release)" ]]; then
+      # (updated by hand with 'ca node bundle', perhaps): record what runs there
+      registry_write '(.nodes[] | select(.ip == $ip and ((.ssh_port // 22) | tostring) == $port and (.cert_user // "cert") == $user)).agent = $v' \
+        --arg ip "$ip" --arg port "$port" --arg user "$user" --arg v "$(agent_release)"
+      ok "$n: agent already at $(agent_release)"; return 0
+    fi
     if [[ "$(jq -r '.self_update // "no"' <<< "$hello")" != yes ]]; then
-      err "$n: self-update is disabled on the node — re-run the node installer there, or set allow_self_update = yes in /etc/ca-agent/agent.conf"
+      err "$n: self-update is disabled on the node. Update it by hand: 'ca node bundle > agent.sh', copy agent.sh to the node, run 'sudo bash agent.sh' there, then 'ca node upgrade $n' records it (or set allow_self_update = yes in /etc/ca-agent/agent.conf)"
       return 1
     fi
     agent_call "$n" self-update < "$bundle" >/dev/null || return 1

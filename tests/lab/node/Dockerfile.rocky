@@ -1,0 +1,10 @@
+# Node on Rocky Linux 9: same shims as the Debian node (see Dockerfile).
+FROM rockylinux:9
+RUN dnf install -y -q openssh-server nginx sudo openssl procps-ng iproute tar findutils which \
+    && dnf clean all \
+    && sed -i 's/^\(\s*listen\s*\[::\]:80\)/#\1/' /etc/nginx/nginx.conf
+COPY systemctl   /usr/bin/systemctl
+COPY systemd-run /usr/bin/systemd-run
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod 755 /usr/bin/systemctl /usr/bin/systemd-run /entrypoint.sh
+CMD ["/entrypoint.sh"]

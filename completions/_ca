@@ -19,6 +19,7 @@ _ca_audit() {
     '--verb=[Only this verb (e.g. '\''renew'\'', '\''node add'\'')]:file:_files' \
     '--user=[Only this user]:file:_files' \
     '--failed[Only commands that failed]' \
+    '--all[Include the rotated files (audit.jsonl.1 …)]' \
     '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
     '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
     '*:: :'
@@ -71,6 +72,16 @@ _ca_cert_ls() {
   _arguments -s \
     '--node=[Only this node]:node:{_ca_names node}' \
     '--service=[Only this service]:name:' \
+    '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
+    '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
+    '*:: :'
+}
+
+_ca_cert_revoke() {
+  _arguments -s \
+    '--id=[Cert id]:name:' \
+    '--reason=[Why (kept in the record and the audit log)]:file:_files' \
+    '--remove[Also delete it from the node and the registry (standalone certs only)]' \
     '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
     '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
     '*:: :'
@@ -171,7 +182,8 @@ _ca_ha_sync() {
 
 _ca_init() {
   _arguments -s \
-    '--name=[CA / datacenter name shown in every certificate]:file:_files' \
+    '--name=[CA / datacenter name shown in every certificate (required, here or in --answers)]:file:_files' \
+    '--answers=[File with the answers: '\''key = value'\'' lines named like the flags (flags win)]:file:_files' \
     '--dns=[CA hostname (default: ca.<host domain> or ca.internal)]:host:' \
     '--provisioner=[Admin contact e-mail (default: admin@<dns>)]:file:_files' \
     '--passphrase-file=[File with the CA key passphrase (otherwise prompted twice)]:file:_files' \
@@ -221,6 +233,13 @@ _ca_node_add() {
     '--host-key-fp=[Expected host key fingerprint (SHA256:...) — skips the prompt]:file:_files' \
     '--cert-user=[Account the CA logs in as after enrollment]:user:' \
     '--pass=[Bootstrap password (deprecated: visible in ps and shell history)]:file:_files' \
+    '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
+    '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
+    '*:: :'
+}
+
+_ca_node_bundle() {
+  _arguments -s \
     '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
     '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
     '*:: :'
@@ -405,6 +424,7 @@ _ca_route_snippet() {
     '--role=[outreach ]:file:_files' \
     ' app (default=[]: both):' \
     '--node=[Only this member node]:node:{_ca_names node}' \
+    '--install[Write ca'\''s part (TLS settings, the app pool) as include files on the nodes and reload; the node must allow it (allow_config = yes)]' \
     '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
     '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
     '1:route:{_ca_names route}'
@@ -532,6 +552,7 @@ _ca_noun_cert() {
     'disable:Skip a cert in renewals without deleting it (for a route cert\: the whole route).'
     'enable:Include a cert in renewals again (for a route cert\: the whole route).'
     'ls:List all certs (standalone and route), with their last renewal.'
+    'revoke:Replace a cert now with a new key (and record the old serial), or --remove it entirely.'
     'rm:Remove a standalone cert. Files already on the node stay until removed by hand.'
     'show:Show a cert\: definition, profile, last renewal and the issued certificate.'
   )
@@ -541,6 +562,7 @@ _ca_noun_cert() {
     disable) shift 2 words; (( CURRENT -= 2 )); _ca_cert_disable ;;
     enable) shift 2 words; (( CURRENT -= 2 )); _ca_cert_enable ;;
     ls) shift 2 words; (( CURRENT -= 2 )); _ca_cert_ls ;;
+    revoke) shift 2 words; (( CURRENT -= 2 )); _ca_cert_revoke ;;
     rm) shift 2 words; (( CURRENT -= 2 )); _ca_cert_rm ;;
     show) shift 2 words; (( CURRENT -= 2 )); _ca_cert_show ;;
   esac
@@ -569,6 +591,7 @@ _ca_noun_ha() {
 _ca_noun_node() {
   local -a verbs=(
     'add:Enroll a node through the bootstrap window opened by the node installer.'
+    'bundle:Print the node agent as a self-installing script (for nodes that refuse self-update).'
     'ls:List enrolled nodes.'
     'pin:Pin a node'\''s SSH host key, or re-pin after a legitimate rebuild.'
     'rm:Remove a node from the registry. The node itself is not touched.'
@@ -578,6 +601,7 @@ _ca_noun_node() {
   if (( CURRENT == 3 )); then _describe -t verbs "node command" verbs; return; fi
   case "$words[3]" in
     add) shift 2 words; (( CURRENT -= 2 )); _ca_node_add ;;
+    bundle) shift 2 words; (( CURRENT -= 2 )); _ca_node_bundle ;;
     ls) shift 2 words; (( CURRENT -= 2 )); _ca_node_ls ;;
     pin) shift 2 words; (( CURRENT -= 2 )); _ca_node_pin ;;
     rm) shift 2 words; (( CURRENT -= 2 )); _ca_node_rm ;;
@@ -619,7 +643,7 @@ _ca_noun_route() {
     'member:member'
     'rm:Remove a route from the registry. Certs already on the nodes stay until they expire.'
     'show:Show one route and the certs it issues.'
-    'snippet:Render the config each node of a route needs, from the service'\''s snippet templates.'
+    'snippet:Render the config each node of a route needs, or --install ca'\''s part of it on the nodes.'
   )
   if (( CURRENT == 3 )); then _describe -t verbs "route command" verbs; return; fi
   case "$words[3]" in
@@ -688,7 +712,7 @@ _ca() {
     'completion:Print the shell completion script (bash or zsh).'
     'doctor:Check tools, config, PKI, registry, nodes, scheduling and notifications.'
     'help:Show the command overview.'
-    'init:Create the certificate authority (once, as root). Unattended with flags, interactive otherwise.'
+    'init:Create the certificate authority (once, as root). Unattended with flags or --answers, interactive otherwise.'
     'list:Overview of enrolled nodes, mTLS routes and certs (no network).'
     'metrics:Print Prometheus metrics (cert expiry, renewals, node health).'
     'migrate:Move a v0.1/0.2 install into the FHS layout (--layout), or upgrade the registry schema (--registry).'

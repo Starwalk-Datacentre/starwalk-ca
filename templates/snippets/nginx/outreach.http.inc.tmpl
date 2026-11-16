@@ -1,0 +1,8 @@
+# managed by ca — route {{route}} on {{outreach_node}}: the app pool. Include once, in http { }:  include {{include_dir}}/*.http.conf;
+{{#pool}}
+upstream {{route}}_app {
+{{#app}}
+    server {{ip}}:{{app_port}};    # {{node}}
+{{/app}}
+}
+{{/pool}}

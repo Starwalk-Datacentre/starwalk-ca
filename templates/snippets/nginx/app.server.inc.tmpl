@@ -1,0 +1,9 @@
+# managed by ca — route {{route}} on {{app_node}}: TLS and the client check. Include in your server { listen {{app_port}} ssl; … }:  include {{include_dir}}/{{route}}.server.conf;
+ssl_certificate         {{cert_dir}}/{{app_cert_file}}.crt;
+ssl_certificate_key     {{cert_dir}}/{{app_cert_file}}.key;
+ssl_client_certificate  {{cert_dir}}/{{ca_file}};
+ssl_verify_client       on;
+ssl_verify_depth        2;
+ssl_protocols           TLSv1.2 TLSv1.3;
+# only the outreach cert of this route is accepted
+if ($ssl_client_s_dn !~ "CN={{domain}}") { return 403; }
