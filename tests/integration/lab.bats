@@ -466,3 +466,10 @@ nginx -t -q && nginx -s reload'
   [ -n "$after" ]; [ "$before" != "$after" ]
   [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok client=CN=web.lab.test"* ]]
 }
+
+@test "tui: the dashboard prints as plain text from the control plane" {
+  run cpca tui --once
+  [ "$status" -eq 0 ]; [[ "$output" == *"Certs"* && "$output" == *"Nodes"* ]]
+  run cpca tui
+  [ "$status" -eq 3 ]; [[ "$output" == *"needs gum"* || "$output" == *"needs a terminal"* ]]
+}

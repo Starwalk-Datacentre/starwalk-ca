@@ -195,3 +195,77 @@ stb() { CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS" "$CA" "$@"; }
 enroll_standby() {
   "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.9 --yes "$@"
 }
+
+# ── the TUI: a scripted gum, and a ca that records what the forms would run ──
+# setup_fake_gum — gum answers from $GUM_DIR/script, one line per question, in order:
+#   choose:<text>   the first item containing <text>     choose:esc / choose:timeout
+#   many:<a,b>      items for `choose --no-limit`        input:<text>   confirm:yes|no
+# Every question is logged to $GUM_DIR/log; `gum pager` appends its stdin to $GUM_DIR/pager.
+# An exhausted script answers escape, so a screen that asks more than expected ends the TUI.
+setup_fake_gum() {
+  export GUM_DIR="$BATS_TEST_TMPDIR/gum" CA_TUI_NOTTY=1
+  mkdir -p "$GUM_DIR/bin"; : > "$GUM_DIR/script"; : > "$GUM_DIR/log"; : > "$GUM_DIR/pager"
+  cat > "$GUM_DIR/bin/gum" <<'GUM'
+#!/bin/bash
+d="$GUM_DIR"; sub="$1"; shift
+next() {
+  [[ -s "$d/script" ]] || { echo "EXHAUSTED $sub" >> "$d/log"; return 1; }
+  line="$(head -n1 "$d/script")"; tail -n +2 "$d/script" > "$d/script.t"; mv "$d/script.t" "$d/script"
+}
+case "$sub" in
+  choose)
+    header="" many=false items=()
+    while (( $# )); do case "$1" in --header) header="$2"; shift 2 ;; --height|--timeout) shift 2 ;; --no-limit) many=true; shift ;; *) items+=("$1"); shift ;; esac; done
+    printf 'choose|%s|%s\n' "$header" "$(IFS=';'; echo "${items[*]}")" >> "$d/log"
+    next || exit 130
+    case "$line" in choose:esc) exit 130 ;; choose:timeout) exit 124 ;; esac
+    want="${line#*:}"
+    if [[ "$many" == true ]]; then
+      [[ "$line" == many:* ]] || { echo "EXPECTED many, got: $line" >> "$d/log"; exit 97; }
+      IFS=, read -ra wants <<< "$want"
+    else
+      [[ "$line" == choose:* ]] || { echo "EXPECTED choose, got: $line ($header)" >> "$d/log"; exit 97; }
+      wants=("$want")
+    fi
+    for w in "${wants[@]}"; do
+      found=""
+      for i in "${items[@]}"; do [[ "$i" == *"$w"* ]] && { found="$i"; break; }; done
+      [[ -n "$found" ]] || { echo "NO ITEM '$w' in: ${items[*]} ($header)" >> "$d/log"; exit 97; }
+      printf '%s\n' "$found"
+    done ;;
+  input)
+    prompt=""; while (( $# )); do case "$1" in --prompt) prompt="$2"; shift 2 ;; --value|--placeholder|--width) shift 2 ;; *) shift ;; esac; done
+    printf 'input|%s\n' "$prompt" >> "$d/log"
+    next || exit 130
+    [[ "$line" == input:* ]] || { echo "EXPECTED input, got: $line ($prompt)" >> "$d/log"; exit 97; }
+    [[ "$line" != input:esc ]] || exit 130
+    printf '%s\n' "${line#*:}" ;;
+  confirm)
+    printf 'confirm|%s\n' "$1" >> "$d/log"
+    next || exit 130
+    [[ "$line" == confirm:* ]] || { echo "EXPECTED confirm, got: $line ($1)" >> "$d/log"; exit 97; }
+    [[ "$line" == confirm:yes ]] ;;
+  pager) cat >> "$d/pager" ;;
+  *) echo "fake gum: unsupported: $sub" >> "$d/log"; exit 98 ;;
+esac
+GUM
+  chmod +x "$GUM_DIR/bin/gum"
+  export PATH="$GUM_DIR/bin:$PATH"
+}
+gum_script() { printf '%s\n' "$@" >> "$GUM_DIR/script"; }
+gum_left() { cat "$GUM_DIR/script"; }
+
+# use_ca_recorder — the TUI's ca: reads (--json) go to the real ca, everything else is only
+# recorded in $CA_CALLS (with the content of any --pass-file, which is gone by the time the TUI ends)
+use_ca_recorder() {
+  CA_CALLS="$BATS_TEST_TMPDIR/ca.calls"; : > "$CA_CALLS"
+  cat > "$BATS_TEST_TMPDIR/ca-rec" <<REC
+#!/bin/bash
+for a in "\$@"; do [[ "\$a" == --json ]] && exec "$CA" "\$@"; done
+printf '%s\n' "\$*" >> "$CA_CALLS"
+prev=""; for a in "\$@"; do [[ "\$prev" == --pass-file ]] && printf 'passfile: %s\n' "\$(cat "\$a")" >> "$CA_CALLS"; prev="\$a"; done
+exit 0
+REC
+  chmod +x "$BATS_TEST_TMPDIR/ca-rec"
+  export CA_TUI_CA="$BATS_TEST_TMPDIR/ca-rec"
+}

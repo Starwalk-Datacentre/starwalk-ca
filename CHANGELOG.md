@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 — terminal UI
+
+- **`ca tui`**: a gum-based dashboard and menus over everything the CLI does — nodes,
+  services, certs, routes, renew, high availability, doctor, audit log, live status.
+  Run it as root (`sudo ca tui`) or as the `ca` user; it needs [gum](https://github.com/charmbracelet/gum)
+  (`apt install gum` on Debian 13, `pacman -S gum` on Arch, `brew install gum`).
+  - It is a **client of the CLI and nothing else**: it never reads registry, state or keys.
+    Lists, pick-lists and the dashboard come from `ca … --json` parsed with jq; every change is
+    an ordinary `ca …` command run in the foreground (so `ca node add` still shows the host key
+    fingerprint and asks you), confirmed first, and audited like any other. Detail views
+    (`node show`, `route snippet`, …) show the CLI's own text in a pager.
+  - The dashboard shows cert status sorted by what needs attention first, node health and
+    the problems behind them, and refreshes every 30 seconds (`--refresh N`, 0 = off).
+  - Renewing previews the plan (`--dry-run`) and asks before it issues anything; its output
+    streams live. Promoting a standby needs you to type `promote`.
+  - Node enrollment passwords go through a 0600 pass file, never argv, and the file is removed.
+  - gum's menus have no escape key: **ctrl-c goes back** (and quits from the main menu).
+  - `ca tui --once` prints the dashboard as plain text — no gum, no terminal — for `watch`,
+    scripts and monitoring.
+  - Without gum, `ca tui` prints install hints and exits 3; the CLI is unaffected.
+- `ca doctor` notes whether gum is installed (informational). Packages list gum as a suggestion.
+- Fixed while checking this live: the TUI's auto-refresh uses coreutils `timeout`, because gum 0.14's
+  own `--timeout` never fires.
+
 ## 0.8.0 — high availability, route pools
 
 - **Standby control plane.** `sudo ca ha standby add --host <standby>` enrolls one

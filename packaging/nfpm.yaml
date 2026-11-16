@@ -26,6 +26,8 @@ depends:
 recommends:
   - sshpass
   - step-cli
+suggests:
+  - gum
 
 overrides:
   deb:
