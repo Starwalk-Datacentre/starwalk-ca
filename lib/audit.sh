@@ -67,9 +67,12 @@ audit_log() {
   if [[ "$cmd" == renew ]] && state_json | jq -e '.last_run' >/dev/null 2>&1; then
     detail="$(state_json | jq -c '.last_run | {renewed, failed, halted: (.halted // 0)}')"
   fi
-  # the args go in through stdin: as jq arguments, anything starting with "--" would be read as a jq option
-  local args_json='[]'
-  (( ${#args[@]} == 0 )) || args_json="$(printf '%s\0' "${args[@]}" | jq -Rsc 'split("\u0000")[:-1]')"
+  # each arg goes in as the *value* of --arg, which jq never reads as an option (a bare
+  # "--json" would be); NUL-separated raw input is not reliable on jq 1.6
+  local args_json='[]' a2
+  for a2 in ${args[@]+"${args[@]}"}; do
+    args_json="$(jq -c --arg a "$a2" '. + [$a]' <<< "$args_json")"
+  done
   _audit_who
   mkdir -p "$(dirname "$file")" 2>/dev/null || true
   _audit_rotate "$file"

@@ -24,7 +24,8 @@
 - **The audit log rotates** at `CA_AUDIT_MAX_BYTES` (5 MiB), keeping `CA_AUDIT_KEEP` (5) old
   files; `ca audit --all` reads them too.
 - Fixed: on jq 1.6 (RHEL/Rocky 9, Ubuntu 22.04) every command that expands routes failed
-  (`$as` is a keyword there). CI now runs the unit tests on jq 1.6 too.
+  (`$as` is a keyword there), and the audit log recorded command arguments wrongly. CI now
+  runs the unit tests on jq 1.6 too.
 - Fixed: packages did not ship `completions/` next to the code, so `ca completion` failed.
 - Tests: Rocky 9 and Arch nodes in the docker lab; the `.deb` and `.rpm` are installed, used
   (`ca init --answers`) and removed in clean Debian and Rocky containers in CI.
