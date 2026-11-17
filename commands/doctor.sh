@@ -318,7 +318,7 @@ _doctor_nodes() {
     skew="$(jq -r --argjson t0 "$t0" --argjson t1 "$t1" '(.time | tonumber) - (($t0 + $t1) / 2) | round' <<< "$hello")"
     state_node_seen "$n" true "" "$skew"
     _dr Nodes ok "$n.reach" "$n: agent $ver answers (epoch $epoch)"
-    [[ "$ver" == "$CA_VERSION" ]] || _dr Nodes info "$n.version" "$n: agent $ver, this release is $CA_VERSION" "ca node upgrade $n"
+    [[ "$ver" == "$(agent_release)" ]] || _dr Nodes info "$n.version" "$n: agent $ver, this control plane ships $(agent_release)" "ca node upgrade $n"
     if (( ${skew#-} > 300 )); then _dr Nodes fail "$n.clock" "$n: clock is ${skew}s off" "fix time sync on the node — short-lived certs fail on skewed clocks"
     elif (( ${skew#-} > 60 )); then _dr Nodes warn "$n.clock" "$n: clock is ${skew}s off" "check chrony/timesyncd on the node"
     else _dr Nodes ok "$n.clock" "$n: clock within ${skew}s"; fi

@@ -207,7 +207,7 @@ _status_join_live() {
 
 # _status_drift <classified> <nodes> <registry-cert-ids> — the drift list
 _status_drift() {
-  jq -nc --argjson certs "$1" --argjson nodes "$2" --argjson ids "$3" --arg ver "$CA_VERSION" '
+  jq -nc --argjson certs "$1" --argjson nodes "$2" --argjson ids "$3" --arg ver "$(agent_release)" '
     def d($type; $sev; $node; $cert; $detail):
       {type: $type, severity: $sev, node: $node, cert: $cert, detail: $detail};
     [ $nodes[] | . as $n |

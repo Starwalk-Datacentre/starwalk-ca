@@ -10,9 +10,10 @@
 #   5. ca-renew.timer enabled (every 15 minutes; renews only what is due)
 
 cmd_init() {
-  local NAME DNS PROVISIONER PASS_FILE PASS_STORE KEEP_ROOT NO_TIMER RENEW_AT
-  cli_begin "init" "Create the certificate authority (once, as root). Unattended with flags, interactive otherwise." "json yes"
-  cli_opt --name             str!  NAME        "CA / datacenter name shown in every certificate"
+  local NAME DNS PROVISIONER PASS_FILE PASS_STORE KEEP_ROOT NO_TIMER RENEW_AT ANSWERS
+  cli_begin "init" "Create the certificate authority (once, as root). Unattended with flags or --answers, interactive otherwise." "json yes"
+  cli_opt --name             str   NAME        "CA / datacenter name shown in every certificate (required, here or in --answers)"
+  cli_opt --answers          str   ANSWERS     "File with the answers: 'key = value' lines named like the flags (flags win)"
   cli_opt --dns              host  DNS         "CA hostname (default: ca.<host domain> or ca.internal)"
   cli_opt --provisioner      str   PROVISIONER "Admin contact e-mail (default: admin@<dns>)"
   cli_opt --passphrase-file  str   PASS_FILE   "File with the CA key passphrase (otherwise prompted twice)"
@@ -22,7 +23,10 @@ cmd_init() {
   cli_opt --no-timer         bool  NO_TIMER    "Do not enable ca-renew.timer"
   cli_example "sudo ca init --name 'Starwalk Datacentre'"
   cli_example "sudo ca init --name 'Lab CA' --dns ca.lab.internal --passphrase-file /root/ca.pass --yes"
+  cli_example "sudo ca init --answers /root/ca-init.conf --yes"
   cli_parse "$@"
+  [[ -z "$ANSWERS" ]] || _init_answers "$ANSWERS"
+  [[ -n "$NAME" ]] || _cli_usage_error "--name is required (or 'name = ...' in --answers)"
 
   [[ "$PASS_STORE" =~ ^(auto|systemd-creds|file)$ ]] || die "$EX_USAGE" "--passphrase-store must be auto, systemd-creds or file"
   [[ -z "$RENEW_AT" ]] || warn "--renew-at is ignored: ca-renew.timer now runs every 15 minutes and renews only certs inside their renewal window"
@@ -217,4 +221,43 @@ _init_credential_dropin() {
 [Service]
 LoadCredentialEncrypted=ca-pass:$CA_CREDSTORE
 DROPIN
+}
+
+# _init_answers <file> — fill what no flag set from a 'key = value' file. Parsed, never sourced.
+#   name = Example Datacentre          dns = ca.example.internal      provisioner = pki@example.com
+#   passphrase-file = /root/ca.pass    passphrase-store = systemd-creds
+#   no-timer = no                      keep-plaintext-root = no
+_init_answers() {
+  local file="$1" line n=0 key val
+  [[ -r "$file" ]] || die "$EX_USAGE" "Cannot read --answers $file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ "$line" =~ ^[[:space:]]*([a-z-]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || die "$EX_USAGE" "$file:$n: expected 'key = value'"
+    key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+    [[ "$val" != *[[:cntrl:]]* ]] || die "$EX_USAGE" "$file:$n: control characters in '$key'"
+    case "$key" in
+      name)                [[ -n "$NAME" ]]        || NAME="$val" ;;
+      dns)                 [[ -n "$DNS" ]]         || DNS="$val" ;;
+      provisioner)         [[ -n "$PROVISIONER" ]] || PROVISIONER="$val" ;;
+      passphrase-file)     [[ -n "$PASS_FILE" ]]   || PASS_FILE="$val" ;;
+      passphrase-store)    [[ "$PASS_STORE" != auto ]] || PASS_STORE="$val" ;;
+      no-timer)            _init_yes "$val" "$file:$n" && NO_TIMER=true ;;
+      keep-plaintext-root) _init_yes "$val" "$file:$n" && KEEP_ROOT=true ;;
+      *) die "$EX_USAGE" "$file:$n: unknown key '$key' (name, dns, provisioner, passphrase-file, passphrase-store, no-timer, keep-plaintext-root)" ;;
+    esac
+  done < "$file"
+  [[ -z "$DNS" ]] || valid_host "$DNS" || die "$EX_USAGE" "$file: dns '$DNS' is not a valid hostname"
+  return 0
+}
+
+_init_yes() {
+  case "${1,,}" in
+    yes|true|1|on) return 0 ;;
+    no|false|0|off|"") return 1 ;;
+    *) die "$EX_USAGE" "$2: expected yes or no, got '$1'" ;;
+  esac
 }

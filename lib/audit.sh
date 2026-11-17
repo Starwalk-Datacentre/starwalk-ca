@@ -6,7 +6,12 @@
 # Every command that can change something is recorded (reads, --dry-run and
 # --help are not); `ca audit` reads it back. The file is only ever appended to by
 # ca. For tamper resistance against a local admin, make it append-only at the
-# file system level:  chattr +a /var/lib/ca/audit.jsonl  (then rotate with care).
+# file system level:  chattr +a /var/lib/ca/audit.jsonl  (ca then cannot rotate it: rotation
+# is skipped with a warning, and the file keeps growing).
+#
+# Rotation: once the file passes CA_AUDIT_MAX_BYTES (default 5 MiB) it becomes audit.jsonl.1,
+# the older ones move up, and CA_AUDIT_KEEP (default 5) of them are kept. `ca audit --all`
+# reads them too.
 
 [[ -n "${_CA_AUDIT_LOADED:-}" ]] && return 0
 _CA_AUDIT_LOADED=1
@@ -29,7 +34,9 @@ audit_wanted() {
   [[ "$cmd" == ha && " standby adopt promote " != *" $v1 "* ]] && return 1
   case "$cmd" in
     node|service|cert|route|pki|trust|notify)
-      [[ -z "$v1" || "$AUDIT_READ_VERBS" == *" $v1 "* ]] && return 1 ;;
+      # a read verb is a read, except 'route snippet --install', which changes the nodes
+      [[ -z "$v1" ]] && return 1
+      [[ "$AUDIT_READ_VERBS" == *" $v1 "* && " $* " != *" --install "* ]] && return 1 ;;
   esac
   return 0
 }
@@ -60,11 +67,15 @@ audit_log() {
   if [[ "$cmd" == renew ]] && state_json | jq -e '.last_run' >/dev/null 2>&1; then
     detail="$(state_json | jq -c '.last_run | {renewed, failed, halted: (.halted // 0)}')"
   fi
-  # the args go in through stdin: as jq arguments, anything starting with "--" would be read as a jq option
-  local args_json='[]'
-  (( ${#args[@]} == 0 )) || args_json="$(printf '%s\0' "${args[@]}" | jq -Rsc 'split("\u0000")[:-1]')"
+  # each arg goes in as the *value* of --arg, which jq never reads as an option (a bare
+  # "--json" would be); NUL-separated raw input is not reliable on jq 1.6
+  local args_json='[]' a2
+  for a2 in ${args[@]+"${args[@]}"}; do
+    args_json="$(jq -c --arg a "$a2" '. + [$a]' <<< "$args_json")"
+  done
   _audit_who
   mkdir -p "$(dirname "$file")" 2>/dev/null || true
+  _audit_rotate "$file"
   local existed=false; [[ -e "$file" ]] && existed=true
   jq -nc --arg ts "$(now_utc)" --arg u "$AUDIT_USER" --arg via "$AUDIT_VIA" --arg v "$verb" --argjson rc "$rc" \
         --arg ver "$CA_VERSION" --argjson detail "$detail" \
@@ -78,5 +89,36 @@ audit_log() {
     chown "$CA_USER:$CA_USER" "$file" 2>/dev/null || true
   fi
   chmod 600 "$file" 2>/dev/null || true
+  return 0
+}
+
+# audit_files — the log's files, oldest first (rotated ones, then the current one)
+audit_files() {
+  local file="${CA_AUDIT_FILE:-$CA_DATA_DIR/audit.jsonl}" keep="${CA_AUDIT_KEEP:-5}" i
+  [[ "$keep" =~ ^[0-9]+$ ]] || keep=5
+  for (( i = keep; i >= 1; i-- )); do [[ -r "$file.$i" ]] && printf '%s\n' "$file.$i"; done
+  [[ -r "$file" ]] && printf '%s\n' "$file"
+  return 0
+}
+
+# _audit_rotate <file> — shift the log once it is too big; never fails the caller
+_audit_rotate() {
+  local file="$1" max="${CA_AUDIT_MAX_BYTES:-5242880}" keep="${CA_AUDIT_KEEP:-5}" size i fd
+  [[ "$max" =~ ^[0-9]+$ && "$keep" =~ ^[0-9]+$ ]] || return 0
+  (( keep >= 1 )) || return 0
+  [[ -f "$file" ]] || return 0
+  size="$(stat -c %s "$file" 2>/dev/null || wc -c < "$file")"
+  (( size >= max )) || return 0
+  # one rotation at a time; whoever does not get the lock just appends
+  { exec {fd}>"$file.lock" && flock -n "$fd"; } 2>/dev/null || return 0
+  size="$(stat -c %s "$file" 2>/dev/null || wc -c < "$file")"
+  if (( size >= max )); then
+    rm -f -- "$file.$keep" 2>/dev/null
+    for (( i = keep - 1; i >= 1; i-- )); do
+      [[ -f "$file.$i" ]] && mv -f -- "$file.$i" "$file.$((i + 1))" 2>/dev/null
+    done
+    mv -f -- "$file" "$file.1" 2>/dev/null || warn "audit: could not rotate $file (append-only?) — it keeps growing"
+  fi
+  exec {fd}>&-
   return 0
 }

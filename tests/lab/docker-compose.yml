@@ -1,4 +1,4 @@
-# tests/lab — a control plane and two nodes on a private network, plus a second
+# tests/lab — a control plane and four nodes (Debian ×2, Rocky 9, Arch) on a private network, plus a second
 # control plane (cp2) that the HA scenario enrolls as the standby.
 # The repo is mounted read-only at /src in every container; the tests run the
 # real install.sh on cp and the real node/install.sh on each node.
@@ -28,6 +28,18 @@ services:
     hostname: node2
     volumes: ["../..:/src:ro"]
     networks: { lab: { ipv4_address: 172.30.0.12 } }
+
+  node3:
+    build: { context: ./node, dockerfile: Dockerfile.rocky }
+    hostname: node3
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.14 } }
+
+  node4:
+    build: { context: ./node, dockerfile: Dockerfile.arch }
+    hostname: node4
+    volumes: ["../..:/src:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.15 } }
 
   cp2:
     build: ./cp2

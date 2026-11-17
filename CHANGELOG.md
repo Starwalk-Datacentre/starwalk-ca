@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.1.0 — the rest of the plan
+
+- **`ca cert revoke <id>`** replaces a cert at once with a new key made on the node and
+  records the old serial (`ca cert show` lists it). There is still no CRL: the old cert stays
+  valid until it expires, and the command says so. `--remove` also deletes a standalone cert
+  from the node and the registry.
+- **`san_patterns` in cert profiles**: which names a profile may sign (`*.internal`,
+  `10.0.0.0/8`, exact names). Checked when a cert or route is added and again at signing time,
+  whatever the registry says.
+- **`ca route snippet <route> --install`** keeps ca's part of the nginx config on the nodes:
+  the TLS settings and the app pool, as include files in the service's `include_dir`
+  (`/etc/nginx/ca`), validated, reloaded and rolled back on failure. You include them once;
+  re-running after a pool change updates them. Nodes must opt in with `allow_config = yes`
+  in `/etc/ca-agent/agent.conf` (new agent verb `config`). HAProxy keeps paste mode.
+- **The node agent has its own version** (`node/AGENT_VERSION`) plus a hash of what it
+  carries, so `status`/`doctor` report "agent outdated" only when what a node would receive
+  changed — no longer on every control-plane release. Control-plane service template
+  overrides now travel with the agent.
+- **`ca node bundle > agent.sh`**: the agent as one self-installing script, for nodes that do
+  not allow self-update (`sudo bash agent.sh` there).
+- **`ca init --answers <file>`** for unattended setup (`key = value`, named like the flags).
+- **The audit log rotates** at `CA_AUDIT_MAX_BYTES` (5 MiB), keeping `CA_AUDIT_KEEP` (5) old
+  files; `ca audit --all` reads them too.
+- Fixed: on jq 1.6 (RHEL/Rocky 9, Ubuntu 22.04) every command that expands routes failed
+  (`$as` is a keyword there), and the audit log recorded command arguments wrongly. CI now
+  runs the unit tests on jq 1.6 too.
+- Fixed: packages did not ship `completions/` next to the code, so `ca completion` failed.
+- Tests: Rocky 9 and Arch nodes in the docker lab; the `.deb` and `.rpm` are installed, used
+  (`ca init --answers`) and removed in clean Debian and Rocky containers in CI.
+
 ## 1.0.0 — ready for others to run
 
 - **Documentation**: a real README (what it is, install, quick start, day-to-day) and

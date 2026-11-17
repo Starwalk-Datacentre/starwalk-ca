@@ -16,6 +16,9 @@
 #   rollback <svc> <tpl> <id>...  put the previous (.prev) files back and reload
 #   remove <id>                   delete a cert's files
 #   inventory [<svc>...]          certs on disk and service states
+#   config <svc> <tpl> <name>     stdin: a config file for the service's include_dir (from the node's
+#                                 template); validate, reload, health, rollback on failure.
+#                                 Only if allow_config = yes in /etc/ca-agent/agent.conf
 #   self-update                   stdin: agent bundle (only if allowed in /etc/ca-agent/agent.conf)
 #
 # Epoch fencing: every request carries the control plane's epoch. A request
@@ -214,6 +217,37 @@ case "$verb" in
     done
     echo "TIME|$now"
     echo "END"
+    ;;
+
+  config)
+    svc="${args[0]:-}" tpl="${args[1]:-}" name="${args[2]:-}"
+    { valid_name "$svc" && valid_name "$tpl"; } || reply_err "bad service/template name" 64
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.conf$ && "$name" != *..* ]] || reply_err "bad config file name" 64
+    [[ "$(conf_get "$CONF_DIR/agent.conf" allow_config || echo no)" == yes ]] \
+      || reply_err "installing config is disabled on this node (set allow_config = yes in /etc/ca-agent/agent.conf)" 3
+    f="$(tpl_file "$svc" "$tpl")" || reply_err "no service template for '$svc' ('$tpl') on this node" 3
+    staged="$STAGING/config-$name"
+    read_stdin "$staged" || reply_err "no config on stdin"
+    if tr -d '\n\t' < "$staged" | LC_ALL=C grep -q '[[:cntrl:]]'; then rm -f -- "$staged"; reply_err "config must be plain text" 64; fi
+    priv() { if [[ -n "$ROOT" ]]; then bash "$PRIV" "$@"; else sudo -n "$PRIV" "$@"; fi; }
+    out="$(priv config-install "$svc" "$tpl" "$name" "$staged" 2>&1)"; rc=$?
+    rm -f -- "$staged"
+    (( rc == 0 )) || reply_err "$(tail -1 <<< "$out")" "$rc"
+    if [[ "$out" == UNCHANGED* ]]; then echo "CONFIG|$name|unchanged|${out#UNCHANGED|}"; echo "OK"; exit 0; fi
+    IFS='|' read -r _ target state <<< "$out"
+    undo() { priv config-restore "$svc" "$tpl" "$name" >/dev/null 2>&1; [[ "${1:-}" == reload ]] && priv reload "$svc" "$tpl" >/dev/null 2>&1; }
+    vout="$(priv validate "$svc" "$tpl" 2>&1)"; rc=$?
+    if (( rc != 0 && rc != 125 )); then undo; reply_err "validate failed, previous config restored: $(tail -1 <<< "$vout")"; fi
+    rout="$(priv reload "$svc" "$tpl" 2>&1)" || { undo reload; reply_err "reload failed, previous config restored: $(tail -1 <<< "$rout")"; }
+    health="$(conf_get "$f" health || true)"
+    if [[ -n "$health" ]]; then
+      read -ra w <<< "$health"
+      ok=false
+      for _ in 1 2 3; do sleep 1; if hout="$("${w[@]}" 2>&1)"; then ok=true; break; fi; done
+      [[ "$ok" == true ]] || { undo reload; reply_err "health check failed, previous config restored: $(tail -1 <<< "${hout:-$health}")"; }
+    fi
+    echo "CONFIG|$name|$state|$target"
+    echo "OK"
     ;;
 
   self-update)

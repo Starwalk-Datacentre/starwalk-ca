@@ -53,6 +53,7 @@ default_port = 8443
 | `key_mode`, `cert_mode` | File modes, octal |
 | `owner`, `group` | Optional: who owns the key (for services that drop privileges, e.g. `postgres`) |
 | `default_port` | The app port a route uses when this service terminates mTLS |
+| `include_dir` | Where `ca route snippet --install` puts the files it manages (nginx: `/etc/nginx/ca`) |
 | `description` | Shown by `ca template ls` |
 
 Shipped: `nginx`, `haproxy`, `caddy`, `envoy`, `postgres`, `generic`.
@@ -93,6 +94,7 @@ eku          = auto
 | `renew_before` | `ca renew --due` renews once less than this is left. The gap between this and the timer interval (15 min) is how long the control plane may be down before anything expires: 56h for `default` |
 | `key_type` | `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `ed25519` (the key is made on the node) |
 | `eku` | `server`, `client`, `both`, or `auto` (from the cert's `--type`) |
+| `san_patterns` | Optional: the only names this profile may sign, comma separated. `*.example.com` (any name below it, not the domain itself), an exact name, an IPv4 address or block (`10.0.0.0/8`), an IPv6 address. Checked when a cert or route is added **and again when signing**. Empty: anything |
 
 Shipped: `default` (7d / 56h), `mtls-short` (24h / 8h), `long` (see `ca template show profiles long`).
 Choose one per cert (`ca cert add … --profile mtls-short`) or per route (`ca route add … --profile …`).
@@ -127,3 +129,22 @@ Every placeholder must have a value, and values may not contain whitespace, quot
 
 To support another proxy, add `/etc/ca/templates/snippets/<service>/outreach.tmpl` and
 `app.tmpl`; routes whose `--service` is that name will use them.
+
+### Installing ca's part on the nodes (`--install`)
+
+Pasted snippets go stale when a pool changes. With `ca route snippet <route> --install`, ca
+writes only **its** part as include files on each member, and you include them once:
+
+| File (nginx) | Context | Holds |
+|---|---|---|
+| `/etc/nginx/ca/<route>.http.conf` | `http { include /etc/nginx/ca/*.http.conf; }` | the `upstream` for an app pool (a comment when there is one app) |
+| `/etc/nginx/ca/<route>.proxy.conf` | inside the outreach `location` that proxies | `proxy_pass` and every `proxy_ssl_*` setting |
+| `/etc/nginx/ca/<route>.server.conf` | inside the app's `server { listen <port> ssl; … }` | `ssl_certificate*`, client verification and the CN check |
+
+Each file is validated, the service reloaded and health-checked; any failure puts the
+previous file back. Unchanged files are left alone, so re-running is cheap: do it after
+`ca route member add|rm`. The node decides where the files go (`include_dir` in its service
+template) and must allow it: change `allow_config` to `yes` in `/etc/ca-agent/agent.conf` (the agent reads the first line for a key, so edit that line rather than appending another).
+
+The files come from `snippets/<service>/<role>.<part>.inc.tmpl` (the part becomes
+`<route>.<part>.conf`); a service without them (HAProxy) stays paste-only.

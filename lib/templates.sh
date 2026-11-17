@@ -14,8 +14,10 @@
 _CA_TEMPLATES_LOADED=1
 
 TPL_SAFE_VALUE='^[A-Za-z0-9 ._:/=,@+-]*$'
-TPL_SERVICE_KEYS=" description validate reload health format owner group key_mode cert_mode default_port "
-TPL_PROFILE_KEYS=" description lifetime renew_before key_type eku "
+TPL_SERVICE_KEYS=" description validate reload health format owner group key_mode cert_mode default_port include_dir "
+TPL_PROFILE_KEYS=" description lifetime renew_before key_type eku san_patterns "
+# san_patterns may also hold "*" (wildcard patterns); nothing else is widened
+TPL_PATTERN_VALUE='^[A-Za-z0-9 ._:/,*-]*$'
 
 # tpl_path <kind> <name> — path of the template, override first; fails if none
 tpl_path() {
@@ -57,6 +59,8 @@ tpl_conf_json() {
     [[ "$allowed" == *" $key "* ]] || { err "$file:$n: unknown key '$key'"; return 1; }
     if [[ "$key" == description ]]; then
       [[ "$val" != *[[:cntrl:]]* ]] || { err "$file:$n: control characters in 'description'"; return 1; }
+    elif [[ "$key" == san_patterns ]]; then
+      [[ "$val" =~ $TPL_PATTERN_VALUE ]] || { err "$file:$n: unsafe characters in '$key'"; return 1; }
     else
       [[ "$val" =~ $TPL_SAFE_VALUE ]] || { err "$file:$n: unsafe characters in '$key'"; return 1; }
     fi
@@ -98,7 +102,74 @@ tpl_profile() {
     || { err "$f: key_type must be ec-p256, ec-p384, rsa-2048, rsa-3072, rsa-4096 or ed25519"; return 1; }
   jq -e '.eku | test("^(auto|server|client|both)$")' <<< "$j" >/dev/null \
     || { err "$f: eku must be auto, server, client or both"; return 1; }
-  jq -c --argjson l "$life" --argjson b "$before" '. + {lifetime_s: $l, renew_before_s: $b}' <<< "$j"
+  # san_patterns: which names this profile may sign (empty: any)
+  local raw p pats=()
+  IFS=, read -ra raw <<< "$(jq -r '.san_patterns // ""' <<< "$j")"
+  for p in ${raw[@]+"${raw[@]}"}; do
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"; p="${p,,}"
+    [[ -n "$p" ]] || continue
+    _tpl_pattern_ok "$p" || { err "$f: san_patterns: '$p' is not a name, *.domain, IPv4 address or IPv4 CIDR"; return 1; }
+    pats+=("$p")
+  done
+  jq -c --argjson l "$life" --argjson b "$before" \
+    --argjson p "$(printf '%s\n' ${pats[@]+"${pats[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))')" \
+    '. + {lifetime_s: $l, renew_before_s: $b, san_patterns: $p}' <<< "$j"
+}
+
+# _tpl_pattern_ok <pattern> — a name, *.domain, an IPv4 address or CIDR, or an IPv6 address
+_tpl_pattern_ok() {
+  local p="$1" ip pre o
+  if [[ "$p" =~ ^\*\.[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$ ]]; then return 0; fi
+  if [[ "$p" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(/([0-9]{1,2}))?$ ]]; then
+    ip="${BASH_REMATCH[1]}" pre="${BASH_REMATCH[4]:-32}"
+    (( 10#$pre <= 32 )) || return 1
+    IFS=. read -ra o <<< "$ip"
+    for p in "${o[@]}"; do (( 10#$p <= 255 )) || return 1; done
+    return 0
+  fi
+  [[ "$p" =~ ^[0-9a-f:]+$ && "$p" == *:* ]] && return 0
+  [[ "$p" =~ ^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$ ]]
+}
+
+_tpl_ip4_int() { local a b c d; IFS=. read -r a b c d <<< "$1"; echo $(( (10#$a << 24) + (10#$b << 16) + (10#$c << 8) + 10#$d )); }
+
+# tpl_name_allowed <profile-json> <name> — may this profile sign <name>?
+#   name.example  exact (case-insensitive)     *.example.com  any name below example.com (not the domain itself)
+#   10.0.0.5      exact address                10.0.0.0/8     any address in the block
+tpl_name_allowed() {
+  local name="${2,,}" p net bits mask
+  local -a pats
+  mapfile -t pats < <(jq -r '.san_patterns // [] | .[]' <<< "$1")
+  (( ${#pats[@]} )) || return 0
+  for p in "${pats[@]}"; do
+    if [[ "$p" == "*."* ]]; then
+      [[ "$name" == ?*"${p:1}" ]] && return 0
+    elif [[ "$p" == */* ]]; then
+      [[ "$name" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
+      net="${p%/*}" bits="${p#*/}"
+      (( 10#$bits == 0 )) && return 0
+      mask=$(( (0xFFFFFFFF << (32 - 10#$bits)) & 0xFFFFFFFF ))
+      (( ($(_tpl_ip4_int "$name") & mask) == ($(_tpl_ip4_int "$net") & mask) )) && return 0
+    else
+      [[ "$name" == "$p" ]] && return 0
+    fi
+  done
+  return 1
+}
+
+# tpl_names_check <profile-json> <names...> — true if the profile may sign every name;
+# otherwise false, with the reason in TPL_NAMES_ERR (the caller says it in its own words)
+TPL_NAMES_ERR=""
+# shellcheck disable=SC2034  # TPL_NAMES_ERR is read by the callers
+tpl_names_check() {
+  local prof="$1" n; shift
+  TPL_NAMES_ERR=""
+  for n in "$@"; do
+    [[ -n "$n" ]] || continue
+    tpl_name_allowed "$prof" "$n" && continue
+    TPL_NAMES_ERR="'$n' is not allowed by profile '$(jq -r .name <<< "$prof")' (san_patterns: $(jq -r '.san_patterns | join(", ")' <<< "$prof"))"
+    return 1
+  done
 }
 
 # dur_seconds <30s|15m|25h|7d|N> — duration in seconds

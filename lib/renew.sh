@@ -319,6 +319,10 @@ _renew_stage() {
   local cert_json="$1" factsf="$2" id node type cn profile prof eku key_type life
   IFS=$'\t' read -r id node type cn profile < <(jq -r '[.id, .node, .type, .cn, .profile] | @tsv' <<< "$cert_json")
   prof="$(tpl_profile "$profile")" || { err "$id: profile '$profile' is unusable"; return 1; }
+  # the profile's san_patterns hold at signing time, whatever the registry says
+  local names=()
+  mapfile -t names < <(jq -r '[.cn] + (.sans // []) | .[] | select(. != null and . != "")' <<< "$cert_json")
+  tpl_names_check "$prof" ${names[@]+"${names[@]}"} || { err "$id: $TPL_NAMES_ERR"; return 1; }
   IFS=$'\t' read -r eku key_type life < <(jq -r '[.eku, .key_type, (.lifetime_s | tostring)] | @tsv' <<< "$prof")
   [[ "$eku" == auto ]] && eku="$type"
 

@@ -1,4 +1,16 @@
-# Migrating to 1.0
+# Migrating to 1.0 and 1.1
+
+## From 1.0 to 1.1
+
+Upgrade in place (`sudo ca upgrade 1.1.0`, or the package). Then:
+
+- `ca status --live` shows `agent_outdated` once, because the agent now has its own version:
+  `sudo ca node upgrade --all`, or for nodes that refuse self-update
+  `sudo ca node bundle > agent.sh`, `sudo bash agent.sh` on each, then
+  `sudo ca node upgrade --all` to record them.
+- To use `ca route snippet --install`, set `allow_config = yes` in `/etc/ca-agent/agent.conf`
+  (add the line on nodes set up before 1.1; edit it on newer ones) on the nodes concerned, and an `include` line per file once (see docs/templates.md).
+- Consider `san_patterns` in your profiles (docs/templates.md).
 
 ## From a 0.3–0.9 install
 

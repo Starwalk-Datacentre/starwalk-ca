@@ -79,14 +79,18 @@ Mostly for tests and unusual setups:
 | `CA_RETRIES`, `CA_RETRY_DELAY` | Retries of a failed ssh connection during renew (default 2, starting at 2s, ×3 each time) |
 | `NO_COLOR` | No colors (as `--no-color`) |
 | `SSHPASS` | The bootstrap password for `ca node add`, instead of a prompt or `--pass-file` |
+| `CA_AUDIT_MAX_BYTES`, `CA_AUDIT_KEEP` | Rotate the audit log at this size (default 5 MiB) and keep this many old files (default 5) |
 
 ## Node side: `/etc/ca-agent/agent.conf`
 
 ```ini
 cert_dir = /etc/certs
 allow_self_update = no
+allow_config = no
 ```
 
 With `allow_self_update = yes`, `ca node upgrade` can update the agent over its own
-channel; otherwise re-run the node installer to update it. Service templates local to a
+channel; otherwise run the output of `ca node bundle` on the node. With
+`allow_config = yes`, `ca route snippet --install` may write its include files into a
+service's `include_dir` and reload the service. Service templates local to a
 node go in `/etc/ca-agent/services/<service>.conf` (see [templates.md](templates.md)).
