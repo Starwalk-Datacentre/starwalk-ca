@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `packaging/get.sh` works against a private repository: with `GITHUB_TOKEN` (or `GH_TOKEN`)
+  set it fetches the release assets through the API and runs the same checksum and signature
+  checks. Tested against the real private v1.1.0 release.
+
 ## 1.1.0 — the rest of the plan
 
 - **`ca cert revoke <id>`** replaces a cert at once with a new key made on the node and

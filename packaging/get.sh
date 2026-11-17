@@ -8,18 +8,31 @@
 # The tarball is checked against the release's SHA256SUMS, and SHA256SUMS
 # against its sigstore signature when cosign is installed (recommended).
 # Nothing is executed until both checks pass.
+#
+# Private repository: set GITHUB_TOKEN (or GH_TOKEN) to a token that can read the repo's contents;
+# assets are then fetched through the API (needs jq). Fetch get.sh itself with the same token.
 
 set -euo pipefail
 REPO="${CA_RELEASE_REPO:-Starwalk-Datacentre/CA-Control-Plane}"
 VERSION="${1:-}"
 
 die() { echo "[✗] $*" >&2; exit 1; }
-[[ "$EUID" -eq 0 ]] || die "Run as root: sudo bash get.sh"
+[[ "$EUID" -eq 0 || -n "${CA_GET_NOROOT:-}" ]] || die "Run as root: sudo bash get.sh"   # CA_GET_NOROOT: tests
 command -v curl >/dev/null || die "curl is required"
 command -v sha256sum >/dev/null || die "sha256sum is required"
 
+TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+API="https://api.github.com/repos/$REPO"
+# api_get <path> — the API with the token (when there is one)
+api_get() {
+  if [[ -n "$TOKEN" ]]; then curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$API/$1"
+  else curl -fsSL "$API/$1"; fi
+}
+
+if [[ -n "$TOKEN" ]]; then command -v jq >/dev/null || die "jq is required with a token (apt install jq / dnf install jq)"; fi
+
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)"
+  VERSION="$(api_get releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)"
   [[ -n "$VERSION" ]] || die "Could not determine the latest release"
 fi
 VERSION="${VERSION#v}"
@@ -30,12 +43,26 @@ trap 'rm -rf "$work"' EXIT
 base="https://github.com/$REPO/releases/download/v$VERSION"
 name="ca-control-plane-$VERSION.tar.gz"
 
+# fetch <asset name> — into $work. Public repositories are plain downloads; with a token the
+# asset goes through the API, which is the only way to read a private release.
+if [[ -n "$TOKEN" ]]; then api_get "releases/tags/v$VERSION" > "$work/release.json" || die "No release v$VERSION in $REPO (or the token cannot read it)"; fi
+fetch() {
+  local id
+  if [[ -n "$TOKEN" ]]; then
+    id="$(jq -r --arg n "$1" '.assets[]? | select(.name == $n) | .id' "$work/release.json")"
+    [[ -n "$id" ]] || return 1
+    curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" -o "$work/$1" "$API/releases/assets/$id"
+  else
+    curl -fsSL -o "$work/$1" "$base/$1"
+  fi
+}
+
 echo "[*] Downloading ca-control-plane v$VERSION"
-curl -fsSL -o "$work/$name"      "$base/$name"
-curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
+fetch "$name"      || die "Could not download $name"
+fetch SHA256SUMS   || die "Could not download SHA256SUMS"
 
 if command -v cosign >/dev/null 2>&1; then
-  curl -fsSL -o "$work/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json"
+  fetch SHA256SUMS.sigstore.json || die "Could not download the signature"
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
     --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
