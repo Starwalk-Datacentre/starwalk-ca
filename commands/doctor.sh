@@ -103,7 +103,7 @@ _doctor_tools() {
   [[ -z "$v" ]] || { if [[ "$(printf '1.6\n%s\n' "$v" | sort -V | head -1)" == 1.6 ]]; then _dr Tools ok jq "jq $v"; else _dr Tools fail jq "jq $v is older than 1.6"; fi; }
   command -v step >/dev/null 2>&1 && _dr Tools info step "$(step version 2>/dev/null | head -1)"
   command -v gum >/dev/null 2>&1 && _dr Tools info gum "gum $(gum --version 2>/dev/null | awk '{print $3}') (for ca tui)" \
-    || _dr Tools info gum "gum is not installed — optional, only 'ca tui' needs it ('ca tui --once' works without)"
+    || _dr Tools info gum "gum is not installed — optional, only 'ca tui' needs it ('ca tui --once' works without): sudo bash $CA_CODE_DIR/packaging/install-tools.sh gum"
   return 0
 }
 

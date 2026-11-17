@@ -19,8 +19,12 @@ if [ -f "$f" ] && grep -q '^# Written by ca init' "$f"; then
   rm -f "$f"; rmdir /etc/systemd/system/ca-renew.timer.d 2>/dev/null || true
   [ -d /run/systemd/system ] && systemctl daemon-reload || true
 fi
+# the step CLI (signing) and gum (`ca tui`): fetched, checksum-pinned, when not already on PATH.
+# A missing network must not fail the package: the tools can be installed afterwards with
+#   sudo bash /usr/lib/ca-control-plane/packaging/install-tools.sh
+bash /usr/lib/ca-control-plane/packaging/install-tools.sh || \
+  echo "ca-control-plane: step and/or gum could not be installed — run: sudo bash /usr/lib/ca-control-plane/packaging/install-tools.sh" >&2
 if [ ! -f /etc/ca/ca.conf ]; then
   echo "ca-control-plane installed. Create the CA with:  sudo ca init --name \"<your datacenter>\""
-  command -v step >/dev/null 2>&1 || echo "  (ca init needs the step CLI: https://smallstep.com/docs/step-cli/installation)"
 fi
 exit 0

@@ -47,6 +47,7 @@ usage() {
     node ls                List nodes
     node show <name>       Node details: services, certs, routes, host key
     node pin <name>        Pin (or --reset) a node's SSH host key
+    node set <name>        The node moved: new --ip or --ssh-port (keeps its host key pin)
     node upgrade <name>    Install/update the node agent (--all); retires legacy sudo rules
 
   Services and certs on a node:

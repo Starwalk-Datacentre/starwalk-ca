@@ -18,23 +18,24 @@ description: |
   pushing them to nodes over SSH. Nothing runs permanently on the nodes: a small
   agent there is the only command the control plane's key can run.
 
+# step and gum are not in every distribution's repositories: the postinstall fetches them
+# (packaging/install-tools.sh, pinned versions, SHA-256 checked) when they are not on PATH,
+# which is why curl is a dependency.
 depends:
   - bash
   - jq
   - openssl
   - util-linux
   - systemd
+  - curl
 recommends:
   - sshpass
-  - step-cli
-suggests:
-  - gum
 
 overrides:
   deb:
-    depends: [bash, jq, openssl, util-linux, bsdextrautils, openssh-client, systemd]
+    depends: [bash, jq, openssl, util-linux, bsdextrautils, openssh-client, systemd, curl, ca-certificates]
   rpm:
-    depends: [bash, jq, openssl, util-linux, openssh-clients, systemd]
+    depends: [bash, jq, openssl, util-linux, openssh-clients, systemd, curl, ca-certificates]
 
 contents:
   - src: ./ca
@@ -55,6 +56,9 @@ contents:
   - src: ./completions
     dst: /usr/lib/ca-control-plane/completions
     type: tree
+  - src: ./packaging/install-tools.sh
+    dst: /usr/lib/ca-control-plane/packaging/install-tools.sh
+    file_info: { mode: 0755 }
   - src: ./completions/ca.bash
     dst: /usr/share/bash-completion/completions/ca
   - src: ./completions/_ca

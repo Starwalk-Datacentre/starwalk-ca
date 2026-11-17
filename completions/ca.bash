@@ -33,7 +33,7 @@ _ca() {
     case "$noun" in
       cert) verbs="add disable enable ls revoke rm show" ;;
       ha) verbs="check promote run standby status sync" ;;
-      node) verbs="add bundle ls pin rm show upgrade" ;;
+      node) verbs="add bundle ls pin rm set show upgrade" ;;
       notify) verbs="show test" ;;
       pki) verbs="root status use-intermediate" ;;
       route) verbs="add ls member rm show snippet" ;;
@@ -81,6 +81,7 @@ _ca() {
     "node ls") types="" ;;
     "node pin") types="--name:name --all:bool --reset:bool --host-key-fp:str" ;;
     "node rm") types="--name:name --purge:bool --with-routes:bool" ;;
+    "node set") types="--name:name --ip:host --ssh-port:port --host-key-fp:str" ;;
     "node show") types="--name:name" ;;
     "node upgrade") types="--name:name --all:bool" ;;
     "notify show") types="" ;;
