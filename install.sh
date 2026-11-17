@@ -6,7 +6,7 @@
 #   account    'ca' system user (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
 #   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
-#   deps       jq, openssh client, openssl, sshpass, util-linux, step (checksum-pinned)
+#   deps       jq, openssh client, openssl, sshpass, util-linux; step and gum (checksum-pinned downloads)
 #
 # It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
 # A v0.1/0.2 install in /opt/ca keeps working; move it with:  sudo ca migrate --layout
@@ -19,11 +19,6 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="/opt/ca-control-plane"
 BIN_LINK="/usr/bin/ca"
 LEGACY_LINK="/usr/local/bin/ca"
-STEP_VERSION="0.28.7"
-declare -A STEP_SHA256=(
-  [amd64]="52e586351a2e05342a53fbaa9f91ce7b11622872a8a7a68ec27e9198d2d03460"
-  [arm64]="6f095e707217e1ee56730bfdb1aef0b4003f5ad15f02b728a5d10b7e9c23e4cf"
-)
 
 INSTALL_DEPS=true
 for a in "$@"; do
@@ -98,7 +93,10 @@ if [[ "$INSTALL_DEPS" == true ]]; then
       DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
         jq openssh-client openssl sshpass util-linux bsdextrautils curl ca-certificates >/dev/null ;;
     dnf)
-      dnf install -y -q jq openssh-clients openssl util-linux curl ca-certificates >/dev/null
+      # Rocky/RHEL 9 images carry curl-minimal, which conflicts with the full curl package
+      dnf_pkgs=(jq openssh-clients openssl util-linux ca-certificates)
+      command -v curl >/dev/null 2>&1 || dnf_pkgs+=(curl)
+      dnf install -y -q "${dnf_pkgs[@]}" >/dev/null
       dnf install -y -q sshpass >/dev/null 2>&1 || warn "sshpass not found — enable EPEL (dnf install epel-release) for node enrollment" ;;
     pacman)
       pacman -S --noconfirm --needed jq openssh openssl sshpass util-linux curl ca-certificates >/dev/null ;;
@@ -114,25 +112,16 @@ done
 command -v sshpass >/dev/null 2>&1 || warn "sshpass missing — needed only to enroll nodes"
 ok "Base tools present"
 
-if command -v step >/dev/null 2>&1; then
-  ok "step CLI: $(step version 2>/dev/null | head -1)"
-else
-  case "$(uname -m)" in
-    x86_64)  STEP_ARCH=amd64 ;;
-    aarch64) STEP_ARCH=arm64 ;;
-    *) fail "Unsupported architecture for step: $(uname -m)" ;;
-  esac
-  info "Installing step CLI v$STEP_VERSION ($STEP_ARCH), checksum-pinned..."
-  tmpd="$(mktemp -d)"
-  trap 'rm -rf "$tmpd"' EXIT
-  curl -fsSL -o "$tmpd/step.tgz" \
-    "https://dl.smallstep.com/gh-release/cli/gh-release-header/v${STEP_VERSION}/step_linux_${STEP_VERSION}_${STEP_ARCH}.tar.gz"
-  echo "${STEP_SHA256[$STEP_ARCH]}  $tmpd/step.tgz" | sha256sum -c --quiet - \
-    || fail "step download does not match the pinned SHA-256 — refusing to install it"
-  tar -xzf "$tmpd/step.tgz" -C "$tmpd"
-  install -m 755 "$tmpd/step_${STEP_VERSION}/bin/step" /usr/local/bin/step
-  ok "step CLI installed: $(/usr/local/bin/step version 2>/dev/null | head -1)"
-fi
+# step signs the certificates (required); gum draws `ca tui` (everything else works without it).
+# Both come from packaging/install-tools.sh: pinned versions, SHA-256 checked, /usr/local/bin,
+# and only when not already on PATH (so this is a no-op on a re-run or an upgrade). --no-deps
+# skips the distribution packages above, not these; CA_SKIP_TOOLS=1 skips them too (air-gapped).
+bash "$SRC_DIR/packaging/install-tools.sh" step || true
+bash "$SRC_DIR/packaging/install-tools.sh" gum  || warn "gum not installed — 'ca tui' needs it; retry: sudo bash $PREFIX/current/packaging/install-tools.sh gum"
+command -v step >/dev/null 2>&1 || fail "The step CLI is not installed — put it on PATH (https://smallstep.com/docs/step-cli/installation) and re-run"
+ok "step CLI: $(step version 2>/dev/null | head -1)"
+if command -v gum >/dev/null 2>&1; then ok "gum: $(gum --version 2>/dev/null | head -1)  (ca tui)"
+else warn "gum is not installed — optional, only 'ca tui' needs it"; fi
 
 # ── Code ────────────────────────────────────────────────────────────────────
 heading "Install v$VERSION"

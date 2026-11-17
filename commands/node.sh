@@ -1,5 +1,5 @@
 #!/bin/bash
-# commands/node.sh — ca node add | rm | ls | show | pin | upgrade | bundle
+# commands/node.sh — ca node add | rm | ls | show | pin | set | upgrade | bundle
 
 node_usage() {
   cat <<USAGE_EOF
@@ -11,6 +11,7 @@ Usage:
   ca node show <name>
   ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]
   ca node pin --all
+  ca node set <name> [--ip <ip>] [--ssh-port <port>]   the node moved (new address or ssh port)
   ca node upgrade <name> | --all
   ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update
 
@@ -398,6 +399,153 @@ node_pin() {
   [[ "$CA_JSON" == true ]] && json_out '{ok: ($f == 0), pinned: $p, failed: $f}' \
     --argjson p "$(printf '%s\n' "${pinned_now[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" --argjson f "$failed"
   (( failed == 0 ))
+}
+
+# ── node set ────────────────────────────────────────────────────────────────
+# A node moved: a new DHCP lease, a renumbering, a new ssh port. The pinned host key
+# moves with it only when the new address presents that same key; a different key is a
+# different machine (or a rebuild) and takes --host-key-fp, checked on the node itself.
+# Routes whose app address was the node's old address follow it; the server certs that
+# name that address are listed for reissue (they are not reissued here).
+node_set() {
+  local NAME IP SSH_PORT HOST_FP
+  cli_begin "node set" "Change a node's address or SSH port (after a renumbering or a new DHCP lease)." "json dry-run yes"
+  cli_arg NAME
+  cli_opt --name        name! NAME     "Node to change"
+  cli_opt --ip          host  IP       "Its new IP address or hostname"
+  cli_opt --ssh-port    port  SSH_PORT "Its new SSH port"
+  cli_opt --host-key-fp str   HOST_FP  "Accept this host key (SHA256:...) if the node presents a different one than pinned (verified rebuild)"
+  cli_example "ca node set app-01 --ip 192.168.1.26"
+  cli_example "ca node set web-01 --ssh-port 2222"
+  cli_parse "$@"
+  [[ -n "$IP" || -n "$SSH_PORT" ]] || _cli_usage_error "Give --ip and/or --ssh-port"
+  registry_require
+  registry_lock
+  node_exists "$NAME" || die "$EX_PRECOND" "Node '$NAME' not found"
+
+  local old_ip old_port new_ip new_port
+  IFS=$'\t' read -r old_ip old_port < <(registry_query \
+    '.nodes[] | select(.name == $n) | [.ip, (.ssh_port // 22 | tostring)] | @tsv' --arg n "$NAME")
+  new_ip="${IP:-$old_ip}"
+  new_port="$((10#${SSH_PORT:-$old_port}))"
+  if [[ "$new_ip" == "$old_ip" && "$new_port" == "$old_port" ]]; then
+    ok "$NAME is already at $old_ip:$old_port"
+    [[ "$CA_JSON" == true ]] && json_out '{ok: true, node: $n, changed: false}' --arg n "$NAME"
+    return 0
+  fi
+
+  # what follows the old address: route app members on it, and the certs naming it
+  local routes=() certs=()
+  if [[ "$new_ip" != "$old_ip" ]]; then
+    mapfile -t routes < <(registry_query "$REG_DEFS"'.routes[]? | . as $r
+      | select(any(route_apps($r)[]; .node == $n and .ip == $old)) | .name' --arg n "$NAME" --arg old "$old_ip")
+    mapfile -t certs < <(registry_certs '.[] | select(.node == $n and ((.sans // []) | index($old)) != null) | .id' \
+      --arg n "$NAME" --arg old "$old_ip")
+  fi
+
+  # the host key: the one pinned for the old address, or the --host-key-fp one
+  local pinned scanned fps key_state
+  pinned="$(ssh_pinned_keys "$old_ip" "$old_port")"
+  scanned="$(ssh_scan "$new_ip" "$new_port")"
+  [[ -n "$scanned" ]] || die "$EX_PRECOND" "No SSH host key from $new_ip:$new_port — is $NAME there, and is sshd on that port?"
+  fps="$(ssh_fingerprints <<< "$scanned")"
+  if [[ -n "$pinned" ]] && grep -qxF -f <(printf '%s\n' "$scanned") <<< "$pinned"; then
+    key_state=same
+  elif [[ -n "$HOST_FP" ]] && grep -qxF "$HOST_FP" <<< "$fps"; then
+    key_state=accepted
+  else
+    if [[ -n "$pinned" ]]; then
+      err "$new_ip:$new_port presents a different host key than the one pinned for $NAME."
+      err "  pinned:    $(ssh_fingerprints <<< "$pinned" | paste -sd' ')"
+    else
+      err "$NAME has no pinned host key to compare $new_ip:$new_port with."
+    fi
+    err "  presented: $(paste -sd' ' <<< "$fps")"
+    [[ -n "$HOST_FP" ]] && err "  --host-key-fp $HOST_FP matches none of them."
+    err "  A different key is a different machine, or a rebuilt one. Check on the node:"
+    err "    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+    die "$EX_PRECOND" "  and if it matches: ca node set $NAME${IP:+ --ip $IP}${SSH_PORT:+ --ssh-port $SSH_PORT} --host-key-fp <SHA256:...>"
+  fi
+
+  # a pin already at the new address must be this host's, unless nothing uses it any more
+  local at_new stale_new=false other
+  at_new="$(ssh_pinned_keys "$new_ip" "$new_port")"
+  if [[ -n "$at_new" ]] && ! grep -qxF -f <(printf '%s\n' "$scanned") <<< "$at_new"; then
+    other="$(registry_query '[.nodes[]? | select(.name != $n and .ip == $ip and ((.ssh_port // 22) | tostring) == $p) | .name] | join(", ")' \
+      --arg n "$NAME" --arg ip "$new_ip" --arg p "$new_port")"
+    [[ -z "$other" ]] || die "$EX_PRECOND" "$other is enrolled at $new_ip:$new_port with a different pinned host key — two machines cannot share one address"
+    stale_new=true
+  fi
+
+  say ""
+  say "  $NAME:  $old_ip:$old_port  →  $new_ip:$new_port"
+  if [[ "$key_state" == same ]]; then say "  host key:  the pinned one ($(ssh_fingerprints <<< "$pinned" | paste -sd' '))"
+  else say "  host key:  NEW, matches --host-key-fp $HOST_FP"; fi
+  (( ${#routes[@]} )) && say "  routes whose app address moves with it: ${routes[*]}"
+  (( ${#certs[@]} ))  && say "  certs naming the old address (reissue them after): ${certs[*]}"
+  [[ "$stale_new" == true ]] && say "  a stale pin for $new_ip:$new_port (no node uses it) is replaced"
+  say ""
+  if [[ "$CA_DRY_RUN" == true ]]; then
+    say "[dry-run] nothing changed"
+    [[ "$CA_JSON" == true ]] && json_out '{dry_run: true, node: $n, from: {ip: $oi, ssh_port: $op}, to: {ip: $ni, ssh_port: $np},
+        host_key: $k, routes: $r, reissue: $c}' --arg n "$NAME" --arg oi "$old_ip" --argjson op "$old_port" \
+        --arg ni "$new_ip" --argjson np "$new_port" --arg k "$key_state" \
+        --argjson r "$(printf '%s\n' ${routes[@]+"${routes[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')" \
+        --argjson c "$(printf '%s\n' ${certs[@]+"${certs[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
+    return 0
+  fi
+  confirm "Move $NAME to $new_ip:$new_port?" || { say "Aborted."; return 0; }
+
+  node_close "$NAME"
+  # pin first: an extra pin is harmless if the registry write fails, a missing one is not
+  local keep line pat
+  if [[ "$key_state" == same ]]; then keep="$pinned"; else keep="$scanned"; fi
+  pat="$(_ssh_host_pattern "$new_ip" "$new_port")"
+  [[ "$stale_new" == true ]] && ssh_unpin "$new_ip" "$new_port"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    grep -qxF "$pat $line" "$CA_KNOWN_HOSTS" 2>/dev/null || printf '%s %s\n' "$pat" "$line" >> "$CA_KNOWN_HOSTS"
+  done <<< "$keep"
+  local fp
+  fp="$(ssh_pinned_keys "$new_ip" "$new_port" | ssh_fingerprints | paste -sd' ')"
+
+  registry_write "$REG_DEFS"'
+    (.nodes[] | select(.name == $n)) |= (.ip = $ip | .ssh_port = $port | .host_key_fp = $fp)
+    | .routes = ((.routes // []) | map(
+        (if .app_members then .app_members |= map(if .node == $n and .ip == $old then .ip = $ip else . end) else . end)
+        | (if .app_node == $n and .app_ip == $old then .app_ip = $ip else . end)))' \
+    --arg n "$NAME" --arg ip "$new_ip" --argjson port "$new_port" --arg fp "$fp" --arg old "$old_ip"
+  _SSH_NODE_CACHE=()
+  ok "$NAME is now at $new_ip:$new_port"
+
+  # the old pin goes unless another node still uses that address
+  if ! registry_has 'any(.nodes[]?; .ip == $ip and ((.ssh_port // 22) | tostring) == $p)' --arg ip "$old_ip" --arg p "$old_port"; then
+    ssh_unpin "$old_ip" "$old_port"
+  fi
+
+  local reach=legacy
+  if node_is_agent "$NAME"; then
+    if agent_call "$NAME" hello >/dev/null 2>&1; then reach=ok; ok "The agent answers at the new address"
+    else reach=unreachable; warn "The agent does not answer at $new_ip:$new_port yet — check: ca status --live"; fi
+  fi
+
+  if [[ "$CA_JSON" == true ]]; then
+    json_out '{ok: true, node: $n, from: {ip: $oi, ssh_port: $op}, to: {ip: $ni, ssh_port: $np},
+        host_key: $k, routes: $r, reissue: $c, agent: $a}' --arg n "$NAME" --arg oi "$old_ip" --argjson op "$old_port" \
+        --arg ni "$new_ip" --argjson np "$new_port" --arg k "$key_state" --arg a "$reach" \
+        --argjson r "$(printf '%s\n' ${routes[@]+"${routes[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')" \
+        --argjson c "$(printf '%s\n' ${certs[@]+"${certs[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
+    return 0
+  fi
+  if (( ${#certs[@]} + ${#routes[@]} )); then
+    say ""
+    say "  Next:"
+    local r c
+    for c in ${certs[@]+"${certs[@]}"}; do say "    ca renew --cert $c          # its SANs name the old address"; done
+    for r in ${routes[@]+"${routes[@]}"}; do
+      say "    ca route snippet $r --install   # the outreach side still proxies to $old_ip (or edit it by hand)"
+    done
+  fi
 }
 
 # ── node bundle ─────────────────────────────────────────────────────────────

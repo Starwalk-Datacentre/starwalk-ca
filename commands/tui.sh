@@ -34,13 +34,13 @@ cmd_tui() {
 
   if ! command -v "$TUI_GUM" >/dev/null 2>&1; then
     err "ca tui needs gum, the terminal toolkit it is drawn with."
-    cat >&2 <<'HINT'
+    cat >&2 <<HINT
 
+    Linux            sudo bash $CA_CODE_DIR/packaging/install-tools.sh gum
+                     (a pinned, checksum-verified release into /usr/local/bin;
+                      install.sh and the .deb/.rpm do this for you unless CA_SKIP_TOOLS=1 was set)
     macOS            brew install gum
-    Arch             sudo pacman -S gum
-    Debian/Ubuntu    https://github.com/charmbracelet/gum#installation  (charm apt repository)
-    Fedora/RHEL      https://github.com/charmbracelet/gum#installation  (charm yum repository)
-    anywhere         download a release binary from https://github.com/charmbracelet/gum/releases
+    anywhere         a release binary from https://github.com/charmbracelet/gum/releases
 
     Everything the TUI does is also a plain command (ca help); 'ca tui --once' needs no gum.
 HINT

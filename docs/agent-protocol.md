@@ -12,7 +12,9 @@ command="/usr/local/lib/ca-agent/ca-agent",restrict ssh-ed25519 AAAA… ca@<node
 whatever the client asks for arrives in `$SSH_ORIGINAL_COMMAND` and is parsed by the agent,
 never by a shell. The node's host key is pinned on the control plane at enrollment, in a
 known_hosts file of its own; a changed key is refused until an operator re-pins it
-(`ca node pin <name> --reset`) after checking why it changed.
+(`ca node pin <name> --reset`) after checking why it changed. A node that only moved to a
+new address keeps its pin: `ca node set <name> --ip <new>` checks the new address presents
+the pinned key.
 
 ## Files on a node
 

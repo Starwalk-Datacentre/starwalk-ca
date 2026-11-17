@@ -273,6 +273,17 @@ _ca_node_rm() {
     '1:node:{_ca_names node}'
 }
 
+_ca_node_set() {
+  _arguments -s \
+    '--name=[Node to change]:name:' \
+    '--ip=[Its new IP address or hostname]:host:' \
+    '--ssh-port=[Its new SSH port]:port:' \
+    '--host-key-fp=[Accept this host key (SHA256:...) if the node presents a different one than pinned (verified rebuild)]:file:_files' \
+    '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
+    '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
+    '*:: :'
+}
+
 _ca_node_show() {
   _arguments -s \
     '--name=[Node name]:name:' \
@@ -595,6 +606,7 @@ _ca_noun_node() {
     'ls:List enrolled nodes.'
     'pin:Pin a node'\''s SSH host key, or re-pin after a legitimate rebuild.'
     'rm:Remove a node from the registry. The node itself is not touched.'
+    'set:Change a node'\''s address or SSH port (after a renumbering or a new DHCP lease).'
     'show:Show a node\: services, certs, routes and pinned host key.'
     'upgrade:Install the node agent on legacy nodes (retiring their broad sudo rules), or update it.'
   )
@@ -605,6 +617,7 @@ _ca_noun_node() {
     ls) shift 2 words; (( CURRENT -= 2 )); _ca_node_ls ;;
     pin) shift 2 words; (( CURRENT -= 2 )); _ca_node_pin ;;
     rm) shift 2 words; (( CURRENT -= 2 )); _ca_node_rm ;;
+    set) shift 2 words; (( CURRENT -= 2 )); _ca_node_set ;;
     show) shift 2 words; (( CURRENT -= 2 )); _ca_node_show ;;
     upgrade) shift 2 words; (( CURRENT -= 2 )); _ca_node_upgrade ;;
   esac

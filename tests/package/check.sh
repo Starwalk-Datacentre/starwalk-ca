@@ -38,13 +38,16 @@ else [[ -f /usr/share/doc/ca-control-plane/docs/security.md ]] || fail "no docs"
 ca completion bash | grep -q 'complete -F _ca ca' || fail "ca completion bash"
 say "files, account and completions ok"
 
-# the step CLI, pinned exactly as install.sh pins it
-v="$(sed -n 's/^STEP_VERSION="\(.*\)"/\1/p' /src/install.sh)"
-sha="$(sed -n 's/^ *\[amd64\]="\([0-9a-f]*\)"/\1/p' /src/install.sh)"
-tmp="$(mktemp -d)"
-curl -fsSL -o "$tmp/step.tgz" "https://dl.smallstep.com/gh-release/cli/gh-release-header/v${v}/step_linux_${v}_amd64.tar.gz"
-echo "$sha  $tmp/step.tgz" | sha256sum -c --quiet - || fail "step checksum"
-tar -xzf "$tmp/step.tgz" -C "$tmp" && install -m 755 "$tmp/step_${v}/bin/step" /usr/local/bin/step
+# the postinstall fetched step and gum (pinned, checksum-verified) because neither was on PATH
+for t in step gum; do
+  [[ -x /usr/local/bin/$t ]] || fail "the package did not install $t (postinstall: packaging/install-tools.sh)"
+  "/usr/local/bin/$t" --version >/dev/null 2>&1 || "/usr/local/bin/$t" version >/dev/null 2>&1 || fail "$t does not run"
+done
+say "step and gum installed by the package"
+again="$(bash /usr/lib/ca-control-plane/packaging/install-tools.sh)"
+[[ "$again" == *"step CLI present"* && "$again" == *"gum present"* && "$again" != *installing* ]] || fail "install-tools.sh is not idempotent: $again"
+doc="$(ca doctor --offline 2>&1 || true)"
+[[ "$doc" == *"gum v"* ]] || fail "doctor does not see gum"
 
 # a CA from an answers file, then use it
 umask 077

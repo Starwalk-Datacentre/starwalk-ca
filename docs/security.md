@@ -42,7 +42,7 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   who (the sudo user, the login, or systemd), the arguments, and the result.
 - **Verified software.** Releases ship `SHA256SUMS` signed keylessly with sigstore
   (cosign). `get.sh` and `ca upgrade` verify the checksum, and the signature when cosign is
-  installed, before running anything. The installer downloads `step` pinned to a SHA-256.
+  installed, before running anything. The installer (and the package postinstall) download `step` and `gum` pinned to a SHA-256 (`packaging/install-tools.sh`); a mismatch installs nothing.
 
 ### Control plane → node
 

@@ -61,9 +61,9 @@ keys are generated on the node and never leave it.
 
 | | |
 |---|---|
-| Control plane | Linux with systemd; bash ≥ 4.4, jq ≥ 1.6, openssl, openssh client, util-linux (`flock`, `setpriv`, `column`), [step CLI](https://smallstep.com/docs/step-cli) (installed for you, checksum-pinned) |
+| Control plane | Linux with systemd; bash ≥ 4.4, jq ≥ 1.6, openssl, openssh client, util-linux (`flock`, `setpriv`, `column`), [step CLI](https://smallstep.com/docs/step-cli) and [gum](https://github.com/charmbracelet/gum) for `ca tui` (both installed for you by `install.sh` and by the packages: pinned versions, SHA-256 checked, into `/usr/local/bin`) |
 | Nodes | Linux with bash, openssl, sshd and sudo. The node installer handles Debian/Ubuntu, RHEL/Alma/Rocky/CentOS, Fedora, Amazon Linux, Alpine and Arch; CI tests Debian nodes, and Arch nodes have been run live |
-| Optional | `gum` for `ca tui`; `cosign` to verify release signatures; `curl` for webhooks; `mail`/`sendmail` for mail alerts |
+| Optional | `cosign` to verify release signatures; `curl` for webhooks; `mail`/`sendmail` for mail alerts |
 
 ## Install
 
@@ -80,7 +80,9 @@ sudo bash get.sh            # latest release, or: sudo bash get.sh 1.0.0
 
 **From a checkout**: `sudo bash install.sh`.
 
-Installing only installs software (code under `/opt/ca-control-plane`, `/usr/bin/ca`, the
+Installing only installs software, and everything the control plane needs, `step` and `gum` included
+(`CA_SKIP_TOOLS=1` skips those two on an air-gapped host; put them on `PATH` yourself, or run
+`sudo bash /opt/ca-control-plane/current/packaging/install-tools.sh` later) (code under `/opt/ca-control-plane`, `/usr/bin/ca`, the
 `ca` user, systemd units, shell completion). It never creates or touches a CA, and it is
 safe to re-run. Then create the CA once:
 
