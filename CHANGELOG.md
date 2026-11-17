@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **`step` and `gum` come with the install.** `install.sh` and the `.deb`/`.rpm` postinstall run
-  `packaging/install-tools.sh`, which installs the step CLI (signing) and gum (`ca tui`) into
-  `/usr/local/bin` when they are not already on `PATH`: pinned versions, SHA-256 verified,
-  nothing installed on a mismatch, a missing network never fails the package. `curl` is now a
-  package dependency. `CA_SKIP_TOOLS=1` skips it. Before, gum was a manual step on every
-  distribution and the packages did not install step at all.
-- **`ca node set <name> --ip <ip> [--ssh-port <port>]`**: a node moved (a new DHCP lease,
-  renumbering, a new ssh port). Its pinned host key moves with it only if the new address
-  presents that same key; a different key is a different (or rebuilt) machine and needs
-  `--host-key-fp`. Route app addresses that were the old address follow, and the certs that
-  name the old address are listed for `ca renew --cert` (their SANs change). Before this, a
-  renumbered node meant editing `registry.json` by hand.
-
 ## 1.1.0 — the rest of the plan
 
 - **`ca cert revoke <id>`** replaces a cert at once with a new key made on the node and
@@ -44,6 +29,18 @@
 - Fixed: packages did not ship `completions/` next to the code, so `ca completion` failed.
 - Tests: Rocky 9 and Arch nodes in the docker lab; the `.deb` and `.rpm` are installed, used
   (`ca init --answers`) and removed in clean Debian and Rocky containers in CI.
+- **`step` and `gum` come with the install.** `install.sh` and the `.deb`/`.rpm` postinstall run
+  `packaging/install-tools.sh`, which installs the step CLI (signing) and gum (`ca tui`) into
+  `/usr/local/bin` when they are not already on `PATH`: pinned versions, SHA-256 verified,
+  nothing installed on a mismatch, a missing network never fails the package. `curl` is now a
+  package dependency. `CA_SKIP_TOOLS=1` skips it. Before, gum was a manual step on every
+  distribution and the packages did not install step at all.
+- **`ca node set <name> --ip <ip> [--ssh-port <port>]`**: a node moved (a new DHCP lease,
+  renumbering, a new ssh port). Its pinned host key moves with it only if the new address
+  presents that same key; a different key is a different (or rebuilt) machine and needs
+  `--host-key-fp`. Route app addresses that were the old address follow, and the certs that
+  name the old address are listed for `ca renew --cert` (their SANs change). Before this, a
+  renumbered node meant editing `registry.json` by hand.
 
 ## 1.0.0 — ready for others to run
 
