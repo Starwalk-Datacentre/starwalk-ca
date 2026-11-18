@@ -66,9 +66,11 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   healthy after the reload, is rolled back automatically.
 - **Fencing.** Nodes refuse a control plane whose epoch is lower than one they have seen,
   so a stale or restored-from-backup primary cannot overwrite what a newer one issued.
-- **Enrollment window.** The bootstrap login (a random user and password on an extra
-  port) exists for at most 15 minutes and is closed by the control plane as soon as
-  enrollment succeeds.
+- **Enrollment window.** The bootstrap login (a random user and password) is served by a
+  second, temporary sshd on an extra port, with its own config in `/run`: the node's own
+  sshd is never reconfigured, so enrolling cannot lock anyone out of the node. The window
+  exists for at most 15 minutes and is closed by the control plane as soon as enrollment
+  succeeds. A reboot ends it too (the sshd is gone), and the account expires by itself.
 
 ### Primary → standby
 

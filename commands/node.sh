@@ -120,9 +120,11 @@ node_add() {
 
   info "Verifying the agent answers on the CA key..."
   local hello
-  hello="$(key_ssh "$NODE_KEY" "$IP" "$PORT" "$CERT_USER" "$(ca_epoch) hello")" || true
+  # through the node's regular ssh port, the way every later call will reach it (the bootstrap
+  # port only serves the bootstrap user, by password)
+  hello="$(key_ssh "$NODE_KEY" "$IP" "$((10#$SSH_PORT))" "$CERT_USER" "$(ca_epoch) hello")" || true
   grep -q '^OK$' <<< "$hello" \
-    || die "The agent did not answer over the new key — check sshd AuthorizedKeysFile on the node: $(tail -1 <<< "$hello")"
+    || die "The agent did not answer over the new key — is $IP:$SSH_PORT the node's regular ssh port (--ssh-port), and does its sshd allow key logins? $(tail -1 <<< "$hello")"
   local agent_version
   agent_version="$(sed -n 's/^AGENT|version|//p' <<< "$hello")"
   _NODE_ADD_STAGE="access_ok"
@@ -130,6 +132,13 @@ node_add() {
 
   info "Closing bootstrap window..."
   bootstrap_ssh "$IP" "$PORT" "$BUSER" "bash -s -- $(ssh_q "$ssh_svc" "$BUSER")" < "$CA_CODE_DIR/lib/remote/close-bootstrap.sh"
+  # the window's sshd stops a moment after this session: confirm the port is really shut
+  if [[ "$PORT" != "$((10#$SSH_PORT))" ]]; then
+    local _t
+    for _t in 1 2 3 4 5 6 7 8 9 10 11 12; do tcp_probe "$IP" "$PORT" 1 || break; sleep 1; done
+    if tcp_probe "$IP" "$PORT" 1; then warn "Bootstrap port $PORT still answers — the node closes it by itself within 15 minutes"
+    else ok "Bootstrap port $PORT closed"; fi
+  fi
 
   info "Registering node..."
   local ts key_fp

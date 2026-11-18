@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 — enrolling can no longer lock you out
 
+- **The enrollment window no longer edits the node's sshd_config.** `node/install.sh` used to
+  append `Port 22`, `Port 2222` and a `Match User` block to the node's own sshd_config and
+  rely on a transient systemd timer to remove them. A reboot lost the timer and left the block,
+  the bootstrap login and its `NOPASSWD: ALL` rule behind; the hard-coded `Port 22` ignored
+  the node's own port, and on systemd socket-activated sshd (Debian 13, Ubuntu 22.10+) the
+  `Port` lines did not even open the window. It is now a second, temporary sshd (`/run/ca-bootstrap`,
+  the node's own host keys, one user, password only, `MaxAuthTries 3`) that cannot affect the
+  node's own sshd. `ca node add` confirms the port is closed afterwards, the bootstrap account
+  expires by itself, and running the installer again removes a block an older version left.
+- `ca node add` checks the new key through the node's regular ssh port (`--ssh-port`), the
+  way every later call reaches it, and then confirms the bootstrap port is closed.
+- `node/install.sh` only refreshes the package cache when it has something to install (on
+  Arch a bare `pacman -Sy` is a partial upgrade); `CA_BOOTSTRAP_TTL` shortens the window (testing).
 - `packaging/get.sh` works against a private repository: with `GITHUB_TOKEN` (or `GH_TOKEN`)
   set it fetches the release assets through the API and runs the same checksum and signature
   checks. Tested against the real private v1.1.0 release.

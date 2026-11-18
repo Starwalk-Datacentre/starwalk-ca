@@ -2,7 +2,7 @@
 
 ## From 1.0 to 1.1
 
-Upgrade in place (`sudo ca upgrade 1.1.0`, or the package). Then:
+Upgrade in place (`sudo ca upgrade 1.1.1`, or the package). Then:
 
 - `ca status --live` shows `agent_outdated` once, because the agent now has its own version:
   `sudo ca node upgrade --all`, or for nodes that refuse self-update
