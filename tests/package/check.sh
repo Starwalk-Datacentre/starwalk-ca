@@ -3,8 +3,8 @@
 # and the repository at /src (read-only). Installs the .deb or .rpm, checks what it put where,
 # creates a CA with `ca init --answers`, uses it, removes the package and checks the CA survives.
 #
-#   docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh 1.1.0
-#   docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" rockylinux:9      bash /src/tests/package/check.sh 1.1.0
+#   docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh 1.1.1
+#   docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" rockylinux:9      bash /src/tests/package/check.sh 1.1.1
 set -euo pipefail
 want="$1"
 say() { printf '[package] %s\n' "$*"; }

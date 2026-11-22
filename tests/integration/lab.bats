@@ -156,7 +156,9 @@ nginx -t -q && nginx -s reload'
   run ! reachable 172.30.0.11 2222
   run ! reachable 172.30.0.12 2222
   for n in node1 node2; do
-    on "$n" "passwd -S $(cat "$BATS_FILE_TMPDIR/$n.user") | awk '{exit \$2 != \"L\"}'"   # locked
+    # locked, or already deleted once the window's sshd went away
+    on "$n" "u=$(cat "$BATS_FILE_TMPDIR/$n.user"); ! id \$u >/dev/null 2>&1 || passwd -S \$u | awk '{exit \$2 != \"L\"}'"
+    on "$n" '! test -e /run/ca-bootstrap && ! grep -q "Bootstrap window" /etc/ssh/sshd_config'      # the real sshd_config was never touched
     on "$n" '! test -e /etc/sudoers.d/bootstrap-window'
   done
 }

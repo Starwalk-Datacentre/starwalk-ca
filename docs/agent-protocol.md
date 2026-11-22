@@ -90,12 +90,13 @@ reload the services you registered, and nothing else, on the nodes.
 ## Enrollment
 
 1. `node/install.sh` on the node creates the cert user and `/etc/certs`, and opens a
-   **bootstrap window**: an extra port (2222) on the node's sshd for one random user with a
-   random password, closed automatically after 15 minutes.
+   **bootstrap window**: a second, temporary sshd on port 2222 (its own config under
+   `/run/ca-bootstrap`; the node's own sshd, its config and its ports are never touched) for
+   one random user with a random password, closed automatically after 15 minutes.
 2. `ca node add <name> --ip … --port 2222 --user bootstrap-… [--pass-file …]` connects,
    shows the host key fingerprint for you to confirm (or checks `--host-key-fp`) and pins
-   it *before* sending the password (the same sshd answers on both ports, so one pin
-   covers both). It then generates the node's ed25519 key on the control plane, installs
+   it *before* sending the password (the window's sshd uses the node's own host keys, so one
+   pin covers both). It then generates the node's ed25519 key on the control plane, installs
    the agent and the forced-command key, and closes the window.
 3. From then on only the agent is reachable with that key.
 

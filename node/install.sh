@@ -3,7 +3,9 @@
 #
 # Creates the 'cert' user and /etc/certs, then opens a temporary bootstrap SSH
 # window (port 2222, one random user + password, closed automatically after
-# BOOTSTRAP_TTL minutes). The control plane completes enrollment with:
+# BOOTSTRAP_TTL minutes). The window is a second sshd of its own, with its own config under
+# /run/ca-bootstrap: this host's real sshd, its config and its ports are never touched, so
+# enrolling can not lock you out. The control plane completes enrollment with:
 #   ca node add <name> --ip <ip> --port 2222 --user bootstrap-xxxxxxxx --pass-file <file>
 # and closes the window itself as soon as enrollment succeeds.
 #
@@ -15,7 +17,8 @@ set -euo pipefail
 CERTS_DIR="/etc/certs"
 CERT_USER="cert"
 BOOTSTRAP_PORT=2222
-BOOTSTRAP_TTL=15
+BOOTSTRAP_TTL="${CA_BOOTSTRAP_TTL:-15}"      # minutes; CA_BOOTSTRAP_TTL is for testing
+[[ "$BOOTSTRAP_TTL" =~ ^[0-9]+$ && "$BOOTSTRAP_TTL" -ge 1 ]] || { echo "[!] CA_BOOTSTRAP_TTL must be a number of minutes" >&2; exit 1; }
 
 detect_distro() {
   [[ -f /etc/os-release ]] || { echo "[!] /etc/os-release not found" >&2; exit 1; }
@@ -72,7 +75,7 @@ detect_distro() {
 
 check_requirements() {
   local cmd
-  for cmd in sudo openssl systemctl useradd sed awk visudo; do
+  for cmd in sudo openssl useradd sed awk visudo setsid timeout; do
     command -v "$cmd" &>/dev/null || { echo "[!] Required command not found: $cmd" >&2; exit 1; }
   done
 }
@@ -95,11 +98,28 @@ write_sudoers() {
   sudo visudo -cf "$file" || { sudo rm -f "$file"; echo "[!] sudoers syntax error in $file — aborted" >&2; exit 1; }
 }
 
+BOOTSTRAP_DIR=/run/ca-bootstrap
+BOOTSTRAP_UNIT=ca-bootstrap-sshd
+
+# find_sshd — the sshd binary (sbin is not on a plain user's PATH)
+find_sshd() {
+  local c
+  for c in "$(command -v sshd 2>/dev/null || true)" /usr/sbin/sshd /usr/local/sbin/sshd /sbin/sshd; do
+    [[ -n "$c" && -x "$c" ]] && { echo "$c"; return 0; }
+  done
+  return 1
+}
+
 cleanup_stale_bootstrap() {
   echo "[*] Cleaning up any prior bootstrap window..."
 
-  # Cancel a pending cleanup timer from a previous run. The transient timer
-  # must be stopped too, or systemd-run below fails with "already loaded".
+  # this version's window: its cleanup script stops the sshd, deletes the account and the rule
+  if sudo test -x "$BOOTSTRAP_DIR/cleanup.sh"; then sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true; fi
+  sudo systemctl stop "$BOOTSTRAP_UNIT.service" 2>/dev/null || true
+  sudo systemctl reset-failed "$BOOTSTRAP_UNIT.service" 2>/dev/null || true
+
+  # an older version's window: a timer (stopped here, or the transient unit makes systemd-run
+  # fail with "already loaded"), and a block in the real sshd_config
   sudo systemctl stop bootstrap-cleanup.timer bootstrap-cleanup.service 2>/dev/null || true
   sudo systemctl reset-failed bootstrap-cleanup.timer bootstrap-cleanup.service 2>/dev/null || true
 
@@ -112,9 +132,94 @@ cleanup_stale_bootstrap() {
 
   if sudo grep -q "# Bootstrap window - temporary" /etc/ssh/sshd_config 2>/dev/null; then
     sudo sed -i '/# Bootstrap window - temporary/,/PermitTTY yes/d' /etc/ssh/sshd_config
-    sudo sshd -t && sudo systemctl reload "$SSH_SERVICE" 2>/dev/null || true
-    echo "[*] Removed stale bootstrap SSH block"
+    if sudo sshd -t 2>/dev/null; then
+      sudo systemctl reload "$SSH_SERVICE" 2>/dev/null || true
+      echo "[*] Removed the bootstrap block an older installer left in /etc/ssh/sshd_config"
+    else
+      echo "[!] sshd_config does not validate after removing the old bootstrap block — check it" >&2
+    fi
   fi
+}
+
+# open_bootstrap_window — a second sshd on $BOOTSTRAP_PORT, only for $BOOTSTRAP_USER, by password,
+# for $BOOTSTRAP_TTL minutes. Nothing about the host's own sshd changes.
+open_bootstrap_window() {
+  local sshd_bin cfg="$BOOTSTRAP_DIR/sshd_config" hk
+  sshd_bin="$(find_sshd)" || { echo "[!] sshd not found" >&2; exit 1; }
+
+  if (exec 3<>"/dev/tcp/127.0.0.1/$BOOTSTRAP_PORT") 2>/dev/null; then
+    echo "[!] Port $BOOTSTRAP_PORT is already in use on this host — nothing was changed." >&2
+    exit 1
+  fi
+
+  sudo install -d -m 700 -o root -g root "$BOOTSTRAP_DIR"
+  sudo mkdir -p /run/sshd /var/empty/sshd 2>/dev/null || true     # privilege separation directory (Debian, RHEL)
+
+  {
+    echo "# ca node installer: temporary bootstrap sshd — nothing here touches the host's own sshd"
+    echo "Port $BOOTSTRAP_PORT"
+    for hk in /etc/ssh/ssh_host_*_key; do [[ -f "$hk" ]] && echo "HostKey $hk"; done
+    echo "PidFile $BOOTSTRAP_DIR/sshd.pid"
+    echo "AllowUsers $BOOTSTRAP_USER"
+    echo "PasswordAuthentication yes"
+    echo "PubkeyAuthentication no"
+    echo "KbdInteractiveAuthentication no"
+    echo "PermitRootLogin no"
+    echo "AuthorizedKeysFile none"
+    echo "AllowTcpForwarding no"
+    echo "X11Forwarding no"
+    echo "MaxAuthTries 3"
+    echo "LoginGraceTime 30"
+  } | sudo tee "$cfg" >/dev/null
+
+  # closes the window: sshd, account, sudo rule. Safe to run twice; the control plane runs it
+  # a moment after enrollment, and it runs when the TTL ends.
+  sudo tee "$BOOTSTRAP_DIR/cleanup.sh" >/dev/null <<'CLEANUP_EOF'
+#!/bin/bash
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+user="__USER__"
+dir=/run/ca-bootstrap
+[[ "${1:-}" == --delay ]] && sleep "${2:-2}"
+rm -f /etc/sudoers.d/bootstrap-window
+if [[ -d /run/systemd/system ]] && systemctl is-active --quiet ca-bootstrap-sshd.service 2>/dev/null; then
+  systemctl stop ca-bootstrap-sshd.service 2>/dev/null
+elif [[ -s "$dir/sshd.pid" ]]; then
+  kill "$(cat "$dir/sshd.pid")" 2>/dev/null
+fi
+pkill -u "$user" 2>/dev/null
+userdel -r "$user" 2>/dev/null
+rm -rf "$dir"
+exit 0
+CLEANUP_EOF
+  sudo sed -i "s/__USER__/$BOOTSTRAP_USER/" "$BOOTSTRAP_DIR/cleanup.sh"
+  sudo chmod 700 "$BOOTSTRAP_DIR/cleanup.sh"
+
+  if ! sudo "$sshd_bin" -t -f "$cfg"; then
+    echo "[!] The bootstrap sshd config does not validate — nothing was changed on this host's sshd." >&2
+    sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true
+    exit 1
+  fi
+
+  if [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1; then
+    sudo systemd-run --quiet --collect --unit="$BOOTSTRAP_UNIT" --description="CA node bootstrap sshd (temporary)" \
+      -p "RuntimeMaxSec=$((BOOTSTRAP_TTL * 60))" -p "ExecStopPost=-$BOOTSTRAP_DIR/cleanup.sh" \
+      "$sshd_bin" -D -e -f "$cfg"
+  else
+    # no systemd (a container, Alpine/OpenRC): a detached sshd with a timeout; its cleanup runs when it ends
+    printf '#!/bin/bash\ntimeout %sm %q -D -e -f %q >/dev/null 2>&1\nexec %q\n' "$BOOTSTRAP_TTL" "$sshd_bin" "$cfg" "$BOOTSTRAP_DIR/cleanup.sh" \
+      | sudo tee "$BOOTSTRAP_DIR/run.sh" >/dev/null
+    sudo chmod 700 "$BOOTSTRAP_DIR/run.sh"
+    sudo setsid bash "$BOOTSTRAP_DIR/run.sh" </dev/null >/dev/null 2>&1 &
+  fi
+
+  local _try
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    (exec 3<>"/dev/tcp/127.0.0.1/$BOOTSTRAP_PORT") 2>/dev/null && return 0
+    sleep 1
+  done
+  echo "[!] The bootstrap sshd did not start on port $BOOTSTRAP_PORT. This host's own sshd was not touched." >&2
+  sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true
+  exit 1
 }
 
 BOOTSTRAP_USER="bootstrap-$(openssl rand -hex 4)"
@@ -126,17 +231,22 @@ detect_distro
 check_requirements
 cleanup_stale_bootstrap
 
-echo "[*] Refreshing package cache..."
-sudo $PKG_UPDATE
+# the package cache is only refreshed when something has to be installed (on Arch a bare
+# `pacman -Sy` followed by nothing is a partial upgrade waiting to happen)
+_pkg_refreshed=false
+pkg_install() {
+  if [[ "$_pkg_refreshed" == false ]]; then echo "[*] Refreshing package cache..."; sudo $PKG_UPDATE; _pkg_refreshed=true; fi
+  sudo $PKG_INSTALL "$@"
+}
 
 echo "[*] Ensuring SSH server is installed..."
 if ! command -v sshd &>/dev/null && ! command -v /usr/sbin/sshd &>/dev/null; then
-  sudo $PKG_INSTALL "$SSH_PKG"
+  pkg_install "$SSH_PKG"
 fi
 
 if ! command -v setfacl &>/dev/null; then
   echo "[*] Installing acl..."
-  sudo $PKG_INSTALL acl
+  pkg_install acl
   command -v setfacl &>/dev/null || { echo "[!] setfacl still missing after install" >&2; exit 1; }
 fi
 
@@ -169,41 +279,18 @@ echo "[*] ~/.ssh configured for $CERT_USER"
 # the cert user may sudo (/etc/sudoers.d/ca-agent).
 
 
-sudo useradd -m -s /bin/bash "$BOOTSTRAP_USER"
+# the account also expires by itself (a reboot would lose the timer that deletes it)
+_exp="$(date -u -d "@$(( $(date +%s) + 172800 ))" +%F 2>/dev/null || true)"
+if [[ -n "$_exp" ]]; then sudo useradd -m -s /bin/bash -e "$_exp" "$BOOTSTRAP_USER"
+else sudo useradd -m -s /bin/bash "$BOOTSTRAP_USER"; fi
 echo "$BOOTSTRAP_USER:$BOOTSTRAP_PASS" | sudo chpasswd
 echo "[*] Created bootstrap user: $BOOTSTRAP_USER"
 
 write_sudoers /etc/sudoers.d/bootstrap-window \
   "$BOOTSTRAP_USER ALL=(ALL) NOPASSWD: ALL"
 
-sudo tee -a /etc/ssh/sshd_config > /dev/null <<EOF
-# Bootstrap window - temporary
-Port 22
-Port $BOOTSTRAP_PORT
-Match User $BOOTSTRAP_USER
-    PasswordAuthentication yes
-    PermitTTY yes
-EOF
-echo "[*] Bootstrap SSH block added"
-
-sudo sshd -t || { echo "[!] sshd config invalid — reload aborted. Check /etc/ssh/sshd_config" >&2; exit 1; }
-sudo systemctl reload "$SSH_SERVICE"
-echo "[*] $SSH_SERVICE reloaded"
-
-_buser="$BOOTSTRAP_USER"
-_svc="$SSH_SERVICE"
-
-sudo systemd-run \
-  --on-active="${BOOTSTRAP_TTL}m" \
-  --unit=bootstrap-cleanup \
-  bash -c "
-    userdel -r '$_buser' 2>/dev/null || true
-    rm -f /etc/sudoers.d/bootstrap-window
-    sed -i '/# Bootstrap window - temporary/,/PermitTTY yes/d' /etc/ssh/sshd_config
-    sshd -t && systemctl restart '$_svc'
-    echo '[*] Bootstrap window closed'
-  "
-echo "[*] Cleanup timer set for ${BOOTSTRAP_TTL} minutes"
+open_bootstrap_window
+echo "[*] Bootstrap sshd listening on port $BOOTSTRAP_PORT (this host's own sshd is untouched); closes by itself in ${BOOTSTRAP_TTL} minutes"
 
 PRIMARY_IP="$(get_primary_ip)"
 
