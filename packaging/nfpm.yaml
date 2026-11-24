@@ -59,6 +59,9 @@ contents:
   - src: ./packaging/install-tools.sh
     dst: /usr/lib/ca-control-plane/packaging/install-tools.sh
     file_info: { mode: 0755 }
+  - src: ./packaging/repair-credential.sh
+    dst: /usr/lib/ca-control-plane/packaging/repair-credential.sh
+    file_info: { mode: 0755 }
   - src: ./completions/ca.bash
     dst: /usr/share/bash-completion/completions/ca
   - src: ./completions/_ca

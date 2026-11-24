@@ -114,7 +114,7 @@ cleanup_stale_bootstrap() {
   echo "[*] Cleaning up any prior bootstrap window..."
 
   # this version's window: its cleanup script stops the sshd, deletes the account and the rule
-  if sudo test -x "$BOOTSTRAP_DIR/cleanup.sh"; then sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true; fi
+  if sudo test -f "$BOOTSTRAP_DIR/cleanup.sh"; then sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true; fi
   sudo systemctl stop "$BOOTSTRAP_UNIT.service" 2>/dev/null || true
   sudo systemctl reset-failed "$BOOTSTRAP_UNIT.service" 2>/dev/null || true
 
@@ -202,11 +202,11 @@ CLEANUP_EOF
 
   if [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1; then
     sudo systemd-run --quiet --collect --unit="$BOOTSTRAP_UNIT" --description="CA node bootstrap sshd (temporary)" \
-      -p "RuntimeMaxSec=$((BOOTSTRAP_TTL * 60))" -p "ExecStopPost=-$BOOTSTRAP_DIR/cleanup.sh" \
+      -p "RuntimeMaxSec=$((BOOTSTRAP_TTL * 60))" -p "ExecStopPost=-/bin/bash $BOOTSTRAP_DIR/cleanup.sh" \
       "$sshd_bin" -D -e -f "$cfg"
   else
     # no systemd (a container, Alpine/OpenRC): a detached sshd with a timeout; its cleanup runs when it ends
-    printf '#!/bin/bash\ntimeout %sm %q -D -e -f %q >/dev/null 2>&1\nexec %q\n' "$BOOTSTRAP_TTL" "$sshd_bin" "$cfg" "$BOOTSTRAP_DIR/cleanup.sh" \
+    printf '#!/bin/bash\ntimeout %sm %q -D -e -f %q >/dev/null 2>&1\nexec bash %q\n' "$BOOTSTRAP_TTL" "$sshd_bin" "$cfg" "$BOOTSTRAP_DIR/cleanup.sh" \
       | sudo tee "$BOOTSTRAP_DIR/run.sh" >/dev/null
     sudo chmod 700 "$BOOTSTRAP_DIR/run.sh"
     sudo setsid bash "$BOOTSTRAP_DIR/run.sh" </dev/null >/dev/null 2>&1 &

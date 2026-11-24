@@ -174,6 +174,8 @@ install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.service" /etc/systemd/sys
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/system/ca-renew.timer
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.service"    /etc/systemd/system/ca-ha.service
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.timer"      /etc/systemd/system/ca-ha.timer
+# an existing CA keeps its sealed passphrase, but `ca uninstall` removed the drop-in that hands it to the timer
+sh "$SRC_DIR/packaging/repair-credential.sh" || warn "could not restore the passphrase drop-in for ca-renew.service — see packaging/repair-credential.sh"
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /etc/sysusers.d/ca-control-plane.conf

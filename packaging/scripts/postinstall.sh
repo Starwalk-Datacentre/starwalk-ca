@@ -19,6 +19,8 @@ if [ -f "$f" ] && grep -q '^# Written by ca init' "$f"; then
   rm -f "$f"; rmdir /etc/systemd/system/ca-renew.timer.d 2>/dev/null || true
   [ -d /run/systemd/system ] && systemctl daemon-reload || true
 fi
+# an existing CA keeps its sealed passphrase; make sure the timer's service still gets it
+sh /usr/lib/ca-control-plane/packaging/repair-credential.sh || true
 # the step CLI (signing) and gum (`ca tui`): fetched, checksum-pinned, when not already on PATH.
 # A missing network must not fail the package: the tools can be installed afterwards with
 #   sudo bash /usr/lib/ca-control-plane/packaging/install-tools.sh
