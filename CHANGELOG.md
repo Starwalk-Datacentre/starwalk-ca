@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 — renewals keep their passphrase; enrollment cleans up on noexec /run
 
 - **The renewal timer could not sign anything on a host where the CA passphrase credential
   drop-in was missing** (found in the lab after a manual upgrade): `ca-renew.service` then ran
