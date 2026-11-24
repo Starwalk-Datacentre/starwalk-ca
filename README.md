@@ -73,7 +73,7 @@ is installed, before anything runs):
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/CA-Control-Plane/main/packaging/get.sh
 less get.sh                 # read it first
-sudo bash get.sh            # latest release, or: sudo bash get.sh 1.1.1
+sudo bash get.sh            # latest release, or: sudo bash get.sh 1.1.2
 ```
 
 A private fork or mirror: `sudo GITHUB_TOKEN=… bash get.sh` (a token that can read the repository's
@@ -141,7 +141,7 @@ sudo ca renew --cert db-1-tls
 | `ca route snippet <r> --install` | Keep ca's part of the nginx config (TLS, the app pool) on the nodes as include files |
 | `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
-| `ca upgrade 1.1.1` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
+| `ca upgrade 1.1.2` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
 | `ca ha standby add` | Add a standby control plane ([docs/ha.md](docs/ha.md)) |
 
 Run `ca help`, `ca <noun> --help` or `ca <noun> <verb> --help` for every flag. Shell
