@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **The renewal timer could not sign anything on a host where the CA passphrase credential
+  drop-in was missing** (found in the lab after a manual upgrade): `ca-renew.service` then ran
+  without the sealed passphrase and every scheduled renewal failed. `install.sh` and the
+  .deb/.rpm postinstall now (re)create `ca-renew.service.d/10-credential.conf` through
+  `packaging/repair-credential.sh` (idempotent, honours `CA_CREDSTORE`), and `ca doctor`
+  fails with the exact command when the service has no credential.
+- **The enrollment window's cleanup did not run on hosts that mount `/run` noexec** (hardened
+  Debian/Ubuntu): systemd could not execute `/run/ca-bootstrap/cleanup.sh`, so the window
+  closed but the locked account and its directory stayed behind. The cleanup is now always run
+  through `bash`, and `close-bootstrap.sh` starts it as a unit of its own so stopping the
+  window's sshd cannot kill it half way. Verified on Debian 13 both ways: closed by hand and
+  expired by itself.
+
 ## 1.1.1 — enrolling can no longer lock you out
 
 - **The enrollment window no longer edits the node's sshd_config.** `node/install.sh` used to

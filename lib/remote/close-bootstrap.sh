@@ -9,11 +9,18 @@ ssh_svc="$1" buser="$2"
 # Nobody can log in with the bootstrap password from here on.
 sudo usermod -L "$buser"
 
-if sudo test -x /run/ca-bootstrap/cleanup.sh; then
+if sudo test -f /run/ca-bootstrap/cleanup.sh; then
   # The window is an sshd of its own (node/install.sh): a moment after this session ends, its
   # cleanup stops that sshd, removes the sudo rule and deletes the account. The host's own sshd
   # was never involved.
-  sudo bash -c 'setsid /run/ca-bootstrap/cleanup.sh --delay 2 </dev/null >/dev/null 2>&1 &'
+  # (run through bash: /run is mounted noexec on many hosts. Under systemd it starts as a unit of its
+  # own: this session lives in the window sshd's cgroup, which the cleanup is about to stop.)
+  if [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1 \
+     && sudo systemd-run --quiet --collect --on-active=2 --unit=ca-bootstrap-cleanup /bin/bash /run/ca-bootstrap/cleanup.sh >/dev/null 2>&1; then
+    :
+  else
+    sudo bash -c 'setsid bash /run/ca-bootstrap/cleanup.sh --delay 2 </dev/null >/dev/null 2>&1 &'
+  fi
   echo "[node] bootstrap account locked; its sshd and sudo rule go away in a moment"
   exit 0
 fi

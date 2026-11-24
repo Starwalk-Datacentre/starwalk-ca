@@ -348,6 +348,16 @@ _doctor_scheduling() {
       _dr Scheduling "$([[ "$CA_LAYOUT" == fhs ]] && echo fail || echo warn)" timer \
         "ca-renew.timer is ${en:-not installed}/${act:-inactive}" "sudo systemctl enable --now ca-renew.timer"
     fi
+    # the timer runs as 'ca': with a sealed passphrase the service needs the credential drop-in
+    if [[ "${CA_PASS_STORE:-file}" == systemd-creds && "$CA_LAYOUT" == fhs ]]; then
+      # (systemctl show prints "[unprintable]" for credential properties whether set or not: read the unit text)
+      if systemctl cat ca-renew.service 2>/dev/null | grep -q '^LoadCredentialEncrypted=ca-pass:'; then
+        _dr Scheduling ok credential "ca-renew.service receives the sealed CA passphrase"
+      else
+        _dr Scheduling fail credential "ca-renew.service has no passphrase credential: the timer cannot sign anything" \
+          "sudo sh $CA_CODE_DIR/packaging/repair-credential.sh"
+      fi
+    fi
     res="$(systemctl show ca-renew.service -p Result --value 2>/dev/null || true)"
     case "$res" in
       success|"") ;;
