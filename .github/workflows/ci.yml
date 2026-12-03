@@ -58,6 +58,8 @@ jobs:
       NFPM_VERSION: "2.41.1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0       # the rename test installs 1.1.2 from its tag
       - name: Build .deb and .rpm
         run: |
           curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
@@ -73,3 +75,17 @@ jobs:
           v="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
           docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh "$v"
           docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" rockylinux:9 bash /src/tests/package/check.sh "$v"
+      - name: Upgrade across the rename from 1.1.2 (tarball and packages)
+        run: |
+          v="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
+          git worktree add --detach /tmp/old-tree v1.1.2
+          mkdir -p dist-old
+          git archive --format=tar.gz --prefix="ca-control-plane-1.1.2/" -o dist-old/ca-control-plane-1.1.2.tar.gz v1.1.2
+          (cd /tmp/old-tree && VERSION=1.1.2 nfpm package -f packaging/nfpm.yaml -p deb -t "$GITHUB_WORKSPACE/dist-old/" \
+             && VERSION=1.1.2 nfpm package -f packaging/nfpm.yaml -p rpm -t "$GITHUB_WORKSPACE/dist-old/")
+          git archive --format=tar.gz --prefix="starwalk-ca-$v/" -o "dist/starwalk-ca-$v.tar.gz" HEAD
+          (cd dist-old && sha256sum * > SHA256SUMS)
+          (cd dist && rm -f SHA256SUMS && sha256sum * > SHA256SUMS)
+          for image in debian:trixie-slim rockylinux:9; do
+            docker run --rm -v "$PWD/dist-old:/old:ro" -v "$PWD/dist:/new:ro" -v "$PWD:/src:ro" "$image" bash /src/tests/package/rename.sh "$v"
+          done

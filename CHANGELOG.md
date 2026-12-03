@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 — CA-Control-Plane is now Starwalk CA
+
+- **New name.** The product is Starwalk CA, the repository `Starwalk-Datacentre/starwalk-ca`, the
+  package `starwalk-ca`, the release tarball `starwalk-ca-<v>.tar.gz`. The `ca` command, `/etc/ca`,
+  `/var/lib/ca`, the systemd units and the node agent are unchanged. Entries below keep the names
+  that were true when they shipped.
+- **Tarball installs move** from `/opt/ca-control-plane` to `/opt/starwalk-ca` (and snapshots to
+  `/var/backups/starwalk-ca`) during `ca upgrade`, with links left at the old paths. Rolling back to
+  1.1.x moves them back.
+- **`starwalk-ca` packages replace `ca-control-plane`** and re-enable the renewal timer on a host
+  that has a CA, because removing the old package disables it.
+- Releases also carry `ca-control-plane-<v>.tar.gz` so that 1.1.x installs can still
+  `ca upgrade <version>`. With `cosign` installed they need `ca upgrade --file` instead: see
+  [docs/migration.md](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+- `ca upgrade` and `get.sh` still fetch and verify releases from before the rename.
+
 ## 1.1.2 — renewals keep their passphrase; enrollment cleans up on noexec /run
 
 - **The renewal timer could not sign anything on a host where the CA passphrase credential

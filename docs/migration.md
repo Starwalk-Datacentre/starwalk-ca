@@ -1,8 +1,55 @@
-# Migrating to 1.0 and 1.1
+# Migrating between releases
+
+## From 1.1 to 1.2 (the rename to Starwalk CA)
+
+The project is now **Starwalk CA** (repository `Starwalk-Datacentre/starwalk-ca`). Nothing about
+your CA changes: the command is `ca`, configuration and data stay in `/etc/ca` and `/var/lib/ca`,
+the units are still `ca-renew.*` and `ca-ha.*`, and node agents do not need an update.
+
+| | up to 1.1.x | from 1.2.0 |
+|---|---|---|
+| Tarball install | `/opt/ca-control-plane` | `/opt/starwalk-ca` |
+| Pre-upgrade snapshots | `/var/backups/ca-control-plane` | `/var/backups/starwalk-ca` |
+| Package | `ca-control-plane` | `starwalk-ca` |
+| Package files | `/usr/lib/ca-control-plane` | `/usr/lib/starwalk-ca` |
+| Release tarball | `ca-control-plane-<v>.tar.gz` | `starwalk-ca-<v>.tar.gz` |
+
+**Tarball installs:** upgrade as usual.
+
+```sh
+sudo ca upgrade 1.2.0
+sudo ca doctor
+```
+
+The installer moves the two directories and leaves links at the old paths, so your own cron lines
+and scripts keep working. `sudo ca upgrade --rollback` to 1.1.x moves them back. Go back with
+`ca upgrade`, not by running an old `install.sh` by hand: only `ca upgrade` restores the old layout.
+
+If `cosign` is installed on the host, `ca upgrade 1.2.0` **run from 1.1.x** refuses the release:
+1.1.x expects the signature to name the repository's old name. Download `starwalk-ca-1.2.0.tar.gz`,
+`SHA256SUMS` and `SHA256SUMS.sigstore.json` from the release, verify the signature as in
+[SECURITY.md](../SECURITY.md#verifying-releases), then:
+
+```sh
+sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS
+```
+
+**Package installs:** install the new package; it replaces the old one.
+
+```sh
+sudo apt install ./starwalk-ca_1.2.0_all.deb        # Debian, Ubuntu
+sudo dnf install ./starwalk-ca-1.2.0-1.noarch.rpm   # RHEL, Rocky, Alma, Fedora
+```
+
+Removing the old package disables the renewal timer, so the new one enables it again on a host that
+has a CA (and `ca-ha.timer` on an HA primary or standby). Check with `sudo ca doctor`.
+
+**A saved `get.sh` or a git checkout:** download `get.sh` again; for a clone,
+`git remote set-url origin https://github.com/Starwalk-Datacentre/starwalk-ca.git`.
 
 ## From 1.0 to 1.1
 
-Upgrade in place (`sudo ca upgrade 1.1.2`, or the package). Then:
+Upgrade in place (`sudo ca upgrade 1.1.2`, or the 1.1.2 package). Then:
 
 - `ca status --live` shows `agent_outdated` once, because the agent now has its own version:
   `sudo ca node upgrade --all`, or for nodes that refuse self-update

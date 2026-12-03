@@ -6,7 +6,8 @@
 
 cmd_uninstall() {
   local PURGE
-  : "${CA_PREFIX:=/opt/ca-control-plane}"
+  : "${CA_PREFIX:=/opt/starwalk-ca}"
+  : "${CA_OLD_PREFIX:=/opt/ca-control-plane}"     # 1.1.x and earlier; a link to CA_PREFIX after the rename
   cli_begin "uninstall" "Remove the software; keep the CA unless --purge (run as root)." "json yes"
   cli_opt --purge bool PURGE "Also delete /etc/ca, /var/lib/ca and the 'ca' user — the CA is gone for good"
   cli_example "sudo ca uninstall"
@@ -15,8 +16,8 @@ cmd_uninstall() {
 
   local real; real="$(readlink -f "$CA_CODE_DIR")"
   case "$real" in
-    "$CA_PREFIX"/releases/*) ;;
-    /usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package — use: apt remove ca-control-plane (or apt purge to delete the CA)" ;;
+    "$CA_PREFIX"/releases/*|"$CA_OLD_PREFIX"/releases/*) ;;
+    /usr/lib/starwalk-ca*) die "$EX_PRECOND" "Installed from a package — use: apt remove starwalk-ca (or dnf remove starwalk-ca)" ;;
     *) die "$EX_PRECOND" "Running from $real, not an install.sh installation" ;;
   esac
 
@@ -55,10 +56,10 @@ cmd_uninstall() {
   [[ -d /run/systemd/system ]] && systemctl daemon-reload 2>/dev/null || true
   local link
   for link in /usr/bin/ca /usr/local/bin/ca /usr/share/bash-completion/completions/ca /usr/local/share/zsh/site-functions/_ca /usr/share/zsh/site-functions/_ca; do
-    [[ -L "$link" && "$(readlink "$link")" == "$CA_PREFIX"/* ]] && rm -f "$link"
+    [[ -L "$link" && ( "$(readlink "$link")" == "$CA_PREFIX"/* || "$(readlink "$link")" == "$CA_OLD_PREFIX"/* ) ]] && rm -f "$link"
   done
-  rm -f /etc/sysusers.d/ca-control-plane.conf /etc/tmpfiles.d/ca-control-plane.conf
-  rm -rf "${CA_PREFIX:?}"
+  rm -f /etc/sysusers.d/starwalk-ca.conf /etc/tmpfiles.d/starwalk-ca.conf /etc/sysusers.d/ca-control-plane.conf /etc/tmpfiles.d/ca-control-plane.conf
+  rm -rf "${CA_PREFIX:?}" "${CA_OLD_PREFIX:?}"
   ok "Software removed"
 
   if [[ "$PURGE" == true ]]; then

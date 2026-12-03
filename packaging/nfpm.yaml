@@ -1,8 +1,8 @@
 # nfpm package spec — .deb and .rpm from the same tree.
 #   VERSION=0.3.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
-# Package installs keep the code in /usr/lib/ca-control-plane and are upgraded
+# Package installs keep the code in /usr/lib/starwalk-ca and are upgraded
 # with apt/dnf; `ca upgrade` is for install.sh (tarball) installs.
-name: ca-control-plane
+name: starwalk-ca
 arch: all
 platform: linux
 version: ${VERSION}
@@ -11,9 +11,9 @@ section: admin
 priority: optional
 maintainer: Starwalk Datacentre
 vendor: Starwalk Datacentre
-homepage: https://github.com/Starwalk-Datacentre/CA-Control-Plane
+homepage: https://github.com/Starwalk-Datacentre/starwalk-ca
 description: |
-  Bash + SSH control plane for a private certificate authority.
+  Starwalk CA: a bash + SSH control plane for a private certificate authority.
   Issues and rotates mTLS certificate pairs for services on your own network,
   pushing them to nodes over SSH. Nothing runs permanently on the nodes: a small
   agent there is the only command the control plane's key can run.
@@ -31,36 +31,51 @@ depends:
 recommends:
   - sshpass
 
+# The package was called ca-control-plane up to 1.1.x: installing this one removes that one.
+# (rpm turns `replaces` into Obsoletes.)
+replaces:
+  - ca-control-plane
+provides:
+  - ca-control-plane
+
 overrides:
   deb:
     depends: [bash, jq, openssl, util-linux, bsdextrautils, openssh-client, systemd, curl, ca-certificates]
+    conflicts: [ca-control-plane]
   rpm:
     depends: [bash, jq, openssl, util-linux, openssh-clients, systemd, curl, ca-certificates]
 
+rpm:
+  scripts:
+    posttrans: ./packaging/scripts/posttrans.sh
+
 contents:
   - src: ./ca
-    dst: /usr/lib/ca-control-plane/ca
+    dst: /usr/lib/starwalk-ca/ca
     file_info: { mode: 0755 }
   - src: ./commands
-    dst: /usr/lib/ca-control-plane/commands
+    dst: /usr/lib/starwalk-ca/commands
     type: tree
   - src: ./lib
-    dst: /usr/lib/ca-control-plane/lib
+    dst: /usr/lib/starwalk-ca/lib
     type: tree
   - src: ./node
-    dst: /usr/lib/ca-control-plane/node
+    dst: /usr/lib/starwalk-ca/node
     type: tree
   - src: ./templates
-    dst: /usr/lib/ca-control-plane/templates
+    dst: /usr/lib/starwalk-ca/templates
     type: tree
   - src: ./completions
-    dst: /usr/lib/ca-control-plane/completions
+    dst: /usr/lib/starwalk-ca/completions
     type: tree
   - src: ./packaging/install-tools.sh
-    dst: /usr/lib/ca-control-plane/packaging/install-tools.sh
+    dst: /usr/lib/starwalk-ca/packaging/install-tools.sh
     file_info: { mode: 0755 }
   - src: ./packaging/repair-credential.sh
-    dst: /usr/lib/ca-control-plane/packaging/repair-credential.sh
+    dst: /usr/lib/starwalk-ca/packaging/repair-credential.sh
+    file_info: { mode: 0755 }
+  - src: ./packaging/restore-timers.sh
+    dst: /usr/lib/starwalk-ca/packaging/restore-timers.sh
     file_info: { mode: 0755 }
   - src: ./completions/ca.bash
     dst: /usr/share/bash-completion/completions/ca
@@ -71,17 +86,17 @@ contents:
     dst: /usr/share/zsh/site-functions/_ca
     packager: rpm
   - src: ./docs
-    dst: /usr/share/doc/ca-control-plane/docs
+    dst: /usr/share/doc/starwalk-ca/docs
     type: tree
   - src: ./README.md
-    dst: /usr/share/doc/ca-control-plane/README.md
+    dst: /usr/share/doc/starwalk-ca/README.md
   - src: ./CHANGELOG.md
-    dst: /usr/share/doc/ca-control-plane/CHANGELOG.md
+    dst: /usr/share/doc/starwalk-ca/CHANGELOG.md
   - src: ./SECURITY.md
-    dst: /usr/share/doc/ca-control-plane/SECURITY.md
+    dst: /usr/share/doc/starwalk-ca/SECURITY.md
   - src: ./LICENSE
-    dst: /usr/share/licenses/ca-control-plane/LICENSE
-  - src: /usr/lib/ca-control-plane/ca
+    dst: /usr/share/licenses/starwalk-ca/LICENSE
+  - src: /usr/lib/starwalk-ca/ca
     dst: /usr/bin/ca
     type: symlink
   - src: ./packaging/systemd/ca-renew.service
@@ -92,10 +107,10 @@ contents:
     dst: /usr/lib/systemd/system/ca-ha.service
   - src: ./packaging/systemd/ca-ha.timer
     dst: /usr/lib/systemd/system/ca-ha.timer
-  - src: ./packaging/sysusers.d/ca-control-plane.conf
-    dst: /usr/lib/sysusers.d/ca-control-plane.conf
-  - src: ./packaging/tmpfiles.d/ca-control-plane.conf
-    dst: /usr/lib/tmpfiles.d/ca-control-plane.conf
+  - src: ./packaging/sysusers.d/starwalk-ca.conf
+    dst: /usr/lib/sysusers.d/starwalk-ca.conf
+  - src: ./packaging/tmpfiles.d/starwalk-ca.conf
+    dst: /usr/lib/tmpfiles.d/starwalk-ca.conf
 
 scripts:
   postinstall: ./packaging/scripts/postinstall.sh

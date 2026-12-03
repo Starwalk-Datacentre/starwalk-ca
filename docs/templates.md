@@ -16,7 +16,7 @@ ca template show services nginx      # one file
 To change one, copy it to the same path under `/etc/ca/templates/` and edit the copy:
 
 ```sh
-sudo install -D -m 640 -o root -g ca /opt/ca-control-plane/current/templates/profiles/default.conf \
+sudo install -D -m 640 -o root -g ca /opt/starwalk-ca/current/templates/profiles/default.conf \
      /etc/ca/templates/profiles/default.conf
 ```
 

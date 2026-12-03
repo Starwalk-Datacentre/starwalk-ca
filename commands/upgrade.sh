@@ -2,32 +2,38 @@
 # commands/upgrade.sh — ca upgrade: move a tarball install to another release
 #
 #   ca upgrade 0.4.0                         download from GitHub releases, verify, install
-#   ca upgrade --file ca-control-plane-0.4.0.tar.gz [--sha256 <hex> | --checksums SHA256SUMS]
+#   ca upgrade --file starwalk-ca-1.2.0.tar.gz [--sha256 <hex> | --checksums SHA256SUMS]
 #   ca upgrade --rollback                    back to the previous release
 #   ca upgrade --list
 #
 # Every release tarball is checked against SHA256SUMS (and its sigstore
 # signature when cosign is installed) before anything runs. State is
-# snapshotted to /var/backups/ca-control-plane first. Package installs
+# snapshotted to /var/backups/starwalk-ca first. Package installs
 # (.deb/.rpm) upgrade through apt/dnf instead.
+#
+# Up to 1.1.x the project was called CA-Control-Plane. Those releases keep their old file names and
+# signatures, and only run from the old paths: going back to one moves the directories back first.
 
-: "${CA_PREFIX:=/opt/ca-control-plane}"
-: "${CA_RELEASE_REPO:=Starwalk-Datacentre/CA-Control-Plane}"
-: "${CA_SNAPSHOT_DIR:=/var/backups/ca-control-plane}"
+: "${CA_PREFIX:=/opt/starwalk-ca}"
+: "${CA_OLD_PREFIX:=/opt/ca-control-plane}"
+: "${CA_RELEASE_REPO:=Starwalk-Datacentre/starwalk-ca}"
+: "${CA_SNAPSHOT_DIR:=/var/backups/starwalk-ca}"
+: "${CA_OLD_SNAPSHOT_DIR:=/var/backups/ca-control-plane}"
+CA_RENAMED_IN="1.2.0"        # the first release called Starwalk CA
 
 cmd_upgrade() {
   local VERSION FILE SHA CHECKSUMS ROLLBACK LIST FORCE
   cli_begin "upgrade" "Upgrade (or roll back) a tarball install, verifying the release first (run as root)." "json dry-run yes"
   cli_arg VERSION
-  cli_opt --version   str  VERSION   "Release to install from GitHub, e.g. 0.4.0"
+  cli_opt --version   str  VERSION   "Release to install from GitHub, e.g. 1.2.0"
   cli_opt --file      str  FILE      "Local release tarball instead of downloading"
   cli_opt --sha256    str  SHA       "Expected SHA-256 of --file"
   cli_opt --checksums str  CHECKSUMS "SHA256SUMS file listing --file"
   cli_opt --rollback  bool ROLLBACK  "Switch back to the previous release"
   cli_opt --list      bool LIST      "List installed releases"
   cli_opt --force     bool FORCE     "Reinstall even if that version is already current"
-  cli_example "sudo ca upgrade 0.4.0"
-  cli_example "sudo ca upgrade --file ./ca-control-plane-0.4.0.tar.gz --checksums ./SHA256SUMS"
+  cli_example "sudo ca upgrade 1.2.0"
+  cli_example "sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS"
   cli_example "sudo ca upgrade --rollback"
   cli_parse "$@"
 
@@ -55,7 +61,7 @@ cmd_upgrade() {
     [[ "$CA_DRY_RUN" == true ]] && { say "[dry-run] nothing changed"; return 0; }
     confirm "Roll back to $previous?" || { say "Aborted."; return 0; }
     _upgrade_snapshot "$current" "$previous"
-    bash "$CA_PREFIX/releases/$previous/install.sh" --no-deps >/dev/null || die "Rollback installer failed"
+    _upgrade_install "$CA_PREFIX/releases/$previous" || die "Rollback installer failed"
     _upgrade_completion_links
     ok "Rolled back to $previous (snapshot: $_UPGRADE_SNAPSHOT)"
     [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: $f, to: $t}' --arg f "$current" --arg t "$previous"
@@ -78,15 +84,22 @@ cmd_upgrade() {
     [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "$EX_USAGE" "Not a version: $VERSION"
     require_cmd curl
     local base="https://github.com/$CA_RELEASE_REPO/releases/download/v$VERSION"
-    tarball="$work/ca-control-plane-$VERSION.tar.gz"
+    local asset signer="$CA_RELEASE_REPO"
+    asset="starwalk-ca-$VERSION.tar.gz"
+    if _upgrade_before_rename "$VERSION"; then
+      asset="ca-control-plane-$VERSION.tar.gz"
+      # signed under the repository's former name
+      [[ "$CA_RELEASE_REPO" != Starwalk-Datacentre/starwalk-ca ]] || signer="($CA_RELEASE_REPO|Starwalk-Datacentre/CA-Control-Plane)"
+    fi
+    tarball="$work/$asset"
     info "Downloading v$VERSION from $CA_RELEASE_REPO..."
-    curl -fsSL -o "$tarball" "$base/ca-control-plane-$VERSION.tar.gz" || die "Download failed: $base/ca-control-plane-$VERSION.tar.gz"
+    curl -fsSL -o "$tarball" "$base/$asset" || die "Download failed: $base/$asset"
     curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "Download failed: $base/SHA256SUMS"
     CHECKSUMS="$work/SHA256SUMS"
     if command -v cosign >/dev/null 2>&1; then
       curl -fsSL -o "$work/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" || die "Release has no signature bundle"
       cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-        --certificate-identity-regexp "^https://github.com/$CA_RELEASE_REPO/\.github/workflows/release\.yml@refs/tags/v" \
+        --certificate-identity-regexp "^https://github.com/$signer/\.github/workflows/release\.yml@refs/tags/v" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — refusing to upgrade"
       ok "Release signature verified (sigstore)"
@@ -111,7 +124,7 @@ cmd_upgrade() {
   tar -xzf "$tarball" -C "$work" || die "Not a valid tarball"
   local top
   top="$(find "$work" -mindepth 2 -maxdepth 2 -name install.sh -path '*/install.sh' -printf '%h\n' | head -1)"
-  [[ -n "$top" && -f "$top/lib/core.sh" ]] || die "Tarball does not contain a ca-control-plane release"
+  [[ -n "$top" && -f "$top/lib/core.sh" ]] || die "Tarball does not contain a Starwalk CA release"
   local new
   new="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$top/lib/core.sh")"
   [[ -n "$new" ]] || die "Cannot read the release version"
@@ -122,7 +135,7 @@ cmd_upgrade() {
   confirm "Install $new?" || { say "Aborted."; return 0; }
 
   _upgrade_snapshot "$current" "$new"
-  bash "$top/install.sh" --no-deps >/dev/null || die "Installer for $new failed — still on $current. Snapshot: $_UPGRADE_SNAPSHOT"
+  _upgrade_install "$top" || die "Installer for $new failed — still on $current. Snapshot: $_UPGRADE_SNAPSHOT"
   _upgrade_completion_links
   _upgrade_prune
   ok "Upgraded $current → $new (rollback: sudo ca upgrade --rollback)"
@@ -137,7 +150,7 @@ _upgrade_completion_links() {
   [[ -d "$CA_PREFIX/current/completions" ]] && return 0
   local link
   for link in /usr/share/bash-completion/completions/ca /usr/local/share/zsh/site-functions/_ca; do
-    [[ -L "$link" && "$(readlink "$link")" == "$CA_PREFIX"/* ]] && rm -f "$link"
+    [[ -L "$link" && ( "$(readlink "$link")" == "$CA_PREFIX"/* || "$(readlink "$link")" == "$CA_OLD_PREFIX"/* ) ]] && rm -f "$link"
   done
   return 0
 }
@@ -145,10 +158,44 @@ _upgrade_completion_links() {
 _upgrade_require_tarball_install() {
   local real; real="$(readlink -f "$CA_CODE_DIR")"
   case "$real" in
-    "$CA_PREFIX"/releases/*) return 0 ;;
-    /usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package — upgrade with apt/dnf" ;;
+    "$CA_PREFIX"/releases/*|"$CA_OLD_PREFIX"/releases/*) return 0 ;;
+    /usr/lib/starwalk-ca*|/usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package — upgrade with apt/dnf" ;;
     *) die "$EX_PRECOND" "Running from $real, not an install.sh release — update the checkout and re-run install.sh" ;;
   esac
+}
+
+# _upgrade_before_rename <version> — released while the project was still CA-Control-Plane
+_upgrade_before_rename() {
+  [[ "$1" != "$CA_RENAMED_IN" && "$(printf '%s\n' "$1" "$CA_RENAMED_IN" | sort -V | head -1)" == "$1" ]]
+}
+
+# _upgrade_swap <from> <to> — move a real directory and leave a link where it was
+_upgrade_swap() {
+  local from="$1" to="$2"
+  [[ -d "$from" && ! -L "$from" ]] || return 0
+  if [[ -L "$to" ]]; then rm -f "$to"; fi
+  [[ ! -e "$to" ]] || die "$EX_PRECOND" "Both $from and $to exist — move one of them away, then run this again"
+  mv -T "$from" "$to" && ln -s "$to" "$from" || die "Could not move $from to $to"
+}
+
+# _upgrade_install <release dir> — run that release's installer. One from before the rename only
+# knows the old paths (and its own upgrade and uninstall insist on them), so the directories move
+# back first; the links left at the new paths keep this running command working.
+_upgrade_install() {
+  local dir="$1"
+  if ! grep -qx 'PREFIX="/opt/ca-control-plane"' "$dir/install.sh" 2>/dev/null; then
+    bash "$dir/install.sh" --no-deps >/dev/null
+    return
+  fi
+  _upgrade_swap "$CA_PREFIX" "$CA_OLD_PREFIX"
+  _upgrade_swap "$CA_SNAPSHOT_DIR" "$CA_OLD_SNAPSHOT_DIR"
+  [[ "$dir" != "$CA_PREFIX"/* ]] || dir="$CA_OLD_PREFIX${dir#"$CA_PREFIX"}"
+  if ! bash "$dir/install.sh" --no-deps >/dev/null; then
+    _upgrade_swap "$CA_OLD_PREFIX" "$CA_PREFIX"
+    _upgrade_swap "$CA_OLD_SNAPSHOT_DIR" "$CA_SNAPSHOT_DIR"
+    return 1
+  fi
+  rm -f "${CA_SYSTEM_ETC:-/etc}/sysusers.d/starwalk-ca.conf" "${CA_SYSTEM_ETC:-/etc}/tmpfiles.d/starwalk-ca.conf" 2>/dev/null || true
 }
 
 # Local, same-host snapshot of state (not a portable backup: sealed
