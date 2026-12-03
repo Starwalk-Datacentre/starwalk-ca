@@ -1,0 +1,21 @@
+name: Feature request
+description: Something StarWalk CA should be able to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem matters more than the solution. How do you handle it today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A command, an option, a template, a document…
+  - type: textarea
+    id: context
+    attributes:
+      label: Your setup
+      description: Roughly how many servers, which services, and anything that limits what you can run.

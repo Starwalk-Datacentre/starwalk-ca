@@ -1,8 +1,8 @@
 # Migrating between releases
 
-## From 1.1 to 1.2 (the rename to Starwalk CA)
+## From 1.1 to 1.2 (the rename to StarWalk CA)
 
-The project is now **Starwalk CA** (repository `Starwalk-Datacentre/starwalk-ca`). Nothing about
+The project is now **StarWalk CA** (repository `Starwalk-Datacentre/starwalk-ca`). Nothing about
 your CA changes: the command is `ca`, configuration and data stay in `/etc/ca` and `/var/lib/ca`,
 the units are still `ca-renew.*` and `ca-ha.*`, and node agents do not need an update.
 
@@ -64,8 +64,8 @@ Upgrade in place (`sudo ca upgrade 1.1.2`, or the 1.1.2 package). Then:
 Upgrade in place; nothing else is needed:
 
 ```sh
-sudo ca upgrade 1.0.0          # tarball installs (verified, snapshot first; --rollback to go back)
-sudo apt install ./ca-control-plane_1.0.0_all.deb   # package installs
+sudo ca upgrade 1.1.2          # tarball installs (verified, snapshot first; --rollback to go back)
+sudo apt install ./ca-control-plane_1.1.2_all.deb   # package installs
 ```
 
 The registry is upgraded to schema 2 automatically on first use if it is still at

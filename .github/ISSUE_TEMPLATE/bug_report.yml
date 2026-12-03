@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work the way the documentation says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. **Is it a security problem?** Stop here and follow the [security policy](https://github.com/Starwalk-Datacentre/starwalk-ca/security/policy) instead.
+
+        Remove secrets before posting: keys, passphrases, bootstrap passwords, webhook URLs.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands, in order.
+      placeholder: |
+        1. sudo ca …
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The error, and `sudo ca doctor` if the CA is set up.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `ca version`
+    validations:
+      required: true
+  - type: input
+    id: cp
+    attributes:
+      label: Control plane system
+      placeholder: Debian 13, installed with get.sh
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node system and service
+      placeholder: Rocky Linux 9, nginx 1.26
