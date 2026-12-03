@@ -79,7 +79,7 @@ sudo bash get.sh            # latest release, or: sudo bash get.sh 1.1.2
 A private fork or mirror: `sudo GITHUB_TOKEN=… bash get.sh` (a token that can read the repository's
 contents) fetches the release assets through the API, with the same checks.
 
-**Packages**: every release has `.deb` and `.rpm` files (`apt install ./ca-control-plane_1.0.0_all.deb`).
+**Packages**: every release has `.deb` and `.rpm` files (`apt install ./ca-control-plane_1.1.2_all.deb`).
 
 **From a checkout**: `sudo bash install.sh`.
 
