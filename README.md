@@ -36,7 +36,7 @@ reloads the services that use them, and keeps renewing them.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
   CP["<b>Control plane</b><br/>ca + your CA<br/>checks every 15 minutes"]
   P["<b>Proxy server</b><br/>nginx or HAProxy"]
   A["<b>App server</b><br/>nginx, PostgreSQL, …"]
@@ -51,7 +51,7 @@ and health-checks it. If any step fails, the old files come back.
 
 ## Quick start
 
-You will put a certificate on one nginx server and see it renew. Allow about ten minutes.
+You will put a certificate on one nginx server. Allow about ten minutes.
 
 **You need two Linux machines:**
 
@@ -64,7 +64,8 @@ Run every command **on the control plane** unless it says otherwise.
 
 ### 1. Install
 
-On RHEL, Rocky or Alma, first run `sudo dnf install epel-release`, which provides `sshpass`.
+`sshpass` comes from EPEL on the RHEL family. On Rocky or Alma, first run `sudo dnf install epel-release`;
+on RHEL, [enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/).
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
