@@ -1,0 +1,63 @@
+# Troubleshooting
+
+Start here. It checks the whole setup and says how to fix what it finds:
+
+```sh
+sudo ca doctor
+```
+
+## Installing
+
+| You see | Do this |
+|---|---|
+| `sshpass not found` (RHEL, Rocky, Alma) | `sudo dnf install epel-release sshpass` |
+| `step` or `gum` missing | `sudo bash "$(dirname "$(readlink -f "$(command -v ca)")")/packaging/install-tools.sh"` |
+| `cosign not installed: verifying checksums only` | Not an error. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify the signature too |
+| `Clock is not NTP-synchronised` | Turn on chrony or systemd-timesyncd. Short-lived certificates need the right time |
+| `Run ca as root` | Put `sudo` in front |
+
+## Enrolling a server
+
+| You see | Do this |
+|---|---|
+| `Could not read a host key from …:2222` | The control plane cannot reach port 2222. Check the firewall, and that the 15 minutes have not run out |
+| `Bootstrap login failed` | Wrong user or password, or the window closed. Run the node installer again and use the new ones |
+| `Port 2222 is already in use on this host` | Something on the server already uses it. Free it, then run the node installer again |
+| `The agent did not answer over the new key` | If SSH is not on port 22, add `--ssh-port <port>`. Check that the server's sshd allows key logins, and the `cert` user if you use `AllowUsers` |
+| The host key shown does not match | **Stop: do not accept it.** Something else may be answering. On the server, compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` |
+| `HOST KEY CHANGED` | Only if you rebuilt the server: `sudo ca node pin <name> --reset` |
+
+Running the node installer again is safe. It closes the earlier window first.
+
+## Renewing
+
+See what would happen first with `sudo ca renew --cert <id> --dry-run`.
+
+| You see | Do this |
+|---|---|
+| The service's check or reload failed | The old files are back in place. Fix the service on the server (for nginx, `sudo nginx -t`), then renew again |
+| `No certs match` | `sudo ca cert ls` lists the ids |
+| `… is disabled` | `sudo ca cert enable <id>` |
+| `Another 'ca renew' is already running` | The timer is busy. Try again in a minute |
+| Nothing renews by itself | `systemctl status ca-renew.timer`, and `journalctl -u ca-renew` for the reason |
+| `CA passphrase unavailable` | `sudo ca doctor` gives the exact command to restore it |
+| `--reload` is ignored, with a warning | The server decides what runs. Put a template in `/etc/ca-agent/services/<service>.conf` **on the server**: see [Templates](templates.md#where-the-commands-come-from-on-agent-nodes) |
+
+## Connections fail
+
+| You see | Do this |
+|---|---|
+| `unable to get local issuer certificate` | The client does not trust your CA. Give it `/var/lib/ca/pki/certs/root_ca.crt` |
+| The name does not match | Connect using a name in the certificate. `sudo ca cert show <id>` lists them; `--san` sets them |
+| `400 No required SSL certificate was sent` (nginx) | The app wants a client certificate. Check the proxy has its half of `sudo ca route snippet <route>` |
+| `403` from the app on an mTLS route | The client's certificate is not the one the route expects. Compare with `sudo ca route show <route>` |
+
+## Backups
+
+**Backups made after `ca pki root export --remove` cannot be restored** in releases up to 1.1.2:
+`ca restore` stops with `Backup has no CA key at`. Until that is fixed, make a backup **before** taking
+the root key offline, keep it, and check every backup with `ca restore --verify-only`.
+
+## Still stuck?
+
+See [Getting help](../SUPPORT.md).

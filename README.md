@@ -1,185 +1,247 @@
-# Starwalk CA
+<div align="center">
 
-A private certificate authority for your own network, run with **bash and ssh only**.
+<img src=".github/assets/banner.png" alt="StarWalk Certificate Authority" width="820">
 
-> Called **CA-Control-Plane** up to 1.1.x. The command is still `ca`, and your CA in `/etc/ca` and
-> `/var/lib/ca` stays where it is: see [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+### Certificates on your internal Linux servers that renew themselves, over the SSH you already have.
 
-`ca` issues short-lived certificates, puts them on your servers over ssh, reloads the
-services that use them, and keeps renewing them. Its main job is **mTLS between a
-reverse proxy and the apps behind it**: one command declares a route, and the control
-plane keeps a matched client cert on the proxy and server cert on the app, plus the
-config snippets both ends need.
+[![CI](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Starwalk-Datacentre/starwalk-ca?label=release)](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest) [![License](https://img.shields.io/github/license/Starwalk-Datacentre/starwalk-ca)](LICENSE)
 
-There is no daemon on the nodes and no new port or protocol. The control plane reaches
-each node through an ssh key whose only possible command is a small agent, and private
-keys are generated on the node and never leave it.
+[Quick start](#quick-start) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
-```
-                       ┌──────────────── control plane (ca) ────────────────┐
-                       │  registry.json   desired: nodes, services, certs,  │
-                       │                  routes                            │
-                       │  state.json      observed: serials, expiry, errors │
-                       │  signing CA      intermediate (root key offline-able)
-                       │  ca-renew.timer  every 15 min: renew what is due   │
-                       └───────┬───────────────────────────┬────────────────┘
-          ssh, forced command  │                           │  ssh, forced command
-                               ▼                           ▼
-                ┌── outreach node ──┐            ┌──── app node ─────┐
- clients ──────▶│ nginx / haproxy   │── mTLS ───▶│ nginx / your app  │
-                │ ca-agent          │            │ ca-agent          │
-                └───────────────────┘            └───────────────────┘
-```
+</div>
 
-## What you get
+---
 
-- **Certificates as the unit of work**: each cert renews, fails and is reported on its own;
-  a broken node never holds the others back.
-- **Keys made on the node.** The agent creates a CSR there; only the signed certificate
-  travels. New files are validated by the service (`nginx -t`), reloaded, health-checked,
-  and **rolled back** automatically if any step fails.
-- **Due-based renewal** from a systemd timer: a cert renews when it enters its profile's
-  renewal window (default: 7-day certs, renewed with 56h left). Parallel across nodes,
-  one node at a time inside a rolling group, retried on transient ssh errors.
-- **mTLS routes with pools**: `ca route add web --outreach edge-1 --outreach edge-2 --app app-1 --app app-2`
-  issues every cert the pair of pools needs; `ca route snippet web` prints the nginx or
-  haproxy config for each member.
-- **Templates for everything** a service needs (validate, reload, health, file format and
-  modes), cert profiles (lifetime, window, key type, EKU) and config snippets. Overridable
-  per host, parsed and never executed.
-- **Observability**: `ca status --live` compares what each node holds with what was
-  issued (drift), `ca doctor` checks the whole setup, Prometheus textfile metrics,
-  webhook/mail alerts with dedup and recovery notices, and an audit log of every change.
-- **High availability**: an optional standby control plane receives everything over
-  ssh, alerts when the primary goes quiet, and takes over with `ca ha promote`. Epoch
-  fencing at every node means an old primary that comes back cannot change anything.
-- **A terminal UI** (`ca tui`, built on [gum](https://github.com/charmbracelet/gum)) over
-  the same commands, and `--json`, `--dry-run`, `--yes` and stable exit codes on the CLI
-  for scripts.
-- **Secure by default**: pinned ssh host keys, an unprivileged `ca` system user, hardened
-  systemd units, the CA passphrase sealed with `systemd-creds`, config files that are
-  parsed rather than sourced. See [docs/security.md](docs/security.md).
+**StarWalk CA** is a private certificate authority for your own network. You run one command, `ca`,
+on one machine. It issues short-lived TLS certificates, installs them on your servers over SSH,
+reloads the services that use them, and keeps renewing them.
 
-## Requirements
+- **Nothing to run on your servers.** No daemon, no new protocol, and no port left open.
+- **Private keys stay put.** Each key is created on the server that uses it and never leaves.
+- **Failed renewals roll back.** If the service rejects the new files, or is unhealthy after the reload, the old ones come back.
+- **mTLS in one command.** Both ends of a reverse proxy → app connection get matching certificates.
 
-| | |
+> [!NOTE]
+> Formerly **CA-Control-Plane** (up to 1.1.x). Already running it? Your CA and the `ca` command stay
+> where they are: see [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+
+## Is it for you?
+
+| A good fit | Look elsewhere |
 |---|---|
-| Control plane | Linux with systemd; bash ≥ 4.4, jq ≥ 1.6, openssl, openssh client, util-linux (`flock`, `setpriv`, `column`), [step CLI](https://smallstep.com/docs/step-cli) and [gum](https://github.com/charmbracelet/gum) for `ca tui` (both installed for you by `install.sh` and by the packages: pinned versions, SHA-256 checked, into `/usr/local/bin`) |
-| Nodes | Linux with bash, openssl, sshd and sudo. The node installer handles Debian/Ubuntu, RHEL/Alma/Rocky/CentOS, Fedora, Amazon Linux, Alpine and Arch; CI tests Debian nodes, and Arch nodes have been run live |
-| Optional | `cosign` to verify release signatures; `curl` for webhooks; `mail`/`sendmail` for mail alerts |
+| Linux servers you manage over SSH | Public websites: use Let's Encrypt |
+| Internal TLS, or mTLS between a proxy and its apps | Kubernetes workloads: use cert-manager |
+| A small team that wants little to maintain | You need ACME, CRL or OCSP: not supported |
 
-## Install
+## How it works
 
-**From a release** (verified against `SHA256SUMS`, and its sigstore signature when cosign
-is installed, before anything runs):
-
-```sh
-curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
-less get.sh                 # read it first
-sudo bash get.sh            # latest release, or: sudo bash get.sh 1.2.0
+```mermaid
+flowchart LR
+  CP["<b>Control plane</b><br/>ca + your CA<br/>checks every 15 minutes"]
+  P["<b>Proxy server</b><br/>nginx or HAProxy"]
+  A["<b>App server</b><br/>nginx, PostgreSQL, …"]
+  CP -- "SSH, one allowed command" --> P
+  CP -- "SSH, one allowed command" --> A
+  P -- "mTLS" --> A
 ```
 
-A private fork or mirror: `sudo GITHUB_TOKEN=… bash get.sh` (a token that can read the repository's
-contents) fetches the release assets through the API, with the same checks.
-
-**Packages**: every release has `.deb` and `.rpm` files (`apt install ./starwalk-ca_1.2.0_all.deb`).
-
-**From a checkout**: `sudo bash install.sh`.
-
-Installing only installs software, and everything the control plane needs, `step` and `gum` included
-(`CA_SKIP_TOOLS=1` skips those two on an air-gapped host; put them on `PATH` yourself, or run
-`sudo bash /opt/starwalk-ca/current/packaging/install-tools.sh` later) (code under `/opt/starwalk-ca`, `/usr/bin/ca`, the
-`ca` user, systemd units, shell completion). It never creates or touches a CA, and it is
-safe to re-run. Then create the CA once:
-
-```sh
-sudo ca init --name "Example Datacentre"
-# or unattended: sudo ca init --answers /root/ca-init.conf --yes   (name = …, dns = …, passphrase-file = …)
-```
+For each certificate that is due, the server makes a new key and sends a signing request. The control
+plane signs it. The server checks the result, installs it, tests the service's configuration, reloads
+and health-checks it. If any step fails, the old files come back.
 
 ## Quick start
 
+You will put a certificate on one nginx server and see it renew. Allow about ten minutes.
+
+**You need two Linux machines:**
+
+| Machine | Needs |
+|---|---|
+| **Control plane** | systemd, and Debian, Ubuntu, RHEL, Rocky, Alma, Fedora or Arch |
+| **Server** (here `10.0.0.20`) | nginx running, SSH on port 22, and sudo. Port 2222 must be reachable from the control plane for a few minutes |
+
+Run every command **on the control plane** unless it says otherwise.
+
+### 1. Install
+
+On RHEL, Rocky or Alma, first run `sudo dnf install epel-release`, which provides `sshpass`.
+
 ```sh
-# 1. On each node: prepare it and open a 15-minute bootstrap window
-sudo bash node/install.sh          # prints: port 2222, user bootstrap-xxxxxxxx, a password
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
+less get.sh            # read it first
+sudo bash get.sh       # installs the latest release
+```
 
-# 2. On the control plane: enroll it (shows the host key fingerprint and asks you to confirm it)
-sudo ca node add edge-1 --ip 10.0.0.10 --port 2222 --user bootstrap-1a2b3c4d
-sudo ca node add app-1  --ip 10.0.0.20 --port 2222 --user bootstrap-5e6f7a8b
+The download is verified before anything runs. Prefer a `.deb` or `.rpm`? See [other ways to install](#other-ways-to-install).
 
-# 3. Declare an mTLS route: edge-1 proxies to app-1 on :8443
-sudo ca route add web --domain web.example.com --outreach edge-1 --app app-1
+### 2. Create your CA
 
-# 4. Issue, push and activate its certs (the timer keeps them renewed from now on)
-sudo ca renew --route web
+```sh
+sudo ca init --name "Example CA"
+```
 
-# 5. Paste the config each end needs
-sudo ca route snippet web
+Choose a passphrase of at least 12 characters when asked, and store a copy somewhere safe and offline.
 
-# 6. Look at it
+### 3. Prepare the server
+
+Copy the node installer to the server and run it there:
+
+```sh
+scp "$(dirname "$(readlink -f "$(command -v ca)")")/node/install.sh" you@10.0.0.20:ca-node-install.sh
+ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
+```
+
+It prints a temporary **user**, a **password** and the server's **host key**. They are valid for
+15 minutes. Your normal SSH setup is not changed.
+
+### 4. Enroll it
+
+Use the user name you were given. `ca` asks for the password, then shows host key fingerprints: check that
+they match the ones the server printed before you answer `y`.
+
+```sh
+sudo ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
+```
+
+### 5. Issue a certificate
+
+```sh
+sudo ca service add nginx --node web-1
+sudo ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
+sudo ca renew --cert web-1-tls
+```
+
+The files are now on the server: `/etc/certs/web-1-tls.crt` and `/etc/certs/web-1-tls.key`.
+
+### 6. Use it
+
+**On the server**, create `/etc/nginx/conf.d/web-1.conf`:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name web-1.internal;
+
+    ssl_certificate     /etc/certs/web-1-tls.crt;
+    ssl_certificate_key /etc/certs/web-1-tls.key;
+
+    location / { return 200 "hello from web-1\n"; }
+}
+```
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 7. Check it
+
+```sh
+sudo curl --cacert /var/lib/ca/pki/certs/root_ca.crt \
+  --resolve web-1.internal:443:10.0.0.20 https://web-1.internal/
 sudo ca status --live
-sudo ca tui
 ```
 
-A standalone certificate for any service works the same way:
+You should see `hello from web-1`. That's it: a timer now checks every 15 minutes and renews whatever
+is due. Other machines that connect need to trust your CA, so give them
+`/var/lib/ca/pki/certs/root_ca.crt`. It is public and safe to share.
+
+Something failed? Run `sudo ca doctor`, then see [Troubleshooting](docs/troubleshooting.md).
+
+### Before you rely on it
 
 ```sh
-sudo ca service add postgres --node db-1
-sudo ca cert add db-1-tls --node db-1 --service postgres --type server --san db-1.internal
-sudo ca renew --cert db-1-tls
+sudo ca backup --output /root/ca.cabackup                           # then copy it off this machine
+sudo ca restore --input /root/ca.cabackup --verify-only             # check that it can be restored
+sudo ca doctor                                                      # fix anything it reports
 ```
 
-## Day to day
+The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: up to 1.1.2, one made after the root key is taken offline
+[cannot be restored](docs/troubleshooting.md#backups).
+
+Then work through the [hardening checklist](docs/security.md#hardening-checklist).
+
+## mTLS between a proxy and an app
+
+With mTLS the app accepts connections only from your proxy. Enroll both servers as above (here
+`edge-1` and `app-1`, both with nginx), then declare the route:
+
+```sh
+sudo ca route add web --domain web.example.com --outreach edge-1 --app app-1
+sudo ca renew --route web        # issue and install both certificates
+sudo ca route snippet web        # print the nginx config for each end
+```
+
+Paste each snippet on its server and reload nginx. `--outreach` is the proxy side. Repeat
+`--outreach` or `--app` for several servers, and add `--service haproxy` for HAProxy.
+
+## Other ways to install
+
+| Method | How |
+|---|---|
+| **Package** | Download the `.deb` or `.rpm` from the [latest release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest), then `sudo apt install ./<file>.deb` or `sudo dnf install ./<file>.rpm` |
+| **A specific version** | `sudo bash get.sh <version>` |
+| **From source** | Clone this repository, then `sudo bash install.sh` |
+| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself |
+
+Installing never creates or changes a CA, and is safe to repeat. The installer sets up what it needs,
+including `step` and `gum` (fixed versions, checksums verified).
+To check a release by hand, see [verifying releases](SECURITY.md#verifying-releases).
+
+**Upgrade:** `sudo ca upgrade <version>` (undo with `sudo ca upgrade --rollback`), or install the new package.
+**Uninstall:** `sudo ca uninstall`, or remove the package. Your CA is kept unless you add `--purge`.
+
+## Everyday commands
+
+| Command | What it does |
+|---|---|
+| `sudo ca status` | What is issued and when it expires. `--live` asks the servers too |
+| `sudo ca doctor` | Checks everything and says how to fix what it finds |
+| `sudo ca tui` | A dashboard and menus in your terminal |
+| `sudo ca renew --due` | Renew what is due now (the timer does this for you) |
+| `sudo ca cert revoke <id>` | Replace a certificate now. The old one stays valid until it expires |
+| `sudo ca notify test` | Send a test alert to your webhook or mail |
+| `sudo ca audit` | Who changed what, and when |
+| `sudo ca backup` / `restore` | Encrypted backup of the whole CA |
+
+`ca help` lists everything; add `--help` to any command for its flags. Reporting commands take
+`--json`, and [exit codes](docs/cli.md#exit-codes) are stable for scripts.
+
+## Features
 
 | | |
 |---|---|
-| `ca status` / `ca status --live` | What was issued, and (live) what the nodes actually hold, with drift |
-| `ca doctor` | Tools, config, PKI, registry, nodes, timer, HA, notifications: one checklist |
-| `ca renew --due` | What the 15-minute timer runs; `--all`, `--route`, `--node`, `--cert`, `--dry-run` |
-| `ca tui` | Dashboard and menus; `ca tui --once` prints the dashboard as plain text |
-| `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |
-| `ca notify test` | Send a test alert to the configured webhooks/mail |
-| `ca audit` | Who changed what, when, and whether it worked |
-| `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
-| `ca route snippet <r> --install` | Keep ca's part of the nginx config (TLS, the app pool) on the nodes as include files |
-| `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
-| `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
-| `ca upgrade 1.2.0` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
-| `ca ha standby add` | Add a standby control plane ([docs/ha.md](docs/ha.md)) |
+| **Renewal** | Default certificates last 7 days and renew with 56 hours left. [Profiles](docs/templates.md#cert-profiles) for 24 hours and 30 days are included |
+| **Services** | nginx, HAProxy, Caddy, Envoy and PostgreSQL [templates](docs/templates.md), plus your own |
+| **Monitoring** | Drift detection, webhook and mail alerts, Prometheus metrics, an audit log |
+| **High availability** | An optional [standby control plane](docs/ha.md) that can take over |
+| **Limits on signing** | Restrict which names the CA may sign with `san_patterns` |
+| **Verified releases** | Checksums, signed with sigstore |
 
-Run `ca help`, `ca <noun> --help` or `ca <noun> <verb> --help` for every flag. Shell
-completion for bash and zsh is installed with the software. It needs bash-completion to
-be loaded by your shell, which Debian's root shell does not do by default (uncomment the
-block in `/etc/bash.bashrc`, or add `source <(ca completion bash)` to `~/.bashrc`); zsh
-needs `compinit`.
+### Known limits
 
-**Exit codes** (stable): `0` ok · `1` failed (renew: some failed) · `2` renew: all failed ·
-`3` precondition failed (config, key, lock, unknown target, standby) · `64` usage error.
-
-## Where things live
-
-| Path | What |
-|---|---|
-| `/etc/ca/ca.conf` | Configuration ([docs/configuration.md](docs/configuration.md)) |
-| `/etc/ca/ca.local.conf` | Host-local overrides, never copied to an HA peer |
-| `/etc/ca/templates/` | Your template overrides ([docs/templates.md](docs/templates.md)) |
-| `/var/lib/ca/registry.json` | Desired state: nodes, services, certs, routes |
-| `/var/lib/ca/state.json` | Observed state: serials, expiry, last success and error per cert, node health |
-| `/var/lib/ca/pki/`, `/var/lib/ca/keys/` | The CA and the per-node ssh keys (mode 700, owned by `ca`) |
-| `/var/lib/ca/audit.jsonl` | The audit log |
-| `/opt/starwalk-ca/` | The software, one directory per release |
+- **No CRL or OCSP.** A replaced certificate is valid until it expires, so lifetimes are short.
+- **No ACME.** Certificates are pushed by the control plane, which must reach your servers over SSH.
+- **Linux only.** CI tests Debian, Rocky and Arch nodes. The node installer also accepts Ubuntu, RHEL, Alma, CentOS, Fedora, Amazon Linux and Alpine.
+- **Protect the control plane.** Root on that machine can use the CA. See the [security model](docs/security.md).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): data model, the renewal engine, layout and privileges
-- [Agent protocol](docs/agent-protocol.md): what the control plane may ask a node, and how
-- [Templates](docs/templates.md): service templates, cert profiles, config snippets
-- [Configuration](docs/configuration.md): every `ca.conf` key
-- [High availability](docs/ha.md): standby, failover, fencing, runbook
-- [Security](docs/security.md): threat model and the controls behind it
-- [Migration](docs/migration.md): from 0.1/0.2 installs and from deprecated commands
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
+| Guide | Reference |
+|---|---|
+| [Quick start](#quick-start) | [Commands and file locations](docs/cli.md) |
+| [Troubleshooting](docs/troubleshooting.md) | [Configuration](docs/configuration.md): every `ca.conf` key |
+| [Security model](docs/security.md) | [Templates](docs/templates.md): services, profiles, snippets |
+| [High availability](docs/ha.md) | [Architecture](docs/architecture.md) |
+| [Upgrading and migrating](docs/migration.md) | [Agent protocol](docs/agent-protocol.md) |
+| [Changelog](CHANGELOG.md) | |
+
+## Contributing and support
+
+- **Questions and ideas:** [Discussions](https://github.com/Starwalk-Datacentre/starwalk-ca/discussions)
+- **Bugs and feature requests:** [Issues](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose)
+- **Security problems:** privately, see the [security policy](SECURITY.md)
+- **Code and documentation:** start with [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md)
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+[Apache License 2.0](LICENSE).

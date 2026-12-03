@@ -1,7 +1,26 @@
 # Contributing
 
-Thanks for helping. This project has a few firm design rules; reading them first saves
-a round of review.
+Thanks for helping. You don't need to write code: bug reports, questions about unclear
+documentation and reports of what broke on your distribution are all useful.
+
+| I want to… | Do this |
+|---|---|
+| Ask something, or discuss an idea | [Discussions](https://github.com/Starwalk-Datacentre/starwalk-ca/discussions) |
+| Report a bug or request a feature | [Open an issue](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose) |
+| Report a security problem | Privately: see [SECURITY.md](SECURITY.md) |
+| Fix a typo or improve the docs | Open a pull request |
+| Change behaviour | Open an issue first, so we can agree on the approach |
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Your first pull request
+
+1. Fork the repository and create a branch.
+2. Make the change, with a test.
+3. Run `shellcheck` and `bats tests/unit` (see [Tests](#tests)).
+4. Open a pull request and fill in the template.
+
+The design rules below are firm; reading them first saves a round of review.
 
 ## Design rules
 
@@ -62,8 +81,8 @@ number when the agent's behaviour or protocol changes, so people can tell versio
 `ca init --answers`, uses it, and removes the package (CI runs it on Debian and Rocky 9):
 
 ```sh
-VERSION=1.1.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
-docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh 1.1.0
+VERSION=1.2.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh 1.2.0
 ```
 
 ## Shell completion

@@ -100,6 +100,7 @@ intermediate is compromised, create a new one, push the new bundle with
 
 ## Hardening checklist
 
+- [ ] `sudo ca backup`, kept offline **before** the next step: up to 1.1.2 a backup made after the root key is removed [cannot be restored](troubleshooting.md#backups)
 - [ ] `sudo ca pki use-intermediate`, then `sudo ca pki root export --output <offline> --remove`
 - [ ] `CA_PASS_STORE=systemd-creds` (`ca doctor` shows which store is used)
 - [ ] `san_patterns` in your profiles, so the CA cannot be made to sign names outside your domains

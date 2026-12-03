@@ -1,0 +1,85 @@
+# Commands and file locations
+
+`ca help` lists every command. Add `--help` to any of them for its flags:
+`ca node add --help`. Run `ca` as root (`sudo ca …`); it drops to the unprivileged `ca` user for
+everything that does not need root.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `ca status` / `ca status --live` | What was issued, and (live) what the nodes actually hold, with drift |
+| `ca doctor` | Tools, config, PKI, registry, nodes, timer, HA, notifications: one checklist |
+| `ca renew --due` | What the 15-minute timer runs; also `--all`, `--route`, `--node`, `--cert`, `--dry-run` |
+| `ca tui` | Dashboard and menus; `ca tui --once` prints the dashboard as plain text |
+| `ca node add\|rm\|ls\|show\|set\|pin\|upgrade` | Enroll and manage servers |
+| `ca service add\|set\|rm\|ls` | Services that use certificates, from a [template](templates.md) |
+| `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
+| `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
+| `ca route add\|rm\|ls\|show` | mTLS routes; `ca route member add\|rm` changes their pools |
+| `ca route snippet <r>` | Config to paste on both ends; `--install` keeps ca's part (TLS, the app pool) on the nodes as include files |
+| `ca pki status` / `ca trust show` | The signing CA, and the bundle nodes verify against |
+| `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |
+| `ca notify show` / `ca notify test` | Webhook and mail destinations, and a test message |
+| `ca audit` | Who changed what, when, and whether it worked |
+| `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
+| `ca upgrade <version>` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
+| `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
+| `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
+| `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
+
+## Unattended setup
+
+```sh
+sudo ca init --answers /root/ca-init.conf --yes
+```
+
+```ini
+# /root/ca-init.conf
+name = "Example CA"
+dns = ca.example.internal
+passphrase-file = /root/ca.pass
+```
+
+For `ca node add`, use `--pass-file` for the bootstrap password and `--host-key-fp SHA256:…` for the
+host key, read from the node beforehand. `--yes` without a fingerprint trusts whatever key answers.
+
+## Exit codes
+
+Stable, for scripts:
+
+| Code | Meaning |
+|---|---|
+| `0` | OK |
+| `1` | Failed (`renew`: some certificates failed) |
+| `2` | `renew`: all certificates failed |
+| `3` | Precondition failed: config, key, lock, unknown target, standby |
+| `64` | Usage error |
+
+## Where things live
+
+| Path on the control plane | What |
+|---|---|
+| `/etc/ca/ca.conf` | [Configuration](configuration.md) |
+| `/etc/ca/ca.local.conf` | Host-local overrides, never copied to an HA peer |
+| `/etc/ca/templates/` | Your [template](templates.md) overrides |
+| `/var/lib/ca/registry.json` | Desired state: nodes, services, certs, routes |
+| `/var/lib/ca/state.json` | Observed state: serials, expiry, last success and error per cert, node health |
+| `/var/lib/ca/pki/`, `/var/lib/ca/keys/` | The CA and the per-node ssh keys (mode 700, owned by `ca`) |
+| `/var/lib/ca/pki/certs/root_ca.crt` | The root certificate: public, give it to anything that must trust your CA |
+| `/var/lib/ca/audit.jsonl` | The audit log |
+| `/opt/starwalk-ca/` | The software (`get.sh` and `install.sh`), one directory per release |
+| `/usr/lib/starwalk-ca/` | The software (packages) |
+
+| Path on a node | What |
+|---|---|
+| `/etc/certs/` | `<id>.crt` and `<id>.key`, or `<id>.pem` for services that want one file; `root_ca.crt` |
+| `/etc/ca-agent/` | The [agent's settings](configuration.md#node-side-etcca-agentagentconf) |
+
+Releases up to 1.1.2 use `ca-control-plane` instead of `starwalk-ca` in the last two software paths.
+
+## Shell completion
+
+Completion for bash and zsh is installed with the software. Bash needs `bash-completion` loaded,
+which Debian's root shell does not do by default: uncomment the block in `/etc/bash.bashrc`, or add
+`source <(ca completion bash)` to `~/.bashrc`. Zsh needs `compinit`.
