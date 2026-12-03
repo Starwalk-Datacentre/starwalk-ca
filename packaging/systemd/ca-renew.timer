@@ -1,6 +1,6 @@
 [Unit]
 Description=Renew CA certificates that are due (every 15 minutes)
-Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+Documentation=https://github.com/Starwalk-Datacentre/starwalk-ca
 
 [Timer]
 # `ca renew --due` picks only certs inside their renewal window, so most

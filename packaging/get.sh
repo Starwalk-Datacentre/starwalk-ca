@@ -1,7 +1,7 @@
 #!/bin/bash
-# get.sh — download a verified ca-control-plane release and run its installer.
+# get.sh — download a verified Starwalk CA release and run its installer.
 #
-#   curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/CA-Control-Plane/main/packaging/get.sh
+#   curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
 #   less get.sh            # read it first
 #   sudo bash get.sh       # latest release   (or: sudo bash get.sh 0.3.0)
 #
@@ -13,7 +13,7 @@
 # assets are then fetched through the API (needs jq). Fetch get.sh itself with the same token.
 
 set -euo pipefail
-REPO="${CA_RELEASE_REPO:-Starwalk-Datacentre/CA-Control-Plane}"
+REPO="${CA_RELEASE_REPO:-Starwalk-Datacentre/starwalk-ca}"
 VERSION="${1:-}"
 
 die() { echo "[✗] $*" >&2; exit 1; }
@@ -41,7 +41,15 @@ VERSION="${VERSION#v}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 base="https://github.com/$REPO/releases/download/v$VERSION"
-name="ca-control-plane-$VERSION.tar.gz"
+
+# Releases before 1.2.0 came out while the project was called CA-Control-Plane: they keep their file
+# names, and their signatures name the repository as it was then.
+product="starwalk-ca" signer="$REPO"
+if [[ "$VERSION" != 1.2.0 && "$(printf '%s\n' "$VERSION" 1.2.0 | sort -V | head -1)" == "$VERSION" ]]; then
+  product="ca-control-plane"
+  [[ "$REPO" != Starwalk-Datacentre/starwalk-ca ]] || signer="($REPO|Starwalk-Datacentre/CA-Control-Plane)"
+fi
+name="$product-$VERSION.tar.gz"
 
 # fetch <asset name> — into $work. Public repositories are plain downloads; with a token the
 # asset goes through the API, which is the only way to read a private release.
@@ -57,14 +65,14 @@ fetch() {
   fi
 }
 
-echo "[*] Downloading ca-control-plane v$VERSION"
+echo "[*] Downloading Starwalk CA v$VERSION"
 fetch "$name"      || die "Could not download $name"
 fetch SHA256SUMS   || die "Could not download SHA256SUMS"
 
 if command -v cosign >/dev/null 2>&1; then
   fetch SHA256SUMS.sigstore.json || die "Could not download the signature"
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-    --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
+    --certificate-identity-regexp "^https://github.com/$signer/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — aborting"
   echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"
@@ -76,4 +84,4 @@ fi
 echo "[✓] Checksum verified"
 
 tar -xzf "$work/$name" -C "$work"
-exec bash "$work/ca-control-plane-$VERSION/install.sh"
+exec bash "$work/$product-$VERSION/install.sh"

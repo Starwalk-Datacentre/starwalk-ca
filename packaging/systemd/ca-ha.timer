@@ -1,6 +1,6 @@
 [Unit]
-Description=CA control plane HA: sync or check every 2 minutes
-Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+Description=Starwalk CA HA: sync or check every 2 minutes
+Documentation=https://github.com/Starwalk-Datacentre/starwalk-ca
 
 [Timer]
 # Enabled by `ca ha standby add` (primary) and `ca ha adopt` (standby); `ca ha run`

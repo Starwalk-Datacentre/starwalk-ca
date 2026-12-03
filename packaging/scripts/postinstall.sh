@@ -1,13 +1,19 @@
 #!/bin/sh
 # Package postinstall (deb + rpm): account, directories, unit reload.
 set -e
+# first install of starwalk-ca?  deb: "configure" with no previous version   rpm: 1
+first=""
+case "${1:-}" in
+  configure) [ -n "${2:-}" ] || first=deb ;;
+  1) first=rpm ;;
+esac
 if command -v systemd-sysusers >/dev/null 2>&1; then
-  systemd-sysusers /usr/lib/sysusers.d/ca-control-plane.conf
+  systemd-sysusers /usr/lib/sysusers.d/starwalk-ca.conf
 elif ! id ca >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin ca
 fi
 if [ -d /run/systemd/system ]; then
-  systemd-tmpfiles --create /usr/lib/tmpfiles.d/ca-control-plane.conf || true
+  systemd-tmpfiles --create /usr/lib/tmpfiles.d/starwalk-ca.conf || true
   systemctl daemon-reload || true
 else
   install -d -m 750 -o root -g ca /etc/ca
@@ -20,13 +26,19 @@ if [ -f "$f" ] && grep -q '^# Written by ca init' "$f"; then
   [ -d /run/systemd/system ] && systemctl daemon-reload || true
 fi
 # an existing CA keeps its sealed passphrase; make sure the timer's service still gets it
-sh /usr/lib/ca-control-plane/packaging/repair-credential.sh || true
+sh /usr/lib/starwalk-ca/packaging/repair-credential.sh || true
 # the step CLI (signing) and gum (`ca tui`): fetched, checksum-pinned, when not already on PATH.
 # A missing network must not fail the package: the tools can be installed afterwards with
-#   sudo bash /usr/lib/ca-control-plane/packaging/install-tools.sh
-bash /usr/lib/ca-control-plane/packaging/install-tools.sh || \
-  echo "ca-control-plane: step and/or gum could not be installed — run: sudo bash /usr/lib/ca-control-plane/packaging/install-tools.sh" >&2
+#   sudo bash /usr/lib/starwalk-ca/packaging/install-tools.sh
+bash /usr/lib/starwalk-ca/packaging/install-tools.sh || \
+  echo "starwalk-ca: step and/or gum could not be installed — run: sudo bash /usr/lib/starwalk-ca/packaging/install-tools.sh" >&2
+# an existing CA keeps renewing (see restore-timers.sh); on rpm a replaced package is only removed
+# later, so there it happens in posttrans
+case "$first" in
+  deb) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh || true ;;
+  rpm) mkdir -p /var/lib/rpm-state && : > /var/lib/rpm-state/starwalk-ca.first-install || true ;;
+esac
 if [ ! -f /etc/ca/ca.conf ]; then
-  echo "ca-control-plane installed. Create the CA with:  sudo ca init --name \"<your datacenter>\""
+  echo "starwalk-ca installed. Create the CA with:  sudo ca init --name \"<your datacenter>\""
 fi
 exit 0

@@ -1,5 +1,5 @@
 #!/bin/bash
-# node/install.sh — prepare a host for enrollment by the CA control plane.
+# node/install.sh — prepare a host for enrollment by a Starwalk CA control plane.
 #
 # Creates the 'cert' user and /etc/certs, then opens a temporary bootstrap SSH
 # window (port 2222, one random user + password, closed automatically after

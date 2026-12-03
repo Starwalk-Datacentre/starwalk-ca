@@ -25,8 +25,11 @@ jobs:
       - name: Tarball
         run: |
           mkdir -p dist
-          git archive --format=tar.gz --prefix="ca-control-plane-${{ steps.v.outputs.version }}/" \
-            -o "dist/ca-control-plane-${{ steps.v.outputs.version }}.tar.gz" HEAD
+          v="${{ steps.v.outputs.version }}"
+          git archive --format=tar.gz --prefix="starwalk-ca-$v/" -o "dist/starwalk-ca-$v.tar.gz" HEAD
+          # Installs of 1.1.x and earlier (the project was CA-Control-Plane) ask for this name:
+          # their `ca upgrade <version>`, and a get.sh somebody saved. Keep it through 1.x.
+          git archive --format=tar.gz --prefix="ca-control-plane-$v/" -o "dist/ca-control-plane-$v.tar.gz" HEAD
 
       - name: Packages (.deb, .rpm)
         env:

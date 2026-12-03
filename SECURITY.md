@@ -42,8 +42,11 @@ Every release has `SHA256SUMS` and `SHA256SUMS.sigstore.json`. To check by hand:
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/Starwalk-Datacentre/CA-Control-Plane/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 
 `packaging/get.sh` and `ca upgrade` do both before running anything.
+
+Releases up to 1.1.2 were signed while the repository was called `CA-Control-Plane`: use that name
+in the identity above to check one of them.

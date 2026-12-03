@@ -1,6 +1,6 @@
 [Unit]
-Description=CA control plane: renew and activate certificates that are due
-Documentation=https://github.com/Starwalk-Datacentre/CA-Control-Plane
+Description=Starwalk CA: renew and activate certificates that are due
+Documentation=https://github.com/Starwalk-Datacentre/starwalk-ca
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/ca/ca.conf

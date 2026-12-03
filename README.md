@@ -1,6 +1,9 @@
-# CA-Control-Plane
+# Starwalk CA
 
 A private certificate authority for your own network, run with **bash and ssh only**.
+
+> Called **CA-Control-Plane** up to 1.1.x. The command is still `ca`, and your CA in `/etc/ca` and
+> `/var/lib/ca` stays where it is: see [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
 
 `ca` issues short-lived certificates, puts them on your servers over ssh, reloads the
 services that use them, and keeps renewing them. Its main job is **mTLS between a
@@ -71,21 +74,21 @@ keys are generated on the node and never leave it.
 is installed, before anything runs):
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/CA-Control-Plane/main/packaging/get.sh
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
 less get.sh                 # read it first
-sudo bash get.sh            # latest release, or: sudo bash get.sh 1.1.2
+sudo bash get.sh            # latest release, or: sudo bash get.sh 1.2.0
 ```
 
 A private fork or mirror: `sudo GITHUB_TOKEN=… bash get.sh` (a token that can read the repository's
 contents) fetches the release assets through the API, with the same checks.
 
-**Packages**: every release has `.deb` and `.rpm` files (`apt install ./ca-control-plane_1.1.2_all.deb`).
+**Packages**: every release has `.deb` and `.rpm` files (`apt install ./starwalk-ca_1.2.0_all.deb`).
 
 **From a checkout**: `sudo bash install.sh`.
 
 Installing only installs software, and everything the control plane needs, `step` and `gum` included
 (`CA_SKIP_TOOLS=1` skips those two on an air-gapped host; put them on `PATH` yourself, or run
-`sudo bash /opt/ca-control-plane/current/packaging/install-tools.sh` later) (code under `/opt/ca-control-plane`, `/usr/bin/ca`, the
+`sudo bash /opt/starwalk-ca/current/packaging/install-tools.sh` later) (code under `/opt/starwalk-ca`, `/usr/bin/ca`, the
 `ca` user, systemd units, shell completion). It never creates or touches a CA, and it is
 safe to re-run. Then create the CA once:
 
@@ -141,7 +144,7 @@ sudo ca renew --cert db-1-tls
 | `ca route snippet <r> --install` | Keep ca's part of the nginx config (TLS, the app pool) on the nodes as include files |
 | `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
-| `ca upgrade 1.1.2` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
+| `ca upgrade 1.2.0` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
 | `ca ha standby add` | Add a standby control plane ([docs/ha.md](docs/ha.md)) |
 
 Run `ca help`, `ca <noun> --help` or `ca <noun> <verb> --help` for every flag. Shell
@@ -164,7 +167,7 @@ needs `compinit`.
 | `/var/lib/ca/state.json` | Observed state: serials, expiry, last success and error per cert, node health |
 | `/var/lib/ca/pki/`, `/var/lib/ca/keys/` | The CA and the per-node ssh keys (mode 700, owned by `ca`) |
 | `/var/lib/ca/audit.jsonl` | The audit log |
-| `/opt/ca-control-plane/` | The software, one directory per release |
+| `/opt/starwalk-ca/` | The software, one directory per release |
 
 ## Documentation
 

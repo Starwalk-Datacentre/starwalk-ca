@@ -1,5 +1,5 @@
 #!/bin/bash
-# ca — certificate authority control plane CLI
+# ca — the Starwalk CA command line
 #
 #   ca <noun> <verb> [args] [flags]      e.g.  ca node add web-01 --ip 10.0.0.5 ...
 #   ca renew | status | list | version | help
@@ -36,7 +36,7 @@ source "$CA_CODE_DIR/lib/ha.sh"
 usage() {
   cat <<USAGE_EOF
 
-  ca v$CA_VERSION — certificate authority control plane
+  ca v$CA_VERSION — Starwalk CA, a private certificate authority
 
   Usage:
     ca <noun> <verb> [args] [flags]

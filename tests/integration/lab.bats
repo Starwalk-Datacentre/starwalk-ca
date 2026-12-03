@@ -120,7 +120,7 @@ nginx -t -q && nginx -s reload'
 @test "install.sh + ca init produced a working CLI and CA" {
   run cpca version
   [ "$status" -eq 0 ]; [ "$output" = "ca v$VERSION" ]
-  on cp 'test -f /etc/ca/ca.conf && grep -q "^CA_CHAIN=" /etc/ca/ca.conf && test -L /opt/ca-control-plane/current'
+  on cp 'test -f /etc/ca/ca.conf && grep -q "^CA_CHAIN=" /etc/ca/ca.conf && test -L /opt/starwalk-ca/current'
 }
 
 @test "state belongs to the ca user; config is root-owned and group-readable" {
@@ -357,18 +357,18 @@ nginx -t -q && nginx -s reload'
 }
 
 @test "upgrade: tampered checksum refused, verified tarball installed, rollback works" {
-  on cp 'rm -rf /tmp/rel && mkdir -p /tmp/rel && cp -a /src /tmp/rel/ca-control-plane-9.9.9 \
-         && sed -i "s/^CA_VERSION=.*/CA_VERSION=\"9.9.9\"/" /tmp/rel/ca-control-plane-9.9.9/lib/core.sh \
-         && tar -C /tmp/rel -czf /tmp/rel/ca-control-plane-9.9.9.tar.gz ca-control-plane-9.9.9'
-  sha="$(on cp 'sha256sum /tmp/rel/ca-control-plane-9.9.9.tar.gz' | awk '{print $1}')"
+  on cp 'rm -rf /tmp/rel && mkdir -p /tmp/rel && cp -a /src /tmp/rel/starwalk-ca-9.9.9 \
+         && sed -i "s/^CA_VERSION=.*/CA_VERSION=\"9.9.9\"/" /tmp/rel/starwalk-ca-9.9.9/lib/core.sh \
+         && tar -C /tmp/rel -czf /tmp/rel/starwalk-ca-9.9.9.tar.gz starwalk-ca-9.9.9'
+  sha="$(on cp 'sha256sum /tmp/rel/starwalk-ca-9.9.9.tar.gz' | awk '{print $1}')"
 
-  run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $(printf '0%.0s' {1..64}) --yes"
+  run on cp "ca upgrade --file /tmp/rel/starwalk-ca-9.9.9.tar.gz --sha256 $(printf '0%.0s' {1..64}) --yes"
   [ "$status" -ne 0 ]; [[ "$output" == *"Checksum mismatch"* ]]
   [ "$(cpca version)" = "ca v$VERSION" ]
 
-  run on cp "ca upgrade --file /tmp/rel/ca-control-plane-9.9.9.tar.gz --sha256 $sha --yes"
+  run on cp "ca upgrade --file /tmp/rel/starwalk-ca-9.9.9.tar.gz --sha256 $sha --yes"
   [ "$status" -eq 0 ]; [ "$(cpca version)" = "ca v9.9.9" ]
-  on cp 'ls /var/backups/ca-control-plane/pre-upgrade-*-to-9.9.9-*.tar >/dev/null'
+  on cp 'ls /var/backups/starwalk-ca/pre-upgrade-*-to-9.9.9-*.tar >/dev/null'
   run cpca renew --route loop -q
   [ "$status" -eq 0 ]
 
