@@ -16,8 +16,8 @@ release notes unless you would rather not be named.
 
 | Version | Supported |
 |---|---|
-| 1.0.x | yes |
-| < 1.0 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
+| 1.1.x | yes |
+| < 1.1 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
 
 ## Scope
 
