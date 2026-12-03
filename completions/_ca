@@ -545,7 +545,7 @@ _ca_uninstall() {
 
 _ca_upgrade() {
   _arguments -s \
-    '--version=[Release to install from GitHub, e.g. 0.4.0]:file:_files' \
+    '--version=[Release to install from GitHub, e.g. 1.2.0]:file:_files' \
     '--file=[Local release tarball instead of downloading]:file:_files' \
     '--sha256=[Expected SHA-256 of --file]:file:_files' \
     '--checksums=[SHA256SUMS file listing --file]:file:_files' \

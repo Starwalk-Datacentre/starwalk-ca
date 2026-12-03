@@ -110,7 +110,8 @@ systemctl enable --now ca-renew.timer
 pkg_install "$new_pkg"
 have starwalk-ca || fail "starwalk-ca not installed"
 ! have ca-control-plane || fail "ca-control-plane is still installed"
-version_is "$new"; gone /usr/lib/ca-control-plane
+version_is "$new"
+[[ ! -e /usr/lib/ca-control-plane ]] || fail "left behind from the old package: $(find /usr/lib/ca-control-plane | head -20 | tr '\n' ' ')"
 [[ "$(readlink -f /usr/bin/ca)" == /usr/lib/starwalk-ca/ca ]] || fail "/usr/bin/ca → $(readlink -f /usr/bin/ca)"
 [[ -f /usr/lib/systemd/system/ca-renew.timer ]] || fail "the renewal unit went with the old package"
 [[ -e /tmp/units/ca-renew.timer ]] || { cat /tmp/pkg.log; fail "the renewal timer is disabled after replacing the package"; }
