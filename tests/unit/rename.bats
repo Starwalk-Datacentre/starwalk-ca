@@ -12,7 +12,7 @@ setup() {
   mkdir -p "$CA_PREFIX/releases" "$CA_SNAPSHOT_DIR" "$T/opt"
 }
 
-up() { bash -c 'set -euo pipefail; die() { echo "DIE: ${*: -1}" >&2; exit 3; }; source "$1/commands/upgrade.sh"; shift; "$@"' _ "$REPO_ROOT" "$@"; }
+up() { bash -c 'set -euo pipefail; EX_PRECOND=3; die() { echo "DIE: ${*: -1}" >&2; exit 3; }; source "$1/commands/upgrade.sh"; shift; "$@"' _ "$REPO_ROOT" "$@"; }
 
 # release <dir> <old|new> [exit status] — a release whose installer says where it was run from
 release() {
