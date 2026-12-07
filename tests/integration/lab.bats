@@ -262,6 +262,23 @@ nginx -t -q && nginx -s reload'
   [ "$(jq -c '.certs[] | select(.id == "extra") | [.missing, (.hours_left <= 24)]' <<< "$output")" = '[false,true]' ]
 }
 
+@test "a profile can be changed and applied: new lifetime, renewed cert, kept in sync" {
+  # a fresh profile, then point the standalone cert at it and re-issue
+  run cpca profile new lab-standard --from default --lifetime 4d --renew-before 24h --yes -q
+  [ "$status" -eq 0 ]
+  run --separate-stderr cpca profile apply lab-standard --cert extra --renew --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.re_pointed, .renewed]' <<< "$output")" = '[1,1]' ]
+  run --separate-stderr cpca cert show extra --json
+  [ "$(jq -r '.profile' <<< "$output")" = lab-standard ]
+  end="$(on node2 'openssl x509 -in /etc/certs/extra.crt -noout -enddate' | cut -d= -f2)"
+  hours=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 3600 ))
+  (( hours > 80 && hours <= 96 ))
+  # the profile override survives on the control plane, as a managed file
+  run cpca profile ls --json
+  [ "$(jq -c 'map(select(.name == "lab-standard")) | [.[0].override, .[0].lifetime]' <<< "$output")" = '[true,"4d"]' ]
+}
+
 @test "the CA key only reaches the agent: no shell, no scp, no broad sudo" {
   run node_ssh_raw node1 172.30.0.11 id
   [[ "$output" == "ERR "* ]]; [[ "$output" != *"uid="* ]]

@@ -67,6 +67,21 @@ Same keys and format, read after `ca.conf`, and **never copied to an HA peer**. 
 what belongs to this host only: chiefly how this host stores the passphrase
 (`CA_PASS_STORE`, `CA_PASS_FILE`), which a standby sets for itself at enrollment.
 
+## Cert profiles: lifetime and renewal window
+
+Cert lifetimes and renewal windows are presets (`templates/profiles/<name>.conf`), shipped
+with the software and overridable under `/etc/ca/templates/profiles/`. Change them with
+`ca profile` — it edits the override files through the engine's own validation, atomically
+and under a lock, so a running renewal never sees a half-written profile, and the change
+replicates to a standby like any other:
+
+```sh
+sudo ca profile set default --lifetime 14d --renew-before 48h
+sudo ca profile apply default --all --renew     # re-issue existing certs under the new profile
+```
+
+See [templates.md](templates.md) for the profile keys and the full `ca profile` reference.
+
 ## Environment
 
 Mostly for tests and unusual setups:

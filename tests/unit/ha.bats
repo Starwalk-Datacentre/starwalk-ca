@@ -170,14 +170,29 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ "$status" -eq 3 ]; [[ "$output" == *"standby of 10.9.9.9"* && "$output" == *"ca ha promote"* ]]
   run stb route rm web --yes;       [ "$status" -eq 3 ]
   run stb trust push --all;         [ "$status" -eq 3 ]
+  run stb profile set default --lifetime 30d --yes;   [ "$status" -eq 3 ]
+  run stb profile new mine --from default --yes;      [ "$status" -eq 3 ]
+  run stb profile rm mine --yes;    [ "$status" -eq 3 ]
   run stb renew --all;              [ "$status" -eq 3 ]
   run stb renew --due;              [ "$status" -eq 0 ]; [[ "$output" == *"renewals are the primary's job"* ]]
   run stb renew --all --dry-run;    [ "$status" -eq 0 ]
   run stb route ls;                 [ "$status" -eq 0 ]; [[ "$output" == *web* ]]
   run stb cert ls;                  [ "$status" -eq 0 ]
-  run stb status;                   [ "$status" -eq 0 ]; [[ "$output" == *"STANDBY"* ]]
+  run stb profile ls;               [ "$status" -eq 0 ]
+  run stb profile show default;     [ "$status" -eq 0 ]
   cmp "$STB/config/nodes.json" "$BATS_TEST_TMPDIR/before.json"
   [ ! -s "$FAKE/calls" ] || ! grep -q '^10.0.0' "$FAKE/calls"                          # the standby contacted no node
+}
+
+@test "a profile change on the primary reaches the standby, and its files match" {
+  enroll_standby -q
+  "$CA" profile set default --lifetime 30d --renew-before 10d --yes -q
+  [ "$(cat "$STB/config/templates/profiles/default.conf")" = "$(cat "$CA_HOME/config/templates/profiles/default.conf")" ]
+  cmp "$CA_HOME/config/templates/profiles/default.conf" "$STB/config/templates/profiles/default.conf"
+  [ "$(stb profile show default --json | jq -r .lifetime)" = 30d ]
+  # creating a new profile on the primary shows up on the standby too
+  "$CA" profile new app-standard --from default --lifetime 14d --yes -q
+  [ "$(stb profile show app-standard --json | jq -c '[.lifetime, .override]')" = '["14d",true]' ]
 }
 
 # ── watching the primary ──

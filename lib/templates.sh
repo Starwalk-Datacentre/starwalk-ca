@@ -30,6 +30,39 @@ tpl_path() {
   return 1
 }
 
+# tpl_shipped <kind> <name> — the shipped template's path, or empty (there is no
+# shipped one: the name exists only as a local override, or not at all)
+tpl_shipped() {
+  local kind="$1" name="$2" ext=".conf"
+  [[ "$kind" == snippets ]] && ext=".tmpl"
+  [[ -f "$CA_CODE_DIR/templates/$kind/$name$ext" ]] && printf '%s\n' "$CA_CODE_DIR/templates/$kind/$name$ext"
+}
+
+# tpl_override <kind> <name> — the local override's path, or empty
+tpl_override() {
+  local kind="$1" name="$2" ext=".conf"
+  [[ "$kind" == snippets ]] && ext=".tmpl"
+  [[ -f "$CA_TEMPLATE_DIR/$kind/$name$ext" ]] && printf '%s\n' "$CA_TEMPLATE_DIR/$kind/$name$ext"
+}
+
+# ── Template lock ─────────────────────────────────────────────────────────────
+# Writes to the template directory (ca profile new|set|rm|reset) take this lock;
+# readers never take it, because every write lands atomically (temp file + mv) and
+# a half-written template can never be seen. One writer at a time.
+: "${CA_TEMPLATE_LOCK:=$CA_RUN_DIR/templates.lock}"
+tpl_lock() {
+  command -v flock >/dev/null 2>&1 || { err "flock (util-linux) is required"; return 1; }
+  mkdir -p "$CA_RUN_DIR"
+  exec {_CA_TEMPLATE_LOCK_FD}>"$CA_TEMPLATE_LOCK"
+  flock -w 30 "$_CA_TEMPLATE_LOCK_FD" || { err "Templates are locked by another ca process (waited 30s)"; return 1; }
+  return 0
+}
+
+tpl_unlock() {
+  [[ -z "${_CA_TEMPLATE_LOCK_FD:-}" ]] || { exec {_CA_TEMPLATE_LOCK_FD}>&-; _CA_TEMPLATE_LOCK_FD=""; }
+  return 0
+}
+
 # tpl_names <kind> — available template names (overrides merged in), sorted
 tpl_names() {
   local kind="$1" d f
@@ -88,32 +121,87 @@ _tpl_check_service() {
   printf '%s\n' "$j"
 }
 
-# tpl_profile <name> — cert profile as JSON with lifetime/renew_before in seconds
-tpl_profile() {
-  local f j life before
-  f="$(tpl_path profiles "$1")" || { err "No cert profile '$1' (see: ca template ls)"; return 1; }
-  j="$(tpl_conf_json "$f" "$TPL_PROFILE_KEYS")" || return 1
-  j="$(jq -c --arg n "$1" '{name: $n, lifetime: "7d", renew_before: "56h", key_type: "ec-p256", eku: "auto"} + .' <<< "$j")"
-  life="$(dur_seconds "$(jq -r .lifetime <<< "$j")")"       || { err "$f: bad lifetime"; return 1; }
-  before="$(dur_seconds "$(jq -r .renew_before <<< "$j")")" || { err "$f: bad renew_before"; return 1; }
-  (( before < life )) || { err "$f: renew_before must be shorter than lifetime"; return 1; }
-  (( life >= 3600 ))  || { err "$f: lifetime must be at least 1h"; return 1; }
+# _tpl_profile_check <file> — a profile file as the engine reads it: parsed strictly,
+# defaults filled, durations/key_type/eku/san_patterns checked, lifetime_s and
+# renew_before_s added. Fails with the file and line number on any problem. This is
+# the single bar for a profile, so what ca profile writes is what renew can use.
+_tpl_profile_check() {
+  local file="$1" j life before
+  j="$(tpl_conf_json "$file" "$TPL_PROFILE_KEYS")" || return 1
+  j="$(jq -c '{lifetime: "7d", renew_before: "56h", key_type: "ec-p256", eku: "auto"} + .' <<< "$j")"
+  life="$(dur_seconds "$(jq -r .lifetime <<< "$j")")"       || { err "$file: bad lifetime"; return 1; }
+  before="$(dur_seconds "$(jq -r .renew_before <<< "$j")")" || { err "$file: bad renew_before"; return 1; }
+  (( before < life )) || { err "$file: renew_before must be shorter than lifetime"; return 1; }
+  (( life >= 3600 ))  || { err "$file: lifetime must be at least 1h"; return 1; }
   jq -e '.key_type | test("^(ec-p256|ec-p384|rsa-2048|rsa-3072|rsa-4096|ed25519)$")' <<< "$j" >/dev/null \
-    || { err "$f: key_type must be ec-p256, ec-p384, rsa-2048, rsa-3072, rsa-4096 or ed25519"; return 1; }
+    || { err "$file: key_type must be ec-p256, ec-p384, rsa-2048, rsa-3072, rsa-4096 or ed25519"; return 1; }
   jq -e '.eku | test("^(auto|server|client|both)$")' <<< "$j" >/dev/null \
-    || { err "$f: eku must be auto, server, client or both"; return 1; }
+    || { err "$file: eku must be auto, server, client or both"; return 1; }
   # san_patterns: which names this profile may sign (empty: any)
   local raw p pats=()
   IFS=, read -ra raw <<< "$(jq -r '.san_patterns // ""' <<< "$j")"
   for p in ${raw[@]+"${raw[@]}"}; do
     p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"; p="${p,,}"
     [[ -n "$p" ]] || continue
-    _tpl_pattern_ok "$p" || { err "$f: san_patterns: '$p' is not a name, *.domain, IPv4 address or IPv4 CIDR"; return 1; }
+    _tpl_pattern_ok "$p" || { err "$file: san_patterns: '$p' is not a name, *.domain, IPv4 address or IPv4 CIDR"; return 1; }
     pats+=("$p")
   done
   jq -c --argjson l "$life" --argjson b "$before" \
     --argjson p "$(printf '%s\n' ${pats[@]+"${pats[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))')" \
     '. + {lifetime_s: $l, renew_before_s: $b, san_patterns: $p}' <<< "$j"
+}
+
+# tpl_profile <name> — cert profile as JSON with lifetime/renew_before in seconds
+tpl_profile() {
+  local f j
+  f="$(tpl_path profiles "$1")" || { err "No cert profile '$1' (see: ca template ls)"; return 1; }
+  j="$(_tpl_profile_check "$f")" || return 1
+  jq -c --arg n "$1" '{name: $n} + .' <<< "$j"
+}
+
+# tpl_profile_write <name> <values-json> — create or replace a cert profile override
+# (ca profile new|set). values-json holds the complete profile as strings: description?,
+# lifetime, renew_before, key_type, eku, san_patterns? (comma separated). Rendered,
+# validated by re-reading the file through the engine's own check, then moved into
+# place atomically under the template lock — a concurrent 'ca renew --due' can never
+# see a half-written or invalid profile. Fails without touching the old file.
+tpl_profile_write() {
+  local name="$1" values="$2" dir="$CA_TEMPLATE_DIR/profiles" final tmp out
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { err "Invalid profile name '$name'"; return 1; }
+  mkdir -p "$dir"
+  # renewals read profiles as the 'ca' user: keep the template dirs traversable by it
+  # (root:ca 750, like /etc/ca itself), whatever the calling shell's umask was
+  if [[ $EUID -eq 0 && "${CA_LAYOUT:-}" == fhs ]]; then
+    chown root:"$CA_USER" "$CA_TEMPLATE_DIR" "$dir" 2>/dev/null || true
+    chmod 750 "$CA_TEMPLATE_DIR" "$dir" 2>/dev/null || true
+  fi
+  final="$dir/$name.conf"
+  tpl_lock || return 1
+  tmp="$(mktemp "$dir/.$name.conf.XXXXXX")"
+  if ! jq -r --arg n "$name" '
+      "# cert profile: \($n) — managed with ca profile",
+      (if (.description // "") != "" then "description  = \(.description)" else "# (no description)" end),
+      "lifetime     = \(.lifetime)",
+      "renew_before = \(.renew_before)",
+      "key_type     = \(.key_type)",
+      "eku          = \(.eku)",
+      (if (.san_patterns // "") != "" then "san_patterns  = \(.san_patterns)" else empty end)' \
+    <<< "$values" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; tpl_unlock
+    err "Profile '$name': could not render the override"; return 1
+  fi
+  if ! out="$(_tpl_profile_check "$tmp" 2>&1)"; then
+    err "Profile '$name' failed validation:"
+    printf '%s\n' "$out" >&2
+    rm -f "$tmp"; tpl_unlock
+    return 1
+  fi
+  chmod 640 "$tmp"
+  [[ -f "$final" ]] && { chown --reference="$final" "$tmp" 2>/dev/null || true; }
+  [[ $EUID -eq 0 && "${CA_LAYOUT:-}" == fhs ]] && chown root:"$CA_USER" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$final"
+  tpl_unlock
+  return 0
 }
 
 # _tpl_pattern_ok <pattern> — a name, *.domain, an IPv4 address or CIDR, or an IPv6 address
