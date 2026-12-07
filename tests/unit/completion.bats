@@ -67,6 +67,16 @@ offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "mis
   out="$(tab cert enable app)";          offers app_web
 }
 
+@test "profile names come from ca profile ls: show, set, rm, reset, apply, and --profile" {
+  "$CA" profile new app-standard --from default --yes -q
+  out="$(tab profile show "")";          offers app-standard default
+  out="$(tab profile set "")";           offers app-standard default
+  out="$(tab profile rm app)";           offers app-standard
+  out="$(tab profile reset "")";         offers default
+  out="$(tab profile apply "")";         offers app-standard default
+  out="$(tab cert add --profile "")";    offers app-standard default long mtls-short
+}
+
 @test "a file flag falls back to filenames, not names" {
   out="$(tab backup --output "")"
   [ -z "$out" ]            # no word list: bash's default (filename) completion takes over

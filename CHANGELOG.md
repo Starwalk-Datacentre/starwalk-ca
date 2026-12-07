@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — ca profile: change renewal presets in-app, without breaking renewals or HA
+
+- **A new `ca profile` command family makes lifetime and renewal window changeable as
+  presets, through the CLI, instead of hand-copying template files.** `ca profile
+  ls|show` lists the profiles (local overrides marked `*`), `new`/`set` create or change
+  one (writing the same override file the renewal engine reads, validated by the engine's
+  own checks, atomically and under a lock, so a running renewal never sees a half-written
+  profile), and `rm`/`reset` drop a local override back to the shipped profile. Existing
+  certs keep their current validity until their next renewal; `ca profile apply <name>
+  --cert <id>|--route <r>|--all [--renew]` re-points certs/routes at a profile and
+  re-issues them under it. Changes are audited and replicated to a standby like any other
+  change; a standby cannot edit profiles.
+
 ## 1.2.0 — CA-Control-Plane is now StarWalk CA
 
 - **New name.** The product is StarWalk CA, the repository `Starwalk-Datacentre/starwalk-ca`, the
