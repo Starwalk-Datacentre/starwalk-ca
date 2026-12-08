@@ -23,7 +23,8 @@ everything that does not need root.
 | `ca notify show` / `ca notify test` | Webhook and mail destinations, and a test message |
 | `ca audit` | Who changed what, when, and whether it worked |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
-| `ca upgrade <version>` / `--rollback` | Verified upgrade of a tarball install, with a snapshot first |
+| `ca update` / `--check` | Install the newest release from GitHub (tarball or .deb/.rpm), verified, with a snapshot first |
+| `ca upgrade <version>` / `--rollback` | Install a given release the same way; `--rollback` undoes a tarball upgrade |
 | `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
 | `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
