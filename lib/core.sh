@@ -297,7 +297,7 @@ core_ca_passphrase() {
 # account. Root invocations of ordinary commands re-exec as that user, after
 # opening anything only root can read (--pass-file, the systemd-creds sealed
 # passphrase) and handing it down as an inherited descriptor.
-CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset "
+CA_ROOT_COMMANDS=" init upgrade update migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset "
 
 core_privilege_gate() {
   [[ "$CA_LAYOUT" == fhs ]] || return 0

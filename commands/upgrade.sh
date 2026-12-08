@@ -1,15 +1,17 @@
 #!/bin/bash
-# commands/upgrade.sh — ca upgrade: move a tarball install to another release
+# commands/upgrade.sh — ca upgrade: move an install to another release
 #
-#   ca upgrade 0.4.0                         download from GitHub releases, verify, install
+#   ca upgrade 1.2.0                         download from GitHub releases, verify, install
 #   ca upgrade --file starwalk-ca-1.2.0.tar.gz [--sha256 <hex> | --checksums SHA256SUMS]
-#   ca upgrade --rollback                    back to the previous release
+#   ca upgrade --rollback                    back to the previous release (tarball installs)
 #   ca upgrade --list
 #
-# Every release tarball is checked against SHA256SUMS (and its sigstore
-# signature when cosign is installed) before anything runs. State is
-# snapshotted to /var/backups/starwalk-ca first. Package installs
-# (.deb/.rpm) upgrade through apt/dnf instead.
+# Tarball installs switch to another release directory. Package installs (.deb/.rpm) get
+# that release's package from GitHub, installed with apt or dnf: there is no package
+# repository yet. Either way the download is checked against SHA256SUMS (and its sigstore
+# signature when cosign is installed) before anything runs, and state is snapshotted to
+# /var/backups/starwalk-ca first. 'ca update' (commands/update.sh) finds the newest release
+# and comes through here.
 #
 # Up to 1.1.x the project was called CA-Control-Plane. Those releases keep their old file names and
 # signatures, and only run from the old paths: going back to one moves the directories back first.
@@ -19,24 +21,42 @@
 : "${CA_RELEASE_REPO:=Starwalk-Datacentre/starwalk-ca}"
 : "${CA_SNAPSHOT_DIR:=/var/backups/starwalk-ca}"
 : "${CA_OLD_SNAPSHOT_DIR:=/var/backups/ca-control-plane}"
+: "${CA_PACKAGE_DIR:=/usr/lib/starwalk-ca}"     # where the .deb/.rpm put the code
 CA_RENAMED_IN="1.2.0"        # the first release called Starwalk CA
 
 cmd_upgrade() {
   local VERSION FILE SHA CHECKSUMS ROLLBACK LIST FORCE
-  cli_begin "upgrade" "Upgrade (or roll back) a tarball install, verifying the release first (run as root)." "json dry-run yes"
+  cli_begin "upgrade" "Install a given release (tarball install or .deb/.rpm package), verifying it first; roll back a tarball install (run as root)." "json dry-run yes"
   cli_arg VERSION
   cli_opt --version   str  VERSION   "Release to install from GitHub, e.g. 1.2.0"
-  cli_opt --file      str  FILE      "Local release tarball instead of downloading"
+  cli_opt --file      str  FILE      "Local release tarball instead of downloading (tarball installs)"
   cli_opt --sha256    str  SHA       "Expected SHA-256 of --file"
   cli_opt --checksums str  CHECKSUMS "SHA256SUMS file listing --file"
-  cli_opt --rollback  bool ROLLBACK  "Switch back to the previous release"
+  cli_opt --rollback  bool ROLLBACK  "Switch back to the previous release (tarball installs)"
   cli_opt --list      bool LIST      "List installed releases"
   cli_opt --force     bool FORCE     "Reinstall even if that version is already current"
+  cli_example "sudo ca update                    # the newest release"
   cli_example "sudo ca upgrade 1.2.0"
   cli_example "sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS"
   cli_example "sudo ca upgrade --rollback"
   cli_parse "$@"
 
+  local kind; kind="$(_upgrade_install_kind)"
+  if [[ "$kind" == deb || "$kind" == rpm ]]; then
+    [[ "$ROLLBACK" != true ]] || die "$EX_PRECOND" "A package install keeps one version: go back by installing the one you want: sudo ca upgrade <version>"
+    if [[ -n "$FILE" ]]; then
+      if [[ "$kind" == deb ]]; then die "$EX_USAGE" "--file is for tarball installs; install a downloaded package with: sudo apt install ./<file>.deb"
+      else die "$EX_USAGE" "--file is for tarball installs; install a downloaded package with: sudo dnf install ./<file>.rpm"; fi
+    fi
+    if [[ "$LIST" == true ]]; then
+      say "  $CA_VERSION (installed $kind package)"
+      [[ "$CA_JSON" == true ]] && json_out '{current: $c, previous: null, releases: [$c], package: $k}' --arg c "$CA_VERSION" --arg k "$kind"
+      return 0
+    fi
+    [[ -n "$VERSION" ]] || _cli_usage_error "Give a version (or run: sudo ca update, for the newest)"
+    _upgrade_package "$kind" "$VERSION" "$FORCE"
+    return
+  fi
   _upgrade_require_tarball_install
   local current previous
   current="$(readlink "$CA_PREFIX/current" 2>/dev/null || true)"; current="${current#releases/}"
@@ -84,7 +104,7 @@ cmd_upgrade() {
     [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "$EX_USAGE" "Not a version: $VERSION"
     require_cmd curl
     local base="https://github.com/$CA_RELEASE_REPO/releases/download/v$VERSION"
-    local asset signer="$CA_RELEASE_REPO"
+    local asset signer=""
     asset="starwalk-ca-$VERSION.tar.gz"
     if _upgrade_before_rename "$VERSION"; then
       asset="ca-control-plane-$VERSION.tar.gz"
@@ -94,31 +114,12 @@ cmd_upgrade() {
     tarball="$work/$asset"
     info "Downloading v$VERSION from $CA_RELEASE_REPO..."
     curl -fsSL -o "$tarball" "$base/$asset" || die "Download failed: $base/$asset"
-    curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "Download failed: $base/SHA256SUMS"
+    _upgrade_fetch_sums "$VERSION" "$work" "$signer"
     CHECKSUMS="$work/SHA256SUMS"
-    if command -v cosign >/dev/null 2>&1; then
-      curl -fsSL -o "$work/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" || die "Release has no signature bundle"
-      cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-        --certificate-identity-regexp "^https://github.com/$signer/\.github/workflows/release\.yml@refs/tags/v" \
-        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-        "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — refusing to upgrade"
-      ok "Release signature verified (sigstore)"
-    else
-      warn "cosign not installed: checksums verified, signature not checked"
-    fi
   fi
 
   # ── Verify ──
-  local actual expected
-  actual="$(sha256sum "$tarball" | awk '{print $1}')"
-  if [[ -n "$SHA" ]]; then
-    expected="$SHA"
-  else
-    expected="$(awk -v f="$(basename "$tarball")" '$2 == f || $2 == "*"f {print $1}' "$CHECKSUMS" | head -1)"
-    [[ -n "$expected" ]] || die "$(basename "$tarball") is not listed in $CHECKSUMS"
-  fi
-  [[ "$actual" == "${expected,,}" ]] || die "Checksum mismatch for $(basename "$tarball") — refusing to install it"
-  ok "Checksum verified"
+  _upgrade_check_sum "$tarball" "$CHECKSUMS" "$SHA"
 
   # ── Unpack and inspect ──
   tar -xzf "$tarball" -C "$work" || die "Not a valid tarball"
@@ -144,6 +145,157 @@ cmd_upgrade() {
   return 0
 }
 
+# _upgrade_install_kind — how this copy of ca was installed: tarball (install.sh release),
+# deb or rpm (the package), package (a package neither dpkg nor rpm owns) or source
+_upgrade_install_kind() {
+  local real pkg
+  real="$(readlink -f "$CA_CODE_DIR")"
+  pkg="$(readlink -f "$CA_PACKAGE_DIR" 2>/dev/null || printf '%s' "$CA_PACKAGE_DIR")"
+  case "$real" in
+    "$CA_PREFIX"/releases/*|"$CA_OLD_PREFIX"/releases/*) echo tarball ;;
+    "$pkg"|"$pkg"/*|/usr/lib/starwalk-ca*|/usr/lib/ca-control-plane*)
+      if [[ "$(dpkg-query -W -f='${db:Status-Status}' starwalk-ca 2>/dev/null || true)" == installed ]]; then echo deb
+      elif command -v rpm >/dev/null 2>&1 && rpm -q starwalk-ca >/dev/null 2>&1; then echo rpm
+      else echo package; fi ;;
+    *) echo source ;;
+  esac
+}
+
+# _upgrade_newer <a> <b> — is release a newer than b?
+_upgrade_newer() {
+  [[ "$1" != "$2" && "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+# _upgrade_latest — the newest release (not a pre-release) of $CA_RELEASE_REPO. GitHub's
+# releases/latest page redirects to its tag; that costs no API quota. The API is the fallback.
+_upgrade_latest() {
+  local url tag=""
+  url="$(curl -fsSIL --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$CA_RELEASE_REPO/releases/latest" 2>/dev/null)" || url=""
+  [[ "$url" == */releases/tag/* ]] && tag="${url##*/releases/tag/}"
+  if [[ -z "$tag" ]]; then
+    tag="$(curl -fsSL --max-time 30 "https://api.github.com/repos/$CA_RELEASE_REPO/releases/latest" 2>/dev/null \
+           | jq -r '.tag_name // empty' 2>/dev/null)" || tag=""
+  fi
+  tag="${tag#v}"
+  [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || return 1
+  printf '%s\n' "$tag"
+}
+
+# _upgrade_fetch_sums <version> <dir> [signer] — the release's SHA256SUMS into <dir>, its sigstore
+# signature checked when cosign is installed. signer: the repository the signature must name
+# (a regex; default $CA_RELEASE_REPO).
+_upgrade_fetch_sums() {
+  local version="$1" dir="$2" signer="${3:-$CA_RELEASE_REPO}"
+  local base="https://github.com/$CA_RELEASE_REPO/releases/download/v$version"
+  curl -fsSL -o "$dir/SHA256SUMS" "$base/SHA256SUMS" || die "Download failed: $base/SHA256SUMS"
+  if command -v cosign >/dev/null 2>&1; then
+    curl -fsSL -o "$dir/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" || die "Release has no signature bundle"
+    cosign verify-blob --bundle "$dir/SHA256SUMS.sigstore.json" \
+      --certificate-identity-regexp "^https://github.com/$signer/\.github/workflows/release\.yml@refs/tags/v" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$dir/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — refusing to upgrade"
+    ok "Release signature verified (sigstore)"
+  else
+    warn "cosign not installed: checksums verified, signature not checked"
+  fi
+}
+
+# _upgrade_check_sum <file> <SHA256SUMS> [expected sha] — the file matches its listed checksum
+_upgrade_check_sum() {
+  local file="$1" sums="$2" expected="${3:-}" actual
+  actual="$(sha256sum "$file" | awk '{print $1}')"
+  if [[ -z "$expected" ]]; then
+    expected="$(awk -v f="$(basename "$file")" '$2 == f || $2 == "*"f {print $1}' "$sums" | head -1)"
+    [[ -n "$expected" ]] || die "$(basename "$file") is not listed in $sums"
+  fi
+  [[ "$actual" == "${expected,,}" ]] || die "Checksum mismatch for $(basename "$file") — refusing to install it"
+  ok "Checksum verified"
+}
+
+# _upgrade_package <deb|rpm> <version> [force] — install that release's package from GitHub:
+# found in its SHA256SUMS, checked, and installed with apt-get or dnf (yum) so that its
+# dependencies are resolved. A package upgrade keeps the timers as they are.
+_upgrade_package() {
+  local kind="$1" version="${2#v}" force="${3:-false}" current="$CA_VERSION"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "$EX_USAGE" "Not a version: $version"
+  if _upgrade_before_rename "$version"; then
+    die "$EX_PRECOND" "Releases before $CA_RENAMED_IN were packaged as ca-control-plane, and installing one would replace this package and leave the renewal timer disabled. Install it by hand if you must (docs/migration.md), then: sudo systemctl enable --now ca-renew.timer"
+  fi
+  if [[ "$version" == "$current" && "$force" != true ]]; then
+    ok "Already on $version (use --force to reinstall)"
+    [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: $c, to: $c, changed: false}' --arg c "$current"
+    return 0
+  fi
+  require_cmd curl sha256sum
+  local pm="" re
+  if [[ "$kind" == deb ]]; then
+    require_cmd apt-get dpkg-deb
+    re='^starwalk-ca_[^ /]+_all\.deb$'
+  else
+    require_cmd rpm
+    if command -v dnf >/dev/null 2>&1; then pm=dnf; elif command -v yum >/dev/null 2>&1; then pm=yum
+    else die "$EX_PRECOND" "Neither dnf nor yum is installed"; fi
+    re='^starwalk-ca-[^ /]+\.noarch\.rpm$'
+  fi
+
+  local work; work="$(mktemp -d)"; _UPGRADE_WORK="$work"
+  trap 'rm -rf "$_UPGRADE_WORK"' EXIT
+  chmod 755 "$work"            # apt fetches local files as its _apt user
+  info "Downloading the v$version $kind package from $CA_RELEASE_REPO..."
+  _upgrade_fetch_sums "$version" "$work"
+  local asset file
+  asset="$(awk '{f = $2; sub(/^\*/, "", f); print f}' "$work/SHA256SUMS" | grep -E "$re" | head -1 || true)"
+  [[ -n "$asset" ]] || die "Release v$version has no $kind package"
+  file="$work/$asset"
+  curl -fsSL -o "$file" "https://github.com/$CA_RELEASE_REPO/releases/download/v$version/$asset" \
+    || die "Download failed: $asset"
+  _upgrade_check_sum "$file" "$work/SHA256SUMS"
+  chmod 644 "$file"
+
+  # it must be the package it claims to be
+  local name pv
+  if [[ "$kind" == deb ]]; then
+    name="$(dpkg-deb -f "$file" Package 2>/dev/null || true)"; pv="$(dpkg-deb -f "$file" Version 2>/dev/null || true)"
+  else
+    name="$(rpm -qp --qf '%{NAME}' "$file" 2>/dev/null || true)"; pv="$(rpm -qp --qf '%{VERSION}' "$file" 2>/dev/null || true)"
+  fi
+  [[ "$name" == starwalk-ca ]] || die "$asset is not the starwalk-ca package (it says '${name:-nothing}') — refusing to install it"
+  [[ "${pv//\~/-}" == "${version%%[-+]*}"* ]] || die "$asset is version '$pv', not $version — refusing to install it"
+
+  local how=upgrade
+  if [[ "$version" == "$current" ]]; then how=reinstall
+  elif _upgrade_newer "$current" "$version"; then how=downgrade; fi
+  local verb=Upgrade done=Upgraded
+  [[ "$how" == downgrade ]] && verb=Downgrade done=Downgraded
+  [[ "$how" == reinstall ]] && verb=Reinstall done=Reinstalled
+  say "  $verb: $current → $version ($kind package)"
+  [[ "$CA_DRY_RUN" == true ]] && { say "[dry-run] verified, nothing installed"; return 0; }
+  confirm "Install $version?" || { say "Aborted."; return 0; }
+
+  _upgrade_snapshot "$current" "$version"
+  local log="$work/install.log" rc=0
+  if [[ "$kind" == deb ]]; then
+    local opts=(-y -q --allow-downgrades)
+    [[ "$how" == reinstall ]] && opts+=(--reinstall)
+    DEBIAN_FRONTEND=noninteractive apt-get install "${opts[@]}" "$file" >"$log" 2>&1 || rc=$?
+  else
+    local op=install
+    [[ "$how" == downgrade ]] && op=downgrade
+    [[ "$how" == reinstall ]] && op=reinstall
+    "$pm" "$op" -y -q "$file" >"$log" 2>&1 || rc=$?
+  fi
+  if (( rc != 0 )); then
+    tail -n 20 "$log" >&2
+    die "Installing $asset failed — still on $current. Snapshot: $_UPGRADE_SNAPSHOT"
+  fi
+  ok "$done $current → $version ($kind package)"
+  say "    State snapshot: $_UPGRADE_SNAPSHOT"
+  say "    To go back: sudo ca upgrade $current"
+  [[ "$CA_JSON" == true ]] && json_out '{ok: true, from: $f, to: $t, changed: true, package: $k, snapshot: $s}' \
+    --arg f "$current" --arg t "$version" --arg k "$kind" --arg s "$_UPGRADE_SNAPSHOT"
+  return 0
+}
+
 # _upgrade_completion_links — a release before 1.0 has no completions/: going back to one
 # would leave the shell completion links dangling, so remove ours
 _upgrade_completion_links() {
@@ -159,7 +311,7 @@ _upgrade_require_tarball_install() {
   local real; real="$(readlink -f "$CA_CODE_DIR")"
   case "$real" in
     "$CA_PREFIX"/releases/*|"$CA_OLD_PREFIX"/releases/*) return 0 ;;
-    /usr/lib/starwalk-ca*|/usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package — upgrade with apt/dnf" ;;
+    /usr/lib/starwalk-ca*|/usr/lib/ca-control-plane*) die "$EX_PRECOND" "Installed from a package that neither dpkg nor rpm knows — reinstall it" ;;
     *) die "$EX_PRECOND" "Running from $real, not an install.sh release — update the checkout and re-run install.sh" ;;
   esac
 }
