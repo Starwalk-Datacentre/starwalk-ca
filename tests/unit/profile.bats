@@ -171,6 +171,37 @@ setup() {
   [ "$(jq -r ".certs.c1.profile" "$CA_HOME/config/state.json")" = app-standard ]
 }
 
+@test "profile apply --renew re-issues every cert when the passphrase is handed down once (as root does)" {
+  setup_fake_nodes 10.0.0.1 10.0.0.2
+  agent_nodes
+  "$CA" profile new app-standard --from default --lifetime 7d --renew-before 2h --yes -q
+  "$CA" cert add c1 --node app-01 --service nginx --type server --san c1.test -q
+  "$CA" cert add c2 --node app-01 --service nginx --type server --san c2.test -q
+  "$CA" renew --cert c1 -q
+  "$CA" renew --cert c2 -q
+  # from here the passphrase only arrives on one descriptor, read once, like the systemd-creds hand-down
+  sed -i '/^CA_PASS_FILE=/d' "$CA_HOME/config/ca.conf"
+  export CA_PASS_FD=9
+  run --separate-stderr "$CA" profile apply app-standard --cert c1 --cert c2 --renew --json 9<"$PKI/pass"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[2,0]' ]
+  [ "$(state -r '[.certs.c1.profile, .certs.c2.profile] | join(" ")')" = "app-standard app-standard" ]
+}
+
+@test "profile apply reports a failed re-issue, and refuses a route that does not exist" {
+  setup_fake_nodes 10.0.0.1 10.0.0.2
+  agent_nodes
+  "$CA" cert add c1 --node app-01 --service nginx --type server --san c1.test -q
+  "$CA" cert add c2 --node app-01 --service nginx --type server --san c2.test -q
+  "$CA" profile new app-standard --from default --lifetime 7d --renew-before 2h --yes -q
+  rm "$FAKE/nodes/10.0.0.2/valid"                       # app-01's nginx now rejects new certs
+  run --separate-stderr "$CA" profile apply app-standard --cert c1 --cert c2 --renew --json
+  [ "$status" -eq 1 ]
+  [ "$(jq -c '[.ok, .renewed, .failed]' <<< "$output")" = '[false,0,2]' ]
+  run "$CA" profile apply app-standard --route no-such-route
+  [ "$status" -eq 3 ]; [[ "$output" == *"Route 'no-such-route' not found"* ]]
+}
+
 @test "profile changes are audited; ls and show are not" {
   "$CA" profile set default --lifetime 21d --yes -q
   "$CA" profile ls -q
