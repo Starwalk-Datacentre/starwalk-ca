@@ -24,7 +24,7 @@ _ca() {
     [[ "$w" == -* ]] && continue
     path+=("$w")
   done
-  local nouns=" cert ha node notify pki profile route service template trust " tops=" audit backup completion doctor help init list metrics migrate renew restore status tui uninstall upgrade version "
+  local nouns=" cert ha node notify pki profile route service template trust " tops=" audit backup completion doctor help init list metrics migrate renew restore status tui uninstall update upgrade version "
   local p0="${path[0]:-}" p1="${path[1]:-}" p2="${path[2]:-}"
   if [[ "$nouns" == *" $p0 "* ]]; then noun="$p0"; fi
 
@@ -118,6 +118,7 @@ _ca() {
     "trust show") types="" ;;
     "tui") types="--once:bool --refresh:int" ;;
     "uninstall") types="--purge:bool" ;;
+    "update") types="--check:bool --force:bool" ;;
     "upgrade") types="--version:str --file:str --sha256:str --checksums:str --rollback:bool --list:bool --force:bool" ;;
   esac
 
