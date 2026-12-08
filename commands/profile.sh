@@ -268,6 +268,10 @@ profile_apply() {
     [[ -z "$route" ]] || die "$EX_USAGE" "Cert '$id' belongs to route '$route' — re-point the route: ca profile apply $NAME --route $route"
   done
 
+  for route in ${ROUTES[@]+"${ROUTES[@]}"}; do
+    route_exists "$route" || die "$EX_PRECOND" "Route '$route' not found (see: ca route ls)"
+  done
+
   local routes_json certs_json
   routes_json="$(printf '%s\n' ${ROUTES[@]+"${ROUTES[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))')"
   certs_json="$(printf '%s\n' ${CERTS[@]+"${CERTS[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))')"
@@ -309,33 +313,46 @@ profile_apply() {
     --arg p "$NAME" --argjson all "$ALL" --argjson routes "$routes_json" --argjson certs "$certs_json"
   [[ "$CA_DRY_RUN" == true ]] && return 0
 
-  local n_renewed=0 n_skipped=0 rc=0 rflags=() id
+  local n_renewed=0 n_failed=0 n_skipped=0 rc rflags=() id pass="" pfd
   [[ "$CA_QUIET" == true ]] && rflags+=(-q)
   if [[ "$RENEW" == true ]]; then
+    # root hands the sealed passphrase down on a pipe, which only one reader can drain:
+    # take it once here and give every 'ca renew' below its own copy
+    if [[ -n "${CA_PASS_FD:-}" ]]; then pass="$(read_secret "/dev/fd/$CA_PASS_FD")" || pass=""; fi
     while IFS= read -r id; do
       if jq -e --arg i "$id" '.[] | select(.id == $i) | .enabled != false' <<< "$affected" >/dev/null; then
         set +e
-        "$CA_CODE_DIR/ca" renew --cert "$id" ${rflags[@]+"${rflags[@]}"} >&2
-        rc=$?
+        if [[ -n "$pass" ]]; then
+          exec {pfd}<<< "$pass"
+          CA_PASS_FD="$pfd" "$CA_CODE_DIR/ca" renew --cert "$id" ${rflags[@]+"${rflags[@]}"} >&2
+          rc=$?
+          exec {pfd}<&-
+        else
+          "$CA_CODE_DIR/ca" renew --cert "$id" ${rflags[@]+"${rflags[@]}"} >&2
+          rc=$?
+        fi
         set -e
-        (( rc == 0 )) && n_renewed=$((n_renewed + 1))
+        if (( rc == 0 )); then n_renewed=$((n_renewed + 1)); else n_failed=$((n_failed + 1)); fi
       else
         n_skipped=$((n_skipped + 1))
       fi
     done < <(jq -r '.[].id' <<< "$affected")
+    pass=""
   fi
 
   if [[ "$CA_JSON" == true ]]; then
-    json_out '{ok: ($rc == 0), profile: $p, re_pointed: $n, renewed: $m, skipped_disabled: $s}' \
-      --argjson rc "$rc" --arg p "$NAME" --argjson n "$(jq length <<< "$affected")" --argjson m "$n_renewed" --argjson s "$n_skipped"
+    json_out '{ok: ($f == 0), profile: $p, re_pointed: $n, renewed: $m, failed: $f, skipped_disabled: $s}' \
+      --argjson f "$n_failed" --arg p "$NAME" --argjson n "$(jq length <<< "$affected")" --argjson m "$n_renewed" --argjson s "$n_skipped"
+    (( n_failed == 0 )) || return "$EX_FAIL"
     return 0
   fi
   ok "Re-pointed $(jq length <<< "$affected") cert(s) to profile '$NAME'"
-  [[ "$RENEW" == true ]] && {
-    [[ "$n_renewed" -gt 0 ]] && ok "$n_renewed re-issued under the new profile"
-    (( n_skipped )) && say "  $n_skipped disabled cert(s) skipped — ca cert enable <id> to renew them"
-  }
+  if [[ "$RENEW" == true ]]; then
+    (( n_renewed == 0 )) || ok "$n_renewed re-issued under the new profile"
+    (( n_failed == 0 ))  || err "$n_failed could not be re-issued — see above; they keep their old cert until the next renewal"
+    (( n_skipped == 0 )) || say "  $n_skipped disabled cert(s) skipped — ca cert enable <id> to renew them"
+  fi
   [[ "$RENEW" != true ]] && say "    They are re-issued at their next renewal, or now: ca profile apply $NAME --all --renew"
-  (( rc == 0 )) || return "$EX_FAIL"
+  (( n_failed == 0 )) || return "$EX_FAIL"
   return 0
 }
