@@ -98,7 +98,7 @@ ha_guard() {
   role="$(ha_role)"
   [[ "$role" == standby || "$role" == fenced ]] || return 0
   case "$cmd" in
-    node|service|cert|route|trust|pki)
+    node|service|cert|route|trust|pki|profile)
       [[ -z "$verb" ]] && return 0
       [[ "$AUDIT_READ_VERBS" == *" $verb "* && " $* " != *" --install "* ]] && return 0 ;;
     renew)

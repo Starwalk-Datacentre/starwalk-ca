@@ -212,6 +212,7 @@ To check a release by hand, see [verifying releases](SECURITY.md#verifying-relea
 | | |
 |---|---|
 | **Renewal** | Default certificates last 7 days and renew with 56 hours left. [Profiles](docs/templates.md#cert-profiles) for 24 hours and 30 days are included |
+| **Presets** | Change a profile's lifetime and renewal window in-app: `ca profile set default --lifetime 14d`; `ca profile apply <p> --renew` re-issues existing certs |
 | **Services** | nginx, HAProxy, Caddy, Envoy and PostgreSQL [templates](docs/templates.md), plus your own |
 | **Monitoring** | Drift detection, webhook and mail alerts, Prometheus metrics, an audit log |
 | **High availability** | An optional [standby control plane](docs/ha.md) that can take over |

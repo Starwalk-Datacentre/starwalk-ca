@@ -69,6 +69,12 @@ usage() {
     template ls            Service templates, cert profiles and snippets
     template show <kind> <name>  (copy to /etc/ca/templates/<kind>/ to override)
 
+  Profiles:
+    profile ls|show        Cert profiles: lifetime, renewal window, key type
+    profile new|set        Create or change a profile (a local override)
+    profile rm|reset       Back to the shipped profile
+    profile apply <name>   Point certs/routes at a profile (--renew re-issues them)
+
   High availability:
     ha standby add|rm      Enroll (or release) a standby control plane (root)
     ha status [--live]     Role, epoch, last sync / heartbeat
@@ -146,7 +152,7 @@ COMMAND="$1"; shift
 dispatch() {
   local COMMAND="$1"; shift
   case "$COMMAND" in
-    node|service|cert|route|template|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
+    node|service|cert|route|template|profile|pki|trust|notify|ha) run_noun "$COMMAND" "$@" ;;
     renew|status|list|doctor|audit|metrics|tui) run_top "$COMMAND" "$@" ;;
     init|migrate|backup|restore|upgrade|uninstall) run_top "$COMMAND" "$@" ;;
 

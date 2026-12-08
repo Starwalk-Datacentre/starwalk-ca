@@ -297,7 +297,7 @@ core_ca_passphrase() {
 # account. Root invocations of ordinary commands re-exec as that user, after
 # opening anything only root can read (--pass-file, the systemd-creds sealed
 # passphrase) and handing it down as an inherited descriptor.
-CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv "
+CA_ROOT_COMMANDS=" init upgrade migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset "
 
 core_privilege_gate() {
   [[ "$CA_LAYOUT" == fhs ]] || return 0
@@ -313,8 +313,9 @@ core_privilege_gate() {
   gate_key="$cmd"
   # pki status is for everyone; use-intermediate and root edit root-owned files.
   # ha status/sync/check/promote run as the ca user; standby, adopt and recv are root
-  # (they seal the passphrase, edit authorized_keys and enable units)
-  [[ "$cmd" == pki || "$cmd" == ha ]] && gate_key="$cmd:${2:-}"
+  # (they seal the passphrase, edit authorized_keys and enable units).
+  # profile set/new/rm/reset write the root-owned templates dir; ls/show/apply do not.
+  [[ "$cmd" == pki || "$cmd" == ha || "$cmd" == profile ]] && gate_key="$cmd:${2:-}"
 
   if [[ "$CA_ROOT_COMMANDS" == *" $gate_key "* ]]; then
     (( uid == 0 )) || die "$EX_PRECOND" "'ca $*' must run as root: sudo ca $*"
@@ -340,8 +341,9 @@ core_privilege_gate() {
     esac
   done
 
-  # the commands that sign: renew, doctor (checks the key), cert revoke (re-issues at once)
-  if [[ "$cmd" == renew || "$cmd" == doctor || "$cmd ${2:-}" == "cert revoke" ]] \
+  # the commands that sign: renew, doctor (checks the key), cert revoke and profile apply
+  # (which re-issues via 'ca renew') decrypt the sealed passphrase for the ca user
+  if [[ "$cmd" == renew || "$cmd" == doctor || "$cmd ${2:-}" == "cert revoke" || "$cmd ${2:-}" == "profile apply" ]] \
      && [[ -f "$CA_CREDSTORE" ]] && command -v systemd-creds >/dev/null 2>&1; then
     exec {fd}< <(systemd-creds decrypt --name=ca-pass "$CA_CREDSTORE" - 2>/dev/null)
     export CA_PASS_FD="$fd"

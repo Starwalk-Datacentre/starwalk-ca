@@ -99,6 +99,40 @@ eku          = auto
 Shipped: `default` (7d / 56h), `mtls-short` (24h / 8h), `long` (see `ca template show profiles long`).
 Choose one per cert (`ca cert add … --profile mtls-short`) or per route (`ca route add … --profile …`).
 
+### Editing profiles with `ca profile`
+
+The supported way to change a profile (what `lifetime`, `renew_before` etc. say) is the
+`ca profile` command family. It writes the same local override files described above —
+through the engine's own validation, atomically, and under a lock, so a running
+`ca renew --due` can never see a half-written or invalid profile:
+
+```sh
+ca profile ls                          # shipped + overrides, local ones marked *
+ca profile show default                # one profile, as the engine reads it
+ca profile set default --lifetime 14d --renew-before 48h
+ca profile new app-standard --from default --lifetime 30d --renew-before 10d
+ca profile rm app-standard             # drop the override (back to the shipped one)
+ca profile reset default               # discard the local override
+ca profile apply long --all --dry-run  # what would change
+ca profile apply long --all --renew    # re-point everything and re-issue now
+```
+
+- `set` on a profile that only ships creates the override first, so it can never shadow
+  the shipped one accidentally. The profile is validated exactly as the renewal engine
+  validates it, and a bad change is refused with the old file left in place.
+- Changing a profile's `lifetime` only applies to certs **issued after** the change.
+  Existing certs keep their validity until their next renewal, when they are re-issued
+  with the new profile. `ca profile apply <name> --cert <id> --renew` (or `--route`,
+  `--all`) re-points and re-issues them now.
+- `renew_before` applies to existing certs immediately: `ca renew --due` compares each
+  cert's remaining life against the *current* profile's window. Lengthening it makes an
+  existing cert renew sooner (safer); shortening it lets it ride toward its original
+  expiry.
+- A profile that exists only as a local override cannot be removed while certs or routes
+  still reference it — those would become unusable (`ca doctor` reports such a profile).
+- Overrides are replicated to a standby, so a change on the primary is live on the
+  standby's next sync, and the standby cannot edit profiles itself.
+
 ## Config snippets
 
 `ca route snippet <route>` renders `templates/snippets/<service>/outreach.tmpl` for every
