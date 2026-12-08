@@ -27,6 +27,13 @@
 - Releases also carry `ca-control-plane-<v>.tar.gz` so that 1.1.x installs can still
   `ca upgrade <version>`. With `cosign` installed they need `ca upgrade --file` instead: see
   [docs/migration.md](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+- **`ca update`** installs the newest GitHub release in one step (`--check` only reports, and
+  `--json` says whether an update is available). It verifies the release against `SHA256SUMS`
+  (and its signature with `cosign` installed) and snapshots the CA first.
+- **`ca upgrade` now upgrades .deb and .rpm installs too**, until there is an apt/dnf repository:
+  it downloads the release's package, checks its checksum, name and version, and installs it with
+  apt-get or dnf. `sudo ca upgrade <older version>` goes back. `--rollback` and `--file` stay
+  tarball-only.
 - **Documentation:** a shorter README with a ten-minute quick start, new
   [commands](docs/cli.md) and [troubleshooting](docs/troubleshooting.md) pages, and the project's
   code of conduct, support page, and issue and pull request templates.

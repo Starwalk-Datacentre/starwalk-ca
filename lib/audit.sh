@@ -30,6 +30,8 @@ audit_wanted() {
     ""|help|--help|-h|version|--version|-v|template|tui) return 1 ;;
   esac
   [[ "$AUDIT_READ_VERBS" == *" $cmd "* ]] && return 1
+  # looking for a newer release changes nothing
+  [[ "$cmd" == update && " $* " == *" --check "* ]] && return 1
   # the timer's sync/check/recv are not events; enrolling, adopting and promoting are
   [[ "$cmd" == ha && " standby adopt promote " != *" $v1 "* ]] && return 1
   case "$cmd" in

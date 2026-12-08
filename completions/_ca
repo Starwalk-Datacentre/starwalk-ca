@@ -634,13 +634,22 @@ _ca_uninstall() {
     '*:: :'
 }
 
+_ca_update() {
+  _arguments -s \
+    '--check[Only say whether a newer release exists; change nothing]' \
+    '--force[Reinstall the newest release even if it is installed already]' \
+    '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
+    '--quiet[Only warnings and errors]' '--no-color[No colors]' '--help[Show help]' \
+    '*:: :'
+}
+
 _ca_upgrade() {
   _arguments -s \
     '--version=[Release to install from GitHub, e.g. 1.2.0]:file:_files' \
-    '--file=[Local release tarball instead of downloading]:file:_files' \
+    '--file=[Local release tarball instead of downloading (tarball installs)]:file:_files' \
     '--sha256=[Expected SHA-256 of --file]:file:_files' \
     '--checksums=[SHA256SUMS file listing --file]:file:_files' \
-    '--rollback[Switch back to the previous release]' \
+    '--rollback[Switch back to the previous release (tarball installs)]' \
     '--list[List installed releases]' \
     '--force[Reinstall even if that version is already current]' \
     '--json[Machine-readable output]' '--dry-run[Show what would change]' '--yes[Do not ask for confirmation]' \
@@ -847,7 +856,8 @@ _ca() {
     'status:Certs, nodes and (with --live) drift between what was issued and what the nodes hold.'
     'tui:Interactive terminal UI\: dashboard, nodes, services, certs, routes, renew, HA, doctor, audit (needs gum).'
     'uninstall:Remove the software; keep the CA unless --purge (run as root).'
-    'upgrade:Upgrade (or roll back) a tarball install, verifying the release first (run as root).'
+    'update:Install the newest release from GitHub, verified first\: a tarball install or a .deb/.rpm package (run as root). --check only looks.'
+    'upgrade:Install a given release (tarball install or .deb/.rpm package), verifying it first; roll back a tarball install (run as root).'
     'version:Print the version.'
     'cert:Certificates'
     'ha:Control plane high availability'
@@ -884,6 +894,7 @@ _ca() {
     status) shift words; (( CURRENT-- )); _ca_status ;;
     tui) shift words; (( CURRENT-- )); _ca_tui ;;
     uninstall) shift words; (( CURRENT-- )); _ca_uninstall ;;
+    update) shift words; (( CURRENT-- )); _ca_update ;;
     upgrade) shift words; (( CURRENT-- )); _ca_upgrade ;;
     completion) compadd bash zsh ;;
   esac
