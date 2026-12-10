@@ -13,6 +13,7 @@
   refuse it.
 - `ca cert` and `ca service` now stop at the first error when a cert is not found or a reload
   command is invalid.
+- `ca upgrade` with no version now installs the newest release, after showing it and asking.
 - README: the nginx step works on Arch.
 
 ## 1.2.0 — CA-Control-Plane is now StarWalk CA; renewal presets change in-app

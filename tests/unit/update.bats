@@ -173,6 +173,15 @@ as_package() { export INSTALLED="$1" CA_PACKAGE_DIR="$REPO_ROOT"; }
   [ -e "$L/installed-9.9.9" ]
 }
 
+@test "upgrade without a version offers the newest release and installs it only after a yes" {
+  as_package deb
+  run "$CA" upgrade </dev/null
+  [ "$status" -eq 64 ]; [[ "$output" == *"Newest release: 9.9.9"* && "$output" == *"re-run with --yes"* ]]
+  [ ! -e "$L/apt" ]
+  run "$CA" upgrade --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"Upgraded $CUR → 9.9.9 (deb package)"* ]]
+}
+
 @test "update --check is not an audited change; update is root-only on an FHS install" {
   run "$CA" update --check
   run "$CA" audit --json
