@@ -49,7 +49,7 @@ service_add() {
   fi
   local tpl
   tpl="$(tpl_service "$TEMPLATE")" || exit "$EX_PRECOND"
-  [[ -n "$RELOAD_CMD" ]] && RELOAD_CMD="$(_service_reload_norm "$RELOAD_CMD")"
+  if [[ -n "$RELOAD_CMD" ]]; then RELOAD_CMD="$(_service_reload_norm "$RELOAD_CMD")" || exit $?; fi
   if [[ -z "$RELOAD_CMD" && -z "$(jq -r .reload <<< "$tpl")" ]]; then
     die "$EX_USAGE" "Template '$TEMPLATE' has no reload command — give one with --reload '<cmd>'"
   fi
@@ -86,7 +86,7 @@ service_set() {
   [[ -n "$TEMPLATE$RELOAD_CMD" || "$CLEAR" == true ]] || _cli_usage_error "Nothing to change: give --template, --reload or --clear-reload"
   [[ -n "$RELOAD_CMD" && "$CLEAR" == true ]] && _cli_usage_error "--reload and --clear-reload conflict"
   [[ -n "$TEMPLATE" ]] && { tpl_service "$TEMPLATE" >/dev/null || exit "$EX_USAGE"; }
-  [[ -n "$RELOAD_CMD" ]] && RELOAD_CMD="$(_service_reload_norm "$RELOAD_CMD")"
+  if [[ -n "$RELOAD_CMD" ]]; then RELOAD_CMD="$(_service_reload_norm "$RELOAD_CMD")" || exit $?; fi
 
   registry_require
   registry_lock

@@ -95,7 +95,7 @@ cert_rm() {
   registry_require
   registry_lock
   local c route
-  c="$(_cert_get "$ID")"
+  c="$(_cert_get "$ID")" || exit $?
   route="$(jq -r '.route // empty' <<< "$c")"
   [[ -z "$route" ]] || die "Cert '$ID' belongs to route '$route' — remove the route instead: ca route rm $route"
   [[ "$CA_DRY_RUN" == true ]] || confirm "Remove cert '$ID' ($(jq -r '"\(.node) → \(.service)"' <<< "$c"))?" || { say "Aborted."; return 0; }
@@ -123,7 +123,7 @@ cert_revoke() {
   [[ -z "$REASON" || "$REASON" != *[[:cntrl:]]* ]] || die "$EX_USAGE" "--reason may not contain control characters"
   registry_require
   local c route enabled node old_serial old_until
-  c="$(_cert_get "$ID")"
+  c="$(_cert_get "$ID")" || exit $?
   route="$(jq -r '.route // empty' <<< "$c")" enabled="$(jq -r '.enabled != false' <<< "$c")" node="$(jq -r .node <<< "$c")"
   [[ -z "$route" || "$REMOVE" != true ]] || die "$EX_USAGE" "Cert '$ID' belongs to route '$route': revoke it without --remove, or take its node out of the route (ca route member rm) or remove the route"
   [[ "$enabled" == true || "$REMOVE" == true ]] || die "$EX_PRECOND" "Cert '$ID' is disabled: enable it first (ca cert enable $ID) to replace it, or use --remove"
@@ -187,7 +187,7 @@ _cert_set_enabled() {
   local ID="$1" on="$2" c route
   registry_require
   registry_lock
-  c="$(_cert_get "$ID")"
+  c="$(_cert_get "$ID")" || exit $?
   route="$(jq -r '.route // empty' <<< "$c")"
   if [[ -n "$route" ]]; then
     registry_write '(.routes[] | select(.name == $r)) |= (if $on then del(.enabled) else .enabled = false end)' \
@@ -254,7 +254,7 @@ cert_show() {
   cli_parse "$@"
   registry_require
   local c profile state issued="" file
-  c="$(_cert_get "$ID")"
+  c="$(_cert_get "$ID")" || exit $?
   profile="$(tpl_profile "$(jq -r .profile <<< "$c")" 2>/dev/null || echo null)"
   state="$(state_query '.certs[$id] // null' -c --arg id "$ID")"
   local revs
