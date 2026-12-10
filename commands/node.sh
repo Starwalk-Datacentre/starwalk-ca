@@ -126,7 +126,8 @@ node_add() {
   grep -q '^OK$' <<< "$hello" \
     || die "The agent did not answer over the new key — is $IP:$SSH_PORT the node's regular ssh port (--ssh-port), and does its sshd allow key logins? $(tail -1 <<< "$hello")"
   local agent_version
-  agent_version="$(sed -n 's/^AGENT|version|//p' <<< "$hello")"
+  agent_version="$(sed -n 's/^AGENT|version|//p' <<< "$hello" | head -1)"
+  valid_agent_version "$agent_version" || die "The node's agent reported an invalid version — not registering it"
   _NODE_ADD_STAGE="access_ok"
   ok "Agent $agent_version answering as $CERT_USER"
 
@@ -677,6 +678,7 @@ _node_upgrade_one() {
 
   hello="$(agent_hello "$n")" || { err "$n: the agent does not answer after the upgrade"; return 1; }
   version="$(jq -r .version <<< "$hello")"
+  valid_agent_version "$version" || { err "$n: the agent reported an invalid version — not recording it"; return 1; }
   # every registry entry that logs in to the same account now talks to the agent
   registry_write '(.nodes[] | select(.ip == $ip and ((.ssh_port // 22) | tostring) == $port and (.cert_user // "cert") == $user)).agent = $v' \
     --arg ip "$ip" --arg port "$port" --arg user "$user" --arg v "$version"

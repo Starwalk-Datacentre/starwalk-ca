@@ -315,7 +315,8 @@ _doctor_nodes() {
     rm -f "$herr"
     t1="$(date +%s)"
     ver="$(jq -r .version <<< "$hello")" epoch="$(jq -r '.epoch // 0' <<< "$hello")"
-    skew="$(jq -r --argjson t0 "$t0" --argjson t1 "$t1" '(.time | tonumber) - (($t0 + $t1) / 2) | round' <<< "$hello")"
+    skew="$(jq -r --argjson t0 "$t0" --argjson t1 "$t1" '(.time | tonumber) - (($t0 + $t1) / 2) | round' <<< "$hello" 2>/dev/null)" || skew=""
+    [[ "$skew" =~ ^-?[0-9]{1,12}$ ]] || skew=999999999    # not a time: report it as a broken clock
     state_node_seen "$n" true "" "$skew"
     _dr Nodes ok "$n.reach" "$n: agent $ver answers (epoch $epoch)"
     [[ "$ver" == "$(agent_release)" ]] || _dr Nodes info "$n.version" "$n: agent $ver, this control plane ships $(agent_release)" "ca node upgrade $n"

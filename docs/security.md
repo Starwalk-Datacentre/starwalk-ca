@@ -72,6 +72,28 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   exists for at most 15 minutes and is closed by the control plane as soon as enrollment
   succeeds. A reboot ends it too (the sshd is gone), and the account expires by itself.
 
+### If a node is compromised
+
+Assume an attacker has root on a node and controls everything it sends back. The control plane
+treats every reply as hostile input:
+
+- **The connection lends the node nothing.** No ssh agent, X11, port or tunnel forwarding, no
+  local commands, and no login method but the one key made for that node — set on every
+  connection, so an `ssh_config` on the control plane cannot switch any of it back on.
+- **Nothing from a node is executed.** Replies are read as text, never `eval`ed, sourced or used
+  in shell arithmetic. `ca` only ever copies files *to* a node, never from it.
+- **The node does not choose what is signed.** Only the public key is taken from its CSR; the
+  name, SANs, key usage and lifetime come from the registry and the profile on the control plane.
+- **Bounded.** A reply must finish within 5 minutes, only its first 1 MiB is read, and long
+  lines are cut
+  (`CA_SSH_COMMAND_TIMEOUT`, `CA_SSH_MAX_OUTPUT`). A node that hangs or floods fails on its own,
+  counts as unreachable, and the other nodes are still renewed.
+- **No terminal tricks.** Control characters are removed from replies before they are printed,
+  logged or sent in a notification, so a node cannot rewrite what you see.
+
+What the attacker does get is that node: its private keys, and the certificates issued to it,
+until they expire.
+
 ### Primary → standby
 
 - The same pattern: a pinned host key, and a forced command (`ca ha recv`, `restrict`)

@@ -145,8 +145,9 @@ _renew_fail() {
   state_cert_fail "$(jq -r .id <<< "$1")" "$3"
 }
 
+# the reason is often text from a node: keep it short enough to read in 'ca status'
 _renew_last_err() {
-  { grep -v '^[[:space:]]*$' "$1" 2>/dev/null || true; } | tail -1
+  { grep -v '^[[:space:]]*$' "$1" 2>/dev/null || true; } | tail -1 | cut -c1-500
 }
 
 # _renew_halted_groups — {group: node that failed first} from this job's results so far
@@ -417,10 +418,11 @@ _renew_node_prepare() {
 }
 
 # _renew_node_report <node> <prepare-exit> <error> — remember the contact, and tell
-# someone when a node drops off (255 = ssh could not reach it) or comes back
+# someone when a node drops off (255 = ssh could not reach it, 124 = it never
+# finished answering) or comes back
 _renew_node_report() {
   local node="$1" rc="$2" e="$3"
-  if (( rc == 255 )); then
+  if (( rc == 255 || rc == 124 )); then
     state_node_seen "$node" false "$e"
     notify_problem "node:$node" node_unreachable critical "$node is unreachable: $e" "$(jq -nc --arg n "$node" '{node: $n}')"
   else
