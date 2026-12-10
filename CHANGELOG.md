@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1 — security: backups could have an empty passphrase, and --dry-run was ignored
 
 - **Security: `ca backup` could write an archive with an empty passphrase.** This happened when it
   ran without a terminal and without `--passphrase-file` (cron, scripts), when the passphrase was
