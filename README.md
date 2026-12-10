@@ -193,9 +193,9 @@ Installing never creates or changes a CA, and is safe to repeat. The installer s
 including `step` and `gum` (fixed versions, checksums verified).
 To check a release by hand, see [verifying releases](SECURITY.md#verifying-releases).
 
-**Upgrade:** `sudo ca update` installs the newest release from GitHub, verified first, whether you
-installed the tarball or the `.deb`/`.rpm` (`ca update --check` only looks). `sudo ca upgrade <version>`
-installs a given one; `sudo ca upgrade --rollback` undoes a tarball upgrade.
+**Upgrade:** `sudo ca upgrade` finds the newest release, shows it and asks before installing it,
+whether you installed the tarball or the `.deb`/`.rpm` (`ca update --check` only looks).
+`sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes a tarball upgrade.
 **Uninstall:** `sudo ca uninstall`, or remove the package. Your CA is kept unless you add `--purge`.
 
 ## Everyday commands
