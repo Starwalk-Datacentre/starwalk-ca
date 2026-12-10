@@ -84,14 +84,14 @@ cmd_status() {
     {live: $live,
      certs: (($c | group_by(.status) | map({(.[0].status): length}) | add // {}) + {total: ($c | length)}),
      nodes: {total: ($n | length),
-             reachable: ($n | map(select(.reachable == true)) | length),
-             unreachable: ($n | map(select(.reachable == false)) | length),
+             reachable: ($n | map(select(.reachable == true and .ssh_ok != false)) | length),
+             unreachable: ($n | map(select(.reachable == false or .ssh_ok == false)) | length),
              unknown: ($n | map(select(.reachable == null)) | length)},
      drift: {total: ($d | length), critical: ($d | map(select(.severity == "critical")) | length),
              warning: ($d | map(select(.severity == "warning")) | length)}}')"
   problems="$(jq -nc --argjson c "$classified" --argjson n "$nodes_json" --argjson d "$drift" '
     ([$c[] | select(.status == "expired" or .status == "expiring" or .last_error != null)] | length)
-    + ([$n[] | select(.reachable == false)] | length)
+    + ([$n[] | select(.reachable == false or .ssh_ok == false)] | length)
     + ([$d[] | select(.severity != "info" and .type != "node_unreachable")] | length)')"
 
   if [[ "$CA_JSON" == true ]]; then
@@ -190,7 +190,8 @@ _status_probe() {
         agent_version: ($hello.version // null), epoch: ($hello.epoch | if . == null then null else tonumber end),
         clock_skew_s: (if $nt == null then null else ($nt - (($t0 + $t1) / 2) | round) end),
         services: [$lines[] | select(.[0] == "SVC")  | {name: .[1], state: .[2]}],
-        certs:    [$lines[] | select(.[0] == "CERT") | {name: .[1], hours_left: (.[2] | tonumber), not_after: .[3], serial: (.[4] // null)}]}' <<< "$out"
+        certs:    [$lines[] | select(.[0] == "CERT") | {name: .[1], hours_left: (.[2] | tonumber), not_after: .[3], serial: (.[4] // null)}]}' <<< "$out" 2>/dev/null \
+    || jq -c '. + {reachable: true, ssh_ok: false, error: "the node sent an unreadable reply", services: [], certs: []}' <<< "$base"
 }
 
 # _status_join_live <classified> <nodes> — each cert gets what its node actually holds
@@ -270,7 +271,8 @@ _status_print() {
   say "  NODES"
   { printf 'NAME\tADDRESS\tAGENT\tSTATE\tNOTE\n'
     jq -r '.[] | [.name, "\(.ip):\(.port)", (.agent_version // .agent // "legacy"),
-        (if .reachable == true and (.ssh_ok // true) then "✓ reachable"
+        # (not ".ssh_ok // true": jq treats false like a missing value)
+        (if .reachable == true and .ssh_ok != false then "✓ reachable"
          elif .reachable == true then "✗ ssh/agent failed"
          elif .reachable == false then "✗ UNREACHABLE"
          else "· not checked yet" end),

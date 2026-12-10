@@ -101,6 +101,8 @@ for a in "$@"; do i=$((i + 1)); if [[ "$a" == *@* && $at -eq 0 ]]; then target="
 # like ssh: everything after user@host is the command, joined with spaces
 cmd="${*:$((at + 1))}"
 if [[ -f "$FAKE/down.$target" ]]; then echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255; fi
+# a compromised node: $FAKE/hostile.<ip> is a script that answers instead of the agent
+if [[ -f "$FAKE/hostile.$target" ]]; then exec bash "$FAKE/hostile.$target"; fi
 if [[ -f "$FAKE/flaky.$target" ]]; then
   n="$(cat "$FAKE/flaky.$target")"
   if (( n > 0 )); then echo $((n - 1)) > "$FAKE/flaky.$target"; echo "ssh: connection reset by peer" >&2; exit 255; fi
