@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Security: `ca backup` could write an archive with an empty passphrase.** This happened when it
+  ran without a terminal and without `--passphrase-file` (cron, scripts), when the passphrase was
+  shorter than 12 characters, or when the confirmation did not match: it printed an error and wrote
+  the backup anyway. Such a backup holds the CA keys and the CA passphrase. It now writes nothing.
+  Check old backups, and delete and remake any that open with an empty passphrase:
+  `openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass pass: -in FILE | tar -tz >/dev/null && echo UNPROTECTED`
+- **`--dry-run` is no longer ignored.** `uninstall`, `restore`, `init`, `ha promote` and others
+  accepted it and then did the real thing. `uninstall` now supports it; commands without a dry run
+  refuse it.
+- `ca cert` and `ca service` now stop at the first error when a cert is not found or a reload
+  command is invalid.
+- README: the nginx step works on Arch.
+
 ## 1.2.0 — CA-Control-Plane is now StarWalk CA; renewal presets change in-app
 
 - **A new `ca profile` command family makes lifetime and renewal window changeable as

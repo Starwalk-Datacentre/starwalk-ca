@@ -73,3 +73,18 @@ CONF
   run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
   [ "$status" -eq 64 ]
 }
+
+# 1.2.0 and earlier printed the error and then wrote the archive with an EMPTY passphrase.
+# --json is not used: these go through the audited path, where errexit is off.
+@test "backup writes nothing when there is no terminal and no --passphrase-file" {
+  run "$CA" backup --output "$ARCHIVE" </dev/null
+  [ "$status" -eq 64 ]; [[ "$output" == *"No terminal"* ]]; [ ! -e "$ARCHIVE" ]
+}
+
+@test "backup writes nothing when the passphrase is too short or unreadable" {
+  printf 'short\n' > "$BATS_TEST_TMPDIR/short"
+  run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BATS_TEST_TMPDIR/short"
+  [ "$status" -eq 64 ]; [[ "$output" == *"at least 12"* ]]; [ ! -e "$ARCHIVE" ]
+  run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BATS_TEST_TMPDIR/does-not-exist"
+  [ "$status" -eq 64 ]; [ ! -e "$ARCHIVE" ]
+}

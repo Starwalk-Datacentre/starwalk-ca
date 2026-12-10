@@ -28,7 +28,8 @@ CLI_POS_VARS=() CLI_EXAMPLES=() CLI_GLOBALS_SUPPORTED=""
 
 # cli_begin <command words> <description> [globals]
 # globals: space-separated subset of "json dry-run yes" the command honours
-# (shown in help). Every global is still *accepted* so scripts never break.
+# (shown in help). The others are still *accepted* so scripts never break — except
+# --dry-run: a command that cannot honour it refuses, rather than doing the real thing.
 cli_begin() {
   CLI_CMD="$1" CLI_DESC="$2" CLI_GLOBALS_SUPPORTED="${3:-}"
   CLI_FLAGS=() CLI_TYPES=() CLI_VARS=() CLI_HELPS=()
@@ -110,7 +111,9 @@ cli_parse() {
     arg="$1"; shift
     case "$arg" in
       --json)       CA_JSON=true;  continue ;;
-      --dry-run)    CA_DRY_RUN=true; continue ;;
+      --dry-run)    [[ " $CLI_GLOBALS_SUPPORTED " == *" dry-run "* ]] \
+                      || _cli_usage_error "'ca $CLI_CMD' has no --dry-run — nothing was done"
+                    CA_DRY_RUN=true; continue ;;
       --yes|-y)     CA_YES=true;   continue ;;
       --quiet|-q)   CA_QUIET=true; continue ;;
       --no-color)   CA_COLOR=never; continue ;;

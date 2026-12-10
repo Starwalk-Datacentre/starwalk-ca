@@ -25,7 +25,7 @@ cmd_restore() {
 
   local bpass stage in="$INPUT"
   [[ "$in" == - ]] && in=/dev/stdin
-  bpass="$(_backup_passphrase "$PASS_FILE")"
+  bpass="$(_backup_passphrase "$PASS_FILE")" || exit $?
   stage="$(mktemp -d)"; chmod 700 "$stage"
   _RESTORE_STAGE="$stage"
   trap 'rm -rf "$_RESTORE_STAGE"' EXIT

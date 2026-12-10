@@ -28,7 +28,9 @@ cmd_backup() {
   core_load_config
 
   local bpass
-  bpass="$(_backup_passphrase "$PASS_FILE" confirm)"
+  # errexit is off while an audited command runs, and a die inside $( ) only leaves the
+  # subshell: without "|| exit" the backup would be written with an empty passphrase
+  bpass="$(_backup_passphrase "$PASS_FILE" confirm)" || exit $?
 
   # CA passphrase in usable form
   local capass

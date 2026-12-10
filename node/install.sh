@@ -303,7 +303,7 @@ echo "    umask 077; printf '%s\\n' '$BOOTSTRAP_PASS' > /root/bootstrap.pass"
 echo "    ca node add <name> --ip $PRIMARY_IP --port $BOOTSTRAP_PORT \\"
 echo "      --user $BOOTSTRAP_USER --pass-file /root/bootstrap.pass"
 echo ""
-echo "  Host key to confirm when asked:"
+echo "  Host key to confirm when asked (ca shows some or all of these):"
 for k in /etc/ssh/ssh_host_*_key.pub; do
   [[ -f "$k" ]] && echo "    $(ssh-keygen -lf "$k" | awk '{print $2, $NF}')"
 done

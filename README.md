@@ -116,7 +116,12 @@ The files are now on the server: `/etc/certs/web-1-tls.crt` and `/etc/certs/web-
 
 ### 6. Use it
 
-**On the server**, create `/etc/nginx/conf.d/web-1.conf`:
+**On the server**, create `/etc/nginx/conf.d/web-1.conf`.
+
+> On Arch, nginx does not read that folder by default. First run `sudo mkdir -p /etc/nginx/conf.d`, then
+> add `include /etc/nginx/conf.d/*.conf;` inside the `http {` block of `/etc/nginx/nginx.conf`.
+
+The file:
 
 ```nginx
 server {
