@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 — security: hardening against a compromised node
 
 - **Hardening: a compromised node has less to work with.** Every ssh connection now refuses agent,
   X11, port and tunnel forwarding and local commands, even if `ssh_config` on the control plane
