@@ -67,6 +67,9 @@ retry_transient() {
 # live with the next activate (a renewal, or 'ca trust push')
 agent_push_trust() { agent_call "$1" trust < "$CA_CHAIN" >/dev/null; }
 
+# valid_agent_version <string> — it comes from the node and is stored in the registry
+valid_agent_version() { [[ "$1" =~ ^[A-Za-z0-9._+-]{1,64}$ ]]; }
+
 # agent_hello <node> — the agent's facts as JSON {version, epoch, time, distro, ...}
 agent_hello() {
   local out
