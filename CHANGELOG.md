@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Hardening: a compromised node has less to work with.** Every ssh connection now refuses agent,
+  X11, port and tunnel forwarding and local commands, even if `ssh_config` on the control plane
+  turns them on (with agent forwarding on, a node could have used your ssh keys). A node's reply is
+  limited to 5 minutes and 1 MiB, so one that hangs or floods can no longer stall renewals or fill
+  memory, and terminal escape sequences are removed from it. A node that sends an unreadable reply
+  is now reported by `ca status --live` instead of silently missing from it.
+- Fix: a node that answered ssh but whose agent failed was shown as `✓ reachable`, and
+  `ca status --live --check` exited 0. It now shows as failing and `--check` exits 1.
+
 ## 1.2.1 — security: backups could have an empty passphrase, and --dry-run was ignored
 
 - **Security: `ca backup` could write an archive with an empty passphrase.** This happened when it

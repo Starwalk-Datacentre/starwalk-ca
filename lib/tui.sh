@@ -73,7 +73,7 @@ tui_fmt_dashboard() {
          (if ($all | length) > $rows then "  \($D)… \(($all | length) - $rows) more — see Certs\($Z)" else empty end))
       end),
       ([.certs[] | select(.last_error != null) | "  \($R)✗\($Z) \(.id) (\(.node)/\(.service)): \(.last_error | cut(100))"]
-       + [.nodes[] | select(.reachable == false) | "  \($R)✗\($Z) node \(.name): \((.error // "unreachable") | cut(100))"]
+       + [.nodes[] | select(.reachable == false or .ssh_ok == false) | "  \($R)✗\($Z) node \(.name): \((.error // "unreachable") | cut(100))"]
        + [.drift[]? | select(.severity != "info") | "  \(if .severity == "critical" then $R else $Y end)!\($Z) \(.node // "")\(if .cert then "/\(.cert)" else "" end): \(.type) — \(.detail // "" | tostring | cut(90))"]
        | if length > 0 then "", "  \($B)Needs attention\($Z)", .[] else empty end)' <<< "$1"
 }

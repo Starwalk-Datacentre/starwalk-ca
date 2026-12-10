@@ -9,6 +9,11 @@
 #
 # Connections to the same node are multiplexed (ControlMaster), so a renewal
 # that does several scp + ssh steps pays for one handshake.
+#
+# The machine on the other end may be compromised. So a connection never lends it
+# anything (no agent, X11 or port forwarding, whatever ssh_config on this host
+# says), and what it sends back goes through _ssh_guard: limited in time and
+# size, with control characters removed.
 
 [[ -n "${_CA_SSH_LOADED:-}" ]] && return 0
 _CA_SSH_LOADED=1
@@ -17,6 +22,46 @@ _ssh_prepare() {
   mkdir -p "$CA_RUN_DIR" "$(dirname "$CA_KNOWN_HOSTS")"
   chmod 700 "$CA_RUN_DIR" 2>/dev/null || true
   [[ -f "$CA_KNOWN_HOSTS" ]] || { : > "$CA_KNOWN_HOSTS"; chmod 600 "$CA_KNOWN_HOSTS"; }
+}
+
+# Options every connection gets: the other end must not be able to reach back
+# into this machine. Given on the command line, they beat any ssh_config here.
+SSH_SAFE_OPTS=(
+  -o "ForwardAgent=no"              # never lend an ssh agent to a node
+  -o "ForwardX11=no"                # nor a display
+  -o "ForwardX11Trusted=no"
+  -o "ClearAllForwardings=yes"      # no port forwards in either direction
+  -o "Tunnel=no"
+  -o "PermitLocalCommand=no"        # nothing runs here because of a connection
+  -o "IdentityAgent=none"           # only the key named with -i
+  -o "UpdateHostKeys=no"            # a node cannot add keys to our known_hosts
+  -o "EscapeChar=none"
+)
+
+# _ssh_clean — drop control characters (terminal escape sequences) from remote text,
+# tabs and newlines stay; and cut very long lines, because a line of a reply can end
+# up as an argument (an error message), where a huge one breaks the command
+_ssh_clean() {
+  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed $'s/\xc2[\x80-\x9f]//g' | LC_ALL=C cut -c1-4096
+}
+
+# _ssh_guard <ssh|scp|sshpass command...> — run it with limits on what the other
+# end can do to us: it must finish within CA_SSH_COMMAND_TIMEOUT seconds (exit 124),
+# only the first CA_SSH_MAX_OUTPUT bytes of its output are read, and both streams
+# are cleaned. stdin is passed through; the exit code is the command's.
+_ssh_guard() {
+  local limit="${CA_SSH_COMMAND_TIMEOUT:-300}" max="${CA_SSH_MAX_OUTPUT:-1048576}" errf codes=()
+  errf="$(mktemp "$CA_RUN_DIR/ssh-err.XXXXXX")" || return 1
+  # (ulimit -f caps the error file; it is far above anything known_hosts needs)
+  ( ulimit -f 8192; exec timeout --foreground -k 5 "$limit" "$@" 2>"$errf" ) \
+    | head -c "$max" | _ssh_clean && codes=("${PIPESTATUS[@]}") || codes=("${PIPESTATUS[@]}")
+  head -c 65536 "$errf" | _ssh_clean >&2 || true
+  rm -f "$errf"
+  if [[ "${codes[0]}" == 124 || "${codes[0]}" == 137 ]]; then
+    echo "no complete answer within ${limit}s — gave up" >&2
+    return 124
+  fi
+  return "${codes[0]}"
 }
 
 # Options shared by every key-based connection.
@@ -32,6 +77,9 @@ _ssh_opts() {
     else tag="-$(printf '%s' "$3" | cksum | cut -d' ' -f1)"; fi
   fi
   SSH_OPTS=(
+    "${SSH_SAFE_OPTS[@]}"
+    -o "IdentitiesOnly=yes"
+    -o "PreferredAuthentications=publickey"   # no Kerberos tickets or host keys of ours on offer
     -o "UserKnownHostsFile=$CA_KNOWN_HOSTS"
     -o "GlobalKnownHostsFile=/dev/null"
     -o "StrictHostKeyChecking=$strict"
@@ -89,7 +137,7 @@ node_ssh() {
   local name="$1"; shift
   _ssh_prepare; _ssh_opts accept-new yes "$name"
   _node_target "$name" || return 1
-  ssh -i "$NODE_KEY" "${SSH_OPTS[@]}" -p "$NODE_PORT" "${NODE_USER}@${NODE_IP}" "$@"
+  _ssh_guard ssh -i "$NODE_KEY" "${SSH_OPTS[@]}" -p "$NODE_PORT" "${NODE_USER}@${NODE_IP}" "$@"
 }
 
 # node_scp <name> <local file> <remote path>
@@ -97,7 +145,7 @@ node_scp() {
   local name="$1" src="$2" dst="$3"
   _ssh_prepare; _ssh_opts accept-new yes "$name"
   _node_target "$name" || return 1
-  scp -q -i "$NODE_KEY" "${SSH_OPTS[@]}" -P "$NODE_PORT" "$src" "${NODE_USER}@${NODE_IP}:${dst}"
+  _ssh_guard scp -q -i "$NODE_KEY" "${SSH_OPTS[@]}" -P "$NODE_PORT" "$src" "${NODE_USER}@${NODE_IP}:${dst}"
 }
 
 # node_close <name> — tear down the multiplexed connection
@@ -202,7 +250,7 @@ peer_ssh() {
   { read -r host; read -r port; read -r user; read -r key; } < <(ha_peer_fields)
   [[ -n "$host" && -n "$key" ]] || { err "No HA peer configured (ca ha status)"; return 1; }
   _ssh_prepare; _ssh_opts yes yes ha-peer
-  ssh -i "$key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}" -p "$port" "${user}@${host}" "$@"
+  _ssh_guard ssh -i "$key" "${SSH_OPTS[@]}" -p "$port" "${user}@${host}" "$@"
 }
 
 peer_close() {
@@ -210,7 +258,7 @@ peer_close() {
   { read -r host; read -r port; read -r user; read -r key; } < <(ha_peer_fields)
   [[ -n "$host" ]] || return 0
   _ssh_prepare; _ssh_opts yes yes ha-peer
-  ssh -i "$key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}" -p "$port" -O exit "${user}@${host}" >/dev/null 2>&1 || true
+  ssh -i "$key" "${SSH_OPTS[@]}" -p "$port" -O exit "${user}@${host}" >/dev/null 2>&1 || true
 }
 
 # ── Bootstrap (password or key) connections ─────────────────────────────────
@@ -222,19 +270,20 @@ bootstrap_ssh() {
   local host="$1" port="$2" user="$3"; shift 3
   _ssh_prepare
   if [[ -n "${BOOTSTRAP_IDENTITY:-}" ]]; then
-    ssh -i "$BOOTSTRAP_IDENTITY" -o IdentitiesOnly=yes \
+    _ssh_guard ssh -i "$BOOTSTRAP_IDENTITY" -o IdentitiesOnly=yes "${SSH_SAFE_OPTS[@]}" -o PreferredAuthentications=publickey \
       -o "UserKnownHostsFile=$CA_KNOWN_HOSTS" -o "GlobalKnownHostsFile=/dev/null" \
       -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes -o LogLevel=ERROR \
       -p "$port" "${user}@${host}" "$@"
     return
   fi
-  sshpass -e ssh \
+  _ssh_guard sshpass -e ssh "${SSH_SAFE_OPTS[@]}" \
     -o "UserKnownHostsFile=$CA_KNOWN_HOSTS" \
     -o "GlobalKnownHostsFile=/dev/null" \
     -o StrictHostKeyChecking=yes \
     -o ConnectTimeout=10 \
     -o BatchMode=no \
     -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password,keyboard-interactive \
     -o NumberOfPasswordPrompts=1 \
     -o LogLevel=ERROR \
     -p "$port" "${user}@${host}" "$@"
@@ -244,5 +293,5 @@ bootstrap_ssh() {
 key_ssh() {
   local key="$1" host="$2" port="$3" user="$4"; shift 4
   _ssh_prepare; _ssh_opts yes no
-  ssh -i "$key" "${SSH_OPTS[@]}" -p "$port" "${user}@${host}" "$@"
+  _ssh_guard ssh -i "$key" "${SSH_OPTS[@]}" -p "$port" "${user}@${host}" "$@"
 }
