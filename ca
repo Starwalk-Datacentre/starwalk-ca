@@ -100,8 +100,8 @@ usage() {
   Lifecycle (root):
     init                   Create the CA (once, after install.sh)
     backup / restore       Encrypted, portable backup of the whole CA
-    update                 Install the newest release from GitHub (--check: only look)
-    upgrade <version>      Install a given release (verified), or --rollback
+    upgrade [version]      Install the newest release, or the one you name (--rollback to undo)
+    update                 Same as upgrade; update --check only looks
     migrate --layout       Move a v0.1/0.2 install from /opt/ca to /etc/ca + /var/lib/ca
     migrate --registry     Upgrade the registry to schema 2 now (otherwise done on first use)
     uninstall              Remove the software (--purge also deletes the CA)

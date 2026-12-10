@@ -1,7 +1,8 @@
 #!/bin/bash
 # commands/upgrade.sh — ca upgrade: move an install to another release
 #
-#   ca upgrade 1.2.0                         download from GitHub releases, verify, install
+#   ca upgrade                               the newest release: show it, ask, install
+#   ca upgrade 1.2.0                         that one: download from GitHub releases, verify, install
 #   ca upgrade --file starwalk-ca-1.2.0.tar.gz [--sha256 <hex> | --checksums SHA256SUMS]
 #   ca upgrade --rollback                    back to the previous release (tarball installs)
 #   ca upgrade --list
@@ -10,8 +11,8 @@
 # that release's package from GitHub, installed with apt or dnf: there is no package
 # repository yet. Either way the download is checked against SHA256SUMS (and its sigstore
 # signature when cosign is installed) before anything runs, and state is snapshotted to
-# /var/backups/starwalk-ca first. 'ca update' (commands/update.sh) finds the newest release
-# and comes through here.
+# /var/backups/starwalk-ca first. With no version named, commands/update.sh (also 'ca update')
+# finds the newest release and comes back through here.
 #
 # Up to 1.1.x the project was called CA-Control-Plane. Those releases keep their old file names and
 # signatures, and only run from the old paths: going back to one moves the directories back first.
@@ -26,20 +27,31 @@ CA_RENAMED_IN="1.2.0"        # the first release called Starwalk CA
 
 cmd_upgrade() {
   local VERSION FILE SHA CHECKSUMS ROLLBACK LIST FORCE
-  cli_begin "upgrade" "Install a given release (tarball install or .deb/.rpm package), verifying it first; roll back a tarball install (run as root)." "json dry-run yes"
+  cli_begin "upgrade" "Install the newest release, or the version you name, after verifying it and asking you; roll back a tarball install (run as root)." "json dry-run yes"
   cli_arg VERSION
-  cli_opt --version   str  VERSION   "Release to install from GitHub, e.g. 1.2.0"
+  cli_opt --version   str  VERSION   "Release to install, e.g. 1.2.0 (default: the newest)"
   cli_opt --file      str  FILE      "Local release tarball instead of downloading (tarball installs)"
   cli_opt --sha256    str  SHA       "Expected SHA-256 of --file"
   cli_opt --checksums str  CHECKSUMS "SHA256SUMS file listing --file"
   cli_opt --rollback  bool ROLLBACK  "Switch back to the previous release (tarball installs)"
   cli_opt --list      bool LIST      "List installed releases"
   cli_opt --force     bool FORCE     "Reinstall even if that version is already current"
-  cli_example "sudo ca update                    # the newest release"
+  cli_example "sudo ca upgrade                   # the newest release"
   cli_example "sudo ca upgrade 1.2.0"
   cli_example "sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS"
   cli_example "sudo ca upgrade --rollback"
   cli_parse "$@"
+
+  # no version named: find the newest, say what it is, and ask before installing
+  if [[ -z "$VERSION$FILE" && "$ROLLBACK" != true && "$LIST" != true ]]; then
+    [[ -z "$SHA$CHECKSUMS" ]] || _cli_usage_error "--sha256 and --checksums go with --file"
+    local latest_args=()
+    [[ "$FORCE" == true ]] && latest_args+=(--force)
+    # shellcheck source=update.sh
+    source "$CA_CODE_DIR/commands/update.sh"
+    cmd_update "${latest_args[@]}"
+    return
+  fi
 
   local kind; kind="$(_upgrade_install_kind)"
   if [[ "$kind" == deb || "$kind" == rpm ]]; then
@@ -53,7 +65,6 @@ cmd_upgrade() {
       [[ "$CA_JSON" == true ]] && json_out '{current: $c, previous: null, releases: [$c], package: $k}' --arg c "$CA_VERSION" --arg k "$kind"
       return 0
     fi
-    [[ -n "$VERSION" ]] || _cli_usage_error "Give a version (or run: sudo ca update, for the newest)"
     _upgrade_package "$kind" "$VERSION" "$FORCE"
     return
   fi
@@ -88,7 +99,6 @@ cmd_upgrade() {
     return 0
   fi
 
-  [[ -n "$VERSION" || -n "$FILE" ]] || _cli_usage_error "Give a version, --file, --rollback or --list"
   require_cmd tar sha256sum
   local work; work="$(mktemp -d)"; _UPGRADE_WORK="$work"
   trap 'rm -rf "$_UPGRADE_WORK"' EXIT

@@ -81,3 +81,10 @@ define_cmd() {
   run --separate-stderr bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/cli.sh'; cli_begin t t; cli_parse --json; say progress; json_out '{ok: true}'"
   [ "$status" -eq 0 ]; [ "$(jq -c . <<< "$output")" = '{"ok":true}' ]; [[ "$stderr" == *progress* ]]
 }
+
+@test "--dry-run is refused by a command that cannot honour it" {
+  run "$REPO_ROOT/ca" restore --input /nonexistent --dry-run
+  [ "$status" -eq 64 ]; [[ "$output" == *"has no --dry-run"* ]]
+  run "$REPO_ROOT/ca" init --name x --dry-run
+  [ "$status" -eq 64 ]; [[ "$output" == *"has no --dry-run"* ]]
+}

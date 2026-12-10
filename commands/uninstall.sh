@@ -8,7 +8,7 @@ cmd_uninstall() {
   local PURGE
   : "${CA_PREFIX:=/opt/starwalk-ca}"
   : "${CA_OLD_PREFIX:=/opt/ca-control-plane}"     # 1.1.x and earlier; a link to CA_PREFIX after the rename
-  cli_begin "uninstall" "Remove the software; keep the CA unless --purge (run as root)." "json yes"
+  cli_begin "uninstall" "Remove the software; keep the CA unless --purge (run as root)." "json dry-run yes"
   cli_opt --purge bool PURGE "Also delete /etc/ca, /var/lib/ca and the 'ca' user — the CA is gone for good"
   cli_example "sudo ca uninstall"
   cli_example "sudo ca backup --output /root/final.cabackup && sudo ca uninstall --purge"
@@ -30,6 +30,7 @@ cmd_uninstall() {
     say "  Keeps:       $CA_ETC_DIR $CA_STATE_DIR (re-install to pick the CA back up)"
   fi
   say ""
+  [[ "$CA_DRY_RUN" == true ]] && { say "[dry-run] nothing removed"; return 0; }
   local question="Uninstall?"
   [[ "$PURGE" == true ]] && question="Uninstall and purge the CA?"
   confirm "$question" || { say "Aborted."; return 0; }
