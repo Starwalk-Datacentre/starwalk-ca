@@ -65,7 +65,7 @@ run() {  # <label> <ca arguments...> — under the current $PRE setup
   restore; on "$PRE"
   b="$("${x[0]}" "$OTHER" "${x[@]:1}" "$@"; on "$STATE")"
   # allowed: the version, and mktemp names in messages
-  local norm=(-e 's/this ca \([0-9.]+(-dev)?\)/this ca (<VERSION>)/' -e 's/\.([a-z0-9]+)\.conf\.[A-Za-z0-9]{6}/.\1.conf.<TMP>/')
+  local norm=(-e 's/this ca \([0-9.]+(-[0-9A-Za-z.]+)?\)/this ca (<VERSION>)/' -e 's/\.([a-z0-9]+)\.conf\.[A-Za-z0-9]{6}/.\1.conf.<TMP>/')
   # a live probe: the node's clock against the middle of a round trip timed in whole seconds,
   # and the free space of a disk that both runs write to
   norm+=(-e 's/"clock_skew_s": -?1(,?)$/"clock_skew_s": 0\1/' -e 's/clock within -[0-9]+s/clock within <SKEW>s/' -e 's/[0-9]+ MB free/<N> MB free/')
