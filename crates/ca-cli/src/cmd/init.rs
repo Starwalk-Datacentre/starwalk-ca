@@ -171,24 +171,24 @@ fn valid_email(s: &str) -> bool {
     s.split_once('@').is_some_and(|(u, d)| ok(u) && ok(d))
 }
 
-fn has_systemd() -> bool {
+pub(super) fn has_systemd() -> bool {
     Path::new("/run/systemd/system").is_dir() && secret::have("systemctl")
 }
 
 /// `mkdir -p` (mode 0777 less the umask, as mkdir).
-fn mkdir_p(d: &Path) -> std::io::Result<()> {
+pub(super) fn mkdir_p(d: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o777)
         .create(d)
 }
 
-fn chmod(p: &Path, mode: u32) {
+pub(super) fn chmod(p: &Path, mode: u32) {
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
 }
 
 /// Write a new file (it must not exist), flushed, with `mode`.
-fn write_new(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+pub(super) fn write_new(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -200,7 +200,7 @@ fn write_new(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
 
 /// `printf ... > file`: written in place of what was there (mode 0666 less the
 /// umask for a new file), through a temporary renamed over it.
-fn write_replace(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+pub(super) fn write_replace(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     let tmp = ca_core::store::stage(p, ".init.", data)?;
     chmod(&tmp, mode);
     std::fs::rename(&tmp, p).inspect_err(|_| {
@@ -215,7 +215,7 @@ pub(super) fn umask_mode(want: u32) -> u32 {
     want & !old.as_raw_mode()
 }
 
-fn io_fail(what: &Path, e: &std::io::Error) -> Fail {
+pub(super) fn io_fail(what: &Path, e: &std::io::Error) -> Fail {
     die(exit::FAIL, format!("Cannot write {}: {e}", what.display()))
 }
 

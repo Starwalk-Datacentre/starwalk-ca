@@ -263,6 +263,88 @@ fn checksum_ok(h: &[u8]) -> bool {
     sum == stored
 }
 
+/// One entry as `tar -tzvf` would list it: its resolved name (GNU long names
+/// and pax paths already applied, `./` kept), and the type character tar
+/// puts in its header (`-` for a regular file is the NUL/'0' byte here, `d`
+/// is `'5'`, anything else — symlink, device, FIFO — is some other byte).
+/// For callers, like the HA payload, that must judge a name or a type before
+/// deciding whether the archive is even safe to unpack with [`untar`].
+pub fn list(data: &[u8]) -> Result<Vec<(String, u8)>, Bad> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let mut long_name: Option<String> = None;
+    let mut pax_path: Option<String> = None;
+    loop {
+        let Some(h) = data.get(pos..pos + BLOCK) else {
+            return Err(bad("tar: truncated archive"));
+        };
+        if h.iter().all(|&b| b == 0) {
+            if data.get(pos..).is_some_and(|r| r.iter().all(|&b| b == 0)) {
+                break;
+            }
+            return Err(bad("tar: data after the end of the archive"));
+        }
+        if !checksum_ok(h) {
+            return Err(bad("tar: header checksum mismatch"));
+        }
+        let size = h
+            .get(124..136)
+            .and_then(octal)
+            .and_then(|s| usize::try_from(s).ok())
+            .ok_or_else(|| bad("tar: bad size"))?;
+        let body_start = pos + BLOCK;
+        let body = data
+            .get(
+                body_start
+                    ..body_start
+                        .checked_add(size)
+                        .ok_or_else(|| bad("tar: bad size"))?,
+            )
+            .ok_or_else(|| bad("tar: truncated entry"))?;
+        pos = body_start + size.div_ceil(BLOCK) * BLOCK;
+        let kind = *h.get(156).unwrap_or(&0);
+        match kind {
+            b'L' => {
+                if size > 4096 {
+                    return Err(bad("tar: long name too long"));
+                }
+                long_name = Some(cstr(body));
+                continue;
+            }
+            b'x' => {
+                if size > 65_536 {
+                    return Err(bad("tar: pax header too long"));
+                }
+                pax_path = pax_field(body, "path")?;
+                continue;
+            }
+            b'g' => continue,
+            _ => {}
+        }
+        let raw = if let Some(p) = pax_path.take() {
+            long_name = None;
+            p
+        } else if let Some(p) = long_name.take() {
+            p
+        } else {
+            let name = cstr(h.get(0..100).unwrap_or(&[]));
+            let magic = h.get(257..263).unwrap_or(&[]);
+            let prefix = if magic == b"ustar\0" {
+                cstr(h.get(345..500).unwrap_or(&[]))
+            } else {
+                String::new()
+            };
+            if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            }
+        };
+        out.push((raw, kind));
+    }
+    Ok(out)
+}
+
 /// Read a tar archive (ustar, GNU or pax headers) into a tree.
 pub fn untar(data: &[u8], lim: Limits) -> Result<Tree, Bad> {
     let mut tree = Tree::new();

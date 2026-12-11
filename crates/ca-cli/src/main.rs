@@ -111,6 +111,12 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
     if ctx.audit.unwrap_or(audit) && !ctx.not_ported {
         ca_core::audit::log(&ctx.paths, &ctx.out, code, args, None);
     }
+    // a primary hands every change to its standby right away (the timer is
+    // only the safety net); renew (excluded from `audit`) does this itself,
+    // on every run, from its own housekeeping
+    if audit && code == exit::OK && !ctx.not_ported {
+        cmd::ha_push_after_change(ctx);
+    }
     code
 }
 
@@ -251,6 +257,9 @@ fn run_noun(ctx: &mut Ctx, noun: &str, rest: &[String]) -> u8 {
                 Some(_) => usage(ctx, "Usage: ca ha standby add|rm"),
             };
         }
+        // the standby's forced command: SSH_ORIGINAL_COMMAND, not argv — no
+        // spec entry, no flag parsing, nothing that could be mistaken for one
+        ("ha", "recv") => return cmd::ha_recv(ctx),
         _ => {}
     }
     let path = format!("{noun} {verb}");

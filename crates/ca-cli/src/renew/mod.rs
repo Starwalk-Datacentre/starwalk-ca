@@ -619,5 +619,5 @@ fn housekeeping(ctx: &Ctx, reg: &ca_core::registry::Registry, conf: &Config) {
     });
     notify_expiring(ctx, reg, conf);
     crate::cmd::write_metrics_file(ctx, conf);
-    // handing the new state to an HA standby at once comes with phase 5; its timer still does
+    crate::cmd::ha_push_after_change(ctx);
 }

@@ -57,6 +57,13 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "backup" => backup::backup(ctx, p),
         "restore" => backup::restore(ctx, p),
         "ha status" => ha::ha_status(ctx, p),
+        "ha standby add" => ha::standby_add(ctx, spec, p),
+        "ha standby rm" => ha::standby_rm(ctx, p),
+        "ha sync" => ha::sync(ctx, p),
+        "ha check" => ha::check(ctx),
+        "ha run" => ha::run(ctx),
+        "ha promote" => ha::promote(ctx, p),
+        "ha adopt" => ha::adopt(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),
         "service set" => service::set(ctx, spec, p),
@@ -164,6 +171,17 @@ pub(crate) fn renew_child(ctx: &Ctx, id: &str) -> i32 {
 /// `shred -u`
 pub(crate) fn shred_file(p: &std::path::Path) {
     pki::shred(p);
+}
+
+/// `ha_recv`: the standby's forced command (`SSH_ORIGINAL_COMMAND`, not argv),
+/// dispatched directly from `main.rs` — there is no spec entry for it.
+pub(crate) fn ha_recv(ctx: &mut Ctx) -> u8 {
+    ha::recv(ctx)
+}
+
+/// `ha_push_after_change`: best effort, after a command changed something.
+pub(crate) fn ha_push_after_change(ctx: &Ctx) {
+    ha::push_after_change(ctx);
 }
 
 /// `renew_classify` for the renewal engine's expiry notices.

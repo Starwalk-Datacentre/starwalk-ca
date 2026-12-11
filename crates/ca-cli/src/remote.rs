@@ -279,12 +279,13 @@ pub(crate) fn peer_call(
     role_json: &Value,
     epoch: &str,
     verb: &str,
-) -> (bool, String) {
+    stdin: &[u8],
+) -> (i32, String) {
     let peer = json::get(role_json, "peer").cloned().unwrap_or(Value::Null);
     let host = field_or(&peer, "host", "");
     let key = field_or(&peer, "key", "");
     if host.is_empty() || key.is_empty() {
-        return (false, "[✗] No HA peer configured (ca ha status)\n".into());
+        return (1, "[✗] No HA peer configured (ca ha status)\n".into());
     }
     prepare(paths);
     let dest = Dest {
@@ -299,14 +300,14 @@ pub(crate) fn peer_call(
         options(paths, HostKeys::Strict),
         epoch,
     );
-    let o = link.exec(&format!("{epoch} {verb}"), b"");
+    let o = link.exec(&format!("{epoch} {verb}"), stdin);
     link.close();
     let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     text.push_str(&String::from_utf8_lossy(&o.stderr));
-    (o.code == 0, text)
+    (o.code, text)
 }
 
 /// `ha_reply <reply> <key>`: the first `HA|<key>|<value>` line's value.

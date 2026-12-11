@@ -124,14 +124,15 @@ fi
 if [[ -f "$FAKE/legacy.$target" ]]; then exec bash -c "$cmd"; fi
 if [[ "$target" == standby.test ]]; then
   # the standby: with the HA key the command is replaced by `ca ha recv` (sshd's forced command),
-  # with any other key it is a plain root login (the bootstrap)
+  # with any other key it is a plain root login (the bootstrap). It runs the same ca as the
+  # primary (CA_BIN, when set) — not always the Bash one — so phase 5 is exercised end to end.
   key=""; prev=""; for a in "$@"; do [[ "$prev" == -i ]] && key="$a"; prev="$a"; done
   echo "standby ${key##*/} $cmd" | cut -c1-200 >> "$FAKE/ha.calls"
   export CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS"
   unset REGISTRY CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR CA_REGISTRY_LOCK CA_RENEW_LOCK \
         CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_HA_DIR CA_LOCAL_CONF REGISTRY_LOCK
   if [[ "${key##*/}" == ha_ed25519 ]]; then
-    SSH_ORIGINAL_COMMAND="$cmd" exec "$REPO_ROOT/ca" ha recv
+    SSH_ORIGINAL_COMMAND="$cmd" exec "${CA_BIN:-$REPO_ROOT/ca}" ha recv
   fi
   PATH="$FAKE/stbbin:$PATH" exec bash -c "$cmd"
 fi
@@ -180,7 +181,7 @@ exit 0
 STEP
   chmod +x "$FAKE/bin/ssh" "$FAKE/bin/scp" "$FAKE/bin/step"
   mkdir -p "$FAKE/stbbin"
-  printf '#!/bin/bash\nexec "%s/ca" "$@"\n' "$REPO_ROOT" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "${CA_BIN:-$REPO_ROOT/ca}" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
   # the Rust ca (test build) calls the fake ssh the way lib/ssh.sh calls ssh
   export CA_SSH_TEST_BACKEND="$FAKE/bin/ssh"

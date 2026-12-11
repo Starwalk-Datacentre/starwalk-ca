@@ -132,6 +132,18 @@ impl Registry {
                 return Err(ha_refuse(w.paths, &role));
             }
         }
+        self.write_unchecked(w, held, new)
+    }
+
+    /// Like [`Registry::write`], but never refused for a standby or fenced
+    /// role: HA's own takeover (`CA_HA_BYPASS=1 registry_write` in
+    /// lib/ha.sh), which is exactly how a standby stops being one.
+    pub fn write_unchecked(
+        &mut self,
+        w: &WriteOpts<'_>,
+        held: Option<&RegLock>,
+        new: Value,
+    ) -> Result<(), Fail> {
         let _own = match held {
             Some(_) => None,
             None => Some(lock(w.paths)?),

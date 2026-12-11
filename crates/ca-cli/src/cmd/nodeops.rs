@@ -221,7 +221,7 @@ fn record_agent(
 }
 
 /// `--pass-file`: what root opened before dropping privileges, or the file.
-fn pass_from_file(ctx: &mut Ctx, path: &str) -> Option<Secret> {
+pub(super) fn pass_from_file(ctx: &mut Ctx, path: &str) -> Option<Secret> {
     use std::io::Read as _;
     if let Some(i) = ctx.opened.files.iter().position(|(p, _)| p == path) {
         let (_, mut f) = ctx.opened.files.remove(i);
@@ -267,7 +267,7 @@ fn on_fail(ctx: &Ctx, stage: Stage, key: &Path) {
     }
 }
 
-fn pub_path(key: &Path) -> PathBuf {
+pub(super) fn pub_path(key: &Path) -> PathBuf {
     let mut s = key.as_os_str().to_owned();
     s.push(".pub");
     PathBuf::from(s)
@@ -410,7 +410,7 @@ fn add_steps(
     ctx.out.ok("Keypair generated");
 
     // one login to the bootstrap window for detection, installation and closing
-    let boot = bootstrap_link(ctx, &ip, &bport, &buser, pass);
+    let boot = bootstrap_link(ctx, &ip, &bport, &buser, None, pass);
     ctx.out.info("Detecting node distro...");
     let raw = boot.exec("bash", DETECT_SH.as_bytes());
     ctx.out.stderr(&String::from_utf8_lossy(&raw.stderr));
@@ -627,12 +627,23 @@ fn write_keypair(dir: &Path, key: &Path, made: &ca_ssh::keygen::NodeKey) -> std:
 
 /// `bootstrap_ssh <host> <port> <user>`: by password (or `$BOOTSTRAP_IDENTITY`,
 /// a key file), to a host whose key is pinned already.
-fn bootstrap_link(ctx: &Ctx, host: &str, port: &str, user: &str, pass: Secret) -> Link {
+pub(super) fn bootstrap_link(
+    ctx: &Ctx,
+    host: &str,
+    port: &str,
+    user: &str,
+    identity: Option<&Path>,
+    pass: Secret,
+) -> Link {
     let mut opts: Options = remote::options(&ctx.paths, HostKeys::Strict);
     opts.connect_timeout = Duration::from_secs(10);
-    let auth = match std::env::var_os("BOOTSTRAP_IDENTITY").filter(|v| !v.is_empty()) {
-        Some(k) => Auth::Key(PathBuf::from(k)),
-        None => Auth::Password(pass),
+    let auth = if let Some(k) = identity {
+        Auth::Key(k.to_path_buf())
+    } else {
+        match std::env::var_os("BOOTSTRAP_IDENTITY").filter(|v| !v.is_empty()) {
+            Some(k) => Auth::Key(PathBuf::from(k)),
+            None => Auth::Password(pass),
+        }
     };
     Link::new(
         user,

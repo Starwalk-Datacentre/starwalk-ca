@@ -24,10 +24,6 @@ KNOWN=(
   "backup.bats|backup writes an encrypted archive (no plaintext inside)|2.0 writes v2 backups (docs/rust/contract.md); --format legacy writes 1.2's"
   "commands.bats|version and help|the version is 2.x"
   "operations.bats|node upgrade records an agent that was updated by hand|2.0 nodes run the 2.0 agent release (<ca version>+<hash>); the test computes 1.x's"
-  "ha.bats|every change on the primary reaches the standby at once; unchanged state is only a heartbeat|phase 5: the push after a change"
-  "ha.bats|a profile change on the primary reaches the standby, and its files match|phase 5: the push after a change"
-  "ha.bats|the nodes refuse the old primary once the standby has taken over|phase 5: renew's push to the standby finds out it is fenced"
-  "ha.bats|doctor and audit know about HA|the suite's standby is always the 1.2.x ca (helpers.bash), so 2.0's doctor rightly warns that the two run different releases"
 )
 
 if (( $# )); then

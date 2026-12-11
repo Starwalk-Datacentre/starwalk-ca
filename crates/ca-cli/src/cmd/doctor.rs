@@ -1168,8 +1168,8 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
             if !offline {
                 let reg_epoch = ca_core::registry::require(&ctx.paths)
                     .map_or_else(|_| "1".to_owned(), |r| remote::epoch(&r.doc));
-                let (ran, out) = remote::peer_call(&ctx.paths, &rj, &reg_epoch, "hello");
-                if ran && out.lines().any(|l| l == "OK") {
+                let (code, out) = remote::peer_call(&ctx.paths, &rj, &reg_epoch, "hello", b"");
+                if code == 0 && out.lines().any(|l| l == "OK") {
                     let v = remote::ha_reply(&out, "version");
                     if v == VERSION {
                         c.add(

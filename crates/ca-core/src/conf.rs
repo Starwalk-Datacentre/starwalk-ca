@@ -264,6 +264,15 @@ pub fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
+/// Does this text parse as a config file (`core_load_config`'s syntax check,
+/// run on text not yet on disk — the HA payload's `ca.conf`, before it
+/// replaces anything)? An unknown key is only a warning there, so it still
+/// counts as parsing here; only a line that isn't `KEY="value"` or `KEY=value`
+/// fails it.
+pub fn parses(text: &str) -> bool {
+    lines(text).all(|l| !matches!(parse_line(l), Line::Bad))
+}
+
 enum Line<'a> {
     Skip,
     Pair(&'a str, &'a str),
