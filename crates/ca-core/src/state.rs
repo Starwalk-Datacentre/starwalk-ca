@@ -70,6 +70,13 @@ pub fn write(paths: &Paths, out: &Out, dry_run: bool, change: impl FnOnce(&mut V
             return;
         }
     }
+    write_unchecked(paths, out, change);
+}
+
+/// Like [`write`], but never refused for a standby or fenced role: HA's own
+/// takeover (`CA_HA_BYPASS=1 state_write` in lib/ha.sh), which is exactly how
+/// a standby stops being one.
+pub fn write_unchecked(paths: &Paths, out: &Out, change: impl FnOnce(&mut Value)) {
     let Ok(_lock) = Lock::acquire(&paths.state_lock, std::time::Duration::from_secs(30)) else {
         out.warn(&format!(
             "state: could not lock {} — result not recorded",

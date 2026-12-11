@@ -302,13 +302,23 @@ impl Notifier<'_> {
         now() - parse_iso(&last).unwrap_or(0) >= hours.saturating_mul(3600)
     }
 
-    /// `notify_mark` (state keys only; the HA alerts come with phase 5)
+    /// `notify_mark`: "ha:*" keys live in the (never replicated) ha
+    /// directory, since a standby's state.json is replaced by every sync and
+    /// it may not write it; everything else goes in state.json.
     pub(crate) fn mark(&self, key: &str, event: &str) {
-        let (k, e, ts) = (
-            key.to_owned(),
-            event.to_owned(),
-            Utc::from_unix(now()).iso(),
-        );
+        let ts = Utc::from_unix(now()).iso();
+        if key.starts_with("ha:") {
+            let mut current = ca_core::ha::ha_file(self.paths, "notified.json");
+            if !current.is_object() {
+                current = Value::Object(json::Map::new());
+            }
+            if let Some(o) = current.as_object_mut() {
+                o.insert(key.to_owned(), json!({"at": ts, "event": event}));
+            }
+            ca_core::ha::write_json(self.paths, "notified.json", &current);
+            return;
+        }
+        let (k, e) = (key.to_owned(), event.to_owned());
         state_write(self.paths, self.out, self.dry_run, move |doc| {
             set_notified(doc, &k, Some(json!({"at": ts, "event": e})));
         });
@@ -318,6 +328,14 @@ impl Notifier<'_> {
     pub(crate) fn clear(&self, key: &str) -> bool {
         if self.at(key).is_none() {
             return false;
+        }
+        if key.starts_with("ha:") {
+            let mut current = ca_core::ha::ha_file(self.paths, "notified.json");
+            if let Some(o) = current.as_object_mut() {
+                o.shift_remove(key);
+            }
+            ca_core::ha::write_json(self.paths, "notified.json", &current);
+            return true;
         }
         let k = key.to_owned();
         state_write(self.paths, self.out, self.dry_run, move |doc| {

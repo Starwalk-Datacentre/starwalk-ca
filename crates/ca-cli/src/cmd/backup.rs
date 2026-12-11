@@ -597,7 +597,7 @@ fn set_mtime(p: &Path, mtime: i64) {
 }
 
 /// `cp -a <dir> <dest>`: a copy of a directory tree (links copied as links).
-fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(super) fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     let m = std::fs::symlink_metadata(src)?;
     if m.is_dir() {
         std::fs::create_dir(dst)?;
