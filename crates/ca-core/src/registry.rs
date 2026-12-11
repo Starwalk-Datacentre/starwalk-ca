@@ -70,13 +70,16 @@ pub struct Registry {
     pub doc: Value,
 }
 
-static EMPTY: Vec<Value> = Vec::new();
+static EMPTY_LIST: Vec<Value> = Vec::new();
+
+/// An empty registry as `ca init` writes it (`REGISTRY_EMPTY`).
+pub const EMPTY: &str = r#"{"schema":2,"nodes":[],"routes":[],"certs":[]}"#;
 
 /// `.key[]?` of an array field (nothing for a missing or non-array value).
 fn items<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     get(v, key)
         .and_then(Value::as_array)
-        .map_or(&EMPTY, Vec::as_slice)
+        .map_or(&EMPTY_LIST, Vec::as_slice)
 }
 
 /// `registry_require`: the file exists, is a JSON object and has schema 2.

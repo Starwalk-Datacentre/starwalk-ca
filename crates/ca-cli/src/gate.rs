@@ -223,3 +223,16 @@ fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8
     ];
     Ok(())
 }
+
+/// `chown <user>:<user>`: the account's uid and the gid of the group of that
+/// name (its primary group if there is none). None if the account is missing.
+pub(crate) fn user_group_ids(user: &str) -> Option<(u32, u32)> {
+    let (_, a) = passwd_lookup(&|n, _| n == user)?;
+    let (named, _) = groups(user, user);
+    Some((a.uid, named.unwrap_or(a.gid)))
+}
+
+/// The gid of a group by name (`chown root:<group>`).
+pub(crate) fn group_id(group: &str) -> Option<u32> {
+    groups(group, "").0
+}

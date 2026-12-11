@@ -63,6 +63,7 @@ dependencies = [
  "ca-ssh",
  "rustix",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -71,6 +72,7 @@ version = "2.0.0-dev"
 dependencies = [
  "rustix",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

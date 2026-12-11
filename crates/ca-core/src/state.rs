@@ -9,6 +9,8 @@ use crate::out::Out;
 use crate::paths::Paths;
 use crate::store::{self, Lock};
 
+/// An empty state file as `ca init` writes it (`STATE_EMPTY`).
+pub const EMPTY: &str = r#"{"schema":1,"certs":{},"nodes":{},"last_run":null}"#;
 #[derive(Debug, Clone)]
 pub struct State {
     pub doc: Value,
