@@ -47,7 +47,7 @@ fn malformed(w: &'static str) -> CsrError {
 }
 
 /// The public key of a SubjectPublicKeyInfo: its type, canonical SPKI and key bits.
-fn public_key(spki: &[u8]) -> Result<(KeyType, Vec<u8>, Vec<u8>), CsrError> {
+pub(crate) fn public_key(spki: &[u8]) -> Result<(KeyType, Vec<u8>, Vec<u8>), CsrError> {
     let mut r = Reader::new(spki)
         .and_then(|mut r| r.sequence())
         .ok_or(malformed("public key"))?;
@@ -136,7 +136,7 @@ fn public_key(spki: &[u8]) -> Result<(KeyType, Vec<u8>, Vec<u8>), CsrError> {
 }
 
 /// The verification algorithm for a signature algorithm OID and key type.
-fn verifier(sig_oid: &str, kt: KeyType) -> Option<&'static dyn VerificationAlgorithm> {
+pub(crate) fn verifier(sig_oid: &str, kt: KeyType) -> Option<&'static dyn VerificationAlgorithm> {
     Some(match (sig_oid, kt) {
         ("1.2.840.10045.4.3.2", KeyType::EcP256) => &signature::ECDSA_P256_SHA256_ASN1,
         ("1.2.840.10045.4.3.3", KeyType::EcP256) => &signature::ECDSA_P256_SHA384_ASN1,

@@ -116,3 +116,7 @@ jobs:
         run: |
           chmod +x rust-bin/examples/pkitool
           PKITOOL="$PWD/rust-bin/examples/pkitool" bash tests/rust/pki-vs-step.sh
+      - name: ca init side by side, and the CA it makes under 1.2.x (wipes the lab CA, so last)
+        run: |
+          docker compose -p cagolden -f tests/lab/docker-compose.yml cp rust-bin/ca cp:/root/ca-rust
+          docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh

@@ -5,6 +5,7 @@
 mod audit;
 mod certw;
 mod ha;
+mod init;
 mod inventory;
 mod nodew;
 mod notify;
@@ -43,6 +44,9 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "audit" => audit::audit(ctx, p),
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx),
+        "pki use-intermediate" => pki::use_intermediate(ctx, p),
+        "pki root export" => pki::root_export(ctx, spec, p),
+        "init" => init::init(ctx, spec, p),
         "ha status" => ha::ha_status(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),

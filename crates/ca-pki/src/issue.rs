@@ -469,10 +469,84 @@ mod tests {
             },
         )
         .unwrap_or_default();
-        let parsed = crate::x509::Cert::from_der(leaf);
+        let parsed = Cert::from_der(leaf.clone());
         assert!(parsed.as_ref().is_some_and(
             |c| c.subject() == "CN=x.test" && c.issuer() == "O=T, CN=T Intermediate CA"
         ));
         assert!(parsed.is_some_and(|c| !c.is_ca() && c.san_eku_lines().len() == 4));
+
+        // openssl verify -CAfile
+        use crate::x509::{Cert, verify_chain};
+        let c = |d: &[u8]| Cert::from_der(d.to_vec());
+        let (Some(rc), Some(ic), Some(lc)) = (c(&root), c(&int), c(&leaf)) else {
+            panic!("certs do not parse");
+        };
+        let t = 1_800_000_100;
+        assert_eq!(verify_chain(&ic, std::slice::from_ref(&rc), t), Ok(()));
+        let both = [rc.clone(), ic.clone()];
+        assert_eq!(verify_chain(&lc, &both, t), Ok(()));
+        assert_eq!(verify_chain(&rc, std::slice::from_ref(&rc), t), Ok(()));
+        assert!(
+            verify_chain(&lc, std::slice::from_ref(&rc), t).is_err(),
+            "no intermediate"
+        );
+        assert!(
+            verify_chain(&ic, std::slice::from_ref(&ic), t).is_err(),
+            "not a trust anchor"
+        );
+        assert!(
+            verify_chain(&ic, std::slice::from_ref(&rc), 1_700_000_000).is_err(),
+            "not yet valid"
+        );
+        assert!(verify_chain(&lc, &both, 1_900_000_000).is_err(), "expired");
+        // a CA under the pathlen-0 intermediate may not issue
+        let Ok(sub_key) = PrivateKey::generate(KeyType::EcP256) else {
+            return;
+        };
+        let sub = issue_ca(
+            Some(&int_issuer),
+            &sub_key,
+            &CaSpec {
+                organization: "T".into(),
+                common_name: "T Sub CA".into(),
+                path_len: 0,
+                not_before: 1_800_000_000,
+                not_after: 2_100_000_000,
+                serial: None,
+            },
+        )
+        .unwrap_or_default();
+        let Ok(sub_issuer) = Issuer::new(&cert_pem(&sub), sub_key) else {
+            return;
+        };
+        let leaf2 = issue_leaf(
+            &sub_issuer,
+            &leaf_key.spki_der(),
+            KeyType::Ed25519,
+            &LeafSpec {
+                cn: "y.test".into(),
+                sans: vec![],
+                eku: Eku::Server,
+                not_before: 1_800_000_000,
+                not_after: 1_800_604_800,
+                serial: None,
+            },
+        )
+        .unwrap_or_default();
+        let (Some(sc), Some(l2)) = (c(&sub), c(&leaf2)) else {
+            panic!("certs do not parse")
+        };
+        let all = [rc, ic, sc];
+        assert_eq!(
+            verify_chain(&l2, &all, t),
+            Err("path length constraint exceeded")
+        );
+        // a tampered signature
+        let mut bad = leaf.clone();
+        if let Some(b) = bad.last_mut() {
+            *b ^= 1;
+        }
+        let Some(badc) = c(&bad) else { return };
+        assert!(verify_chain(&badc, &both, t).is_err(), "tampered");
     }
 }

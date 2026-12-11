@@ -5,6 +5,8 @@
 # the audit entry must be identical after normalization.
 #
 #   CA_BIN=<rust ca> bash tests/golden/compare.sh      # needs the lab: run capture.sh with KEEP_LAB=1 first
+#   LOCAL=1 CA_BIN=... ONLY='^(ui|re)-' bash tests/golden/compare.sh
+#                                                     # on this host; only labels matching ONLY
 #
 # The recordings in expected/ show the usual case; these are the edge cases: filters,
 # errors, empty and broken files, overrides, failing certs, HA roles, and every
@@ -14,13 +16,22 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 dc() { docker compose -p cagolden -f "$ROOT/tests/lab/docker-compose.yml" "$@"; }
-on() { dc exec -T cp bash -c "$1" < /dev/null; }
+# LOCAL=1: this host is the control plane (a throwaway machine or container with
+# the Bash ca installed and a CA made by `ca init`); otherwise the lab's cp
+if [[ -n "${LOCAL:-}" ]]; then
+  on() { bash -c "$1" < /dev/null; }
+  xc() { env NO_COLOR=1 bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' "$@" < /dev/null; }
+else
+  on() { dc exec -T cp bash -c "$1" < /dev/null; }
+  xc() { dc exec -T -e NO_COLOR=1 cp bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' "$@" < /dev/null; }
+fi
 
 [[ -n "${CA_BIN:-}" ]] || { echo "set CA_BIN to the ca to compare" >&2; exit 64; }
-[[ -n "$(dc ps -q cp 2>/dev/null)" ]] || { echo "the golden lab is not running (KEEP_LAB=1 bash tests/golden/capture.sh)" >&2; exit 3; }
+[[ -n "${LOCAL:-}" || -n "$(dc ps -q cp 2>/dev/null)" ]] || { echo "the golden lab is not running (KEEP_LAB=1 bash tests/golden/capture.sh)" >&2; exit 3; }
 # shellcheck disable=SC2016  # expanded in the container
 code_dir="$(on 'dirname "$(readlink -f "$(command -v ca)")"')"
-docker cp "$CA_BIN" "$(dc ps -q cp)":"$code_dir/ca-under-test"
+if [[ -n "${LOCAL:-}" ]]; then install -m 0755 "$CA_BIN" "$code_dir/ca-under-test"
+else docker cp "$CA_BIN" "$(dc ps -q cp)":"$code_dir/ca-under-test"; fi
 OTHER="$code_dir/ca-under-test"
 
 on 'rm -rf /root/snap && mkdir -p /root/snap/etc /root/snap/var && cp -a /etc/ca /root/snap/etc/ && cp -a /var/lib/ca /root/snap/var/'
@@ -34,19 +45,24 @@ STATE='cd /; for f in /var/lib/ca/registry.json /var/lib/ca/registry.json.bak /v
        echo "## audit"; tail -n +$(( $(wc -l < /root/snap/var/ca/audit.jsonl) + 1 )) /var/lib/ca/audit.jsonl | sed -E "s/\"version\":\"[^\"]*\"//"
        echo "## templates"; find /etc/ca/templates -type f -printf "%p %m %u:%g\n" 2>/dev/null | sort
        for f in $(find /etc/ca/templates -type f 2>/dev/null | sort); do echo "# $f"; cat "$f"; done
-       echo "## keys"; ls /var/lib/ca/keys'
+       echo "## keys"; ls /var/lib/ca/keys
+       echo "## conf"; grep -v "^#" /etc/ca/ca.conf; stat -c "%a %U:%G" /etc/ca/ca.conf
+       echo "## exported"; for f in /root/exp/*; do [ -e "$f" ] && echo "$f $(stat -c "%a" "$f") $(sha256sum < "$f")"; done'
 
 PRE=":"
 pass=0 fail=0
 run() {  # <label> <ca arguments...> — under the current $PRE setup
   local label="$1"; shift
   local a b
+  [[ -z "${ONLY:-}" || "$label" =~ $ONLY ]] || return 0
   restore; on "$PRE"
-  a="$(dc exec -T -e NO_COLOR=1 cp bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' ca "$@" < /dev/null; on "$STATE")"
+  a="$(xc ca "$@"; on "$STATE")"
   restore; on "$PRE"
-  b="$(dc exec -T -e NO_COLOR=1 cp bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' "$OTHER" "$@" < /dev/null; on "$STATE")"
+  b="$(xc "$OTHER" "$@"; on "$STATE")"
   # allowed: the version, and mktemp names in messages
   local norm=(-e 's/this ca \([0-9.]+(-dev)?\)/this ca (<VERSION>)/' -e 's/\.([a-z0-9]+)\.conf\.[A-Za-z0-9]{6}/.\1.conf.<TMP>/')
+  # openssl before 3.2 prints "O = x, CN = y" (the lab's prints "O=x, CN=y", as recorded)
+  [[ -z "${LOCAL:-}" ]] || norm+=(-e 's/(^|[ "])(C|O|OU|CN) = /\1\2=/g' -e 's/, (C|O|OU|CN) = /, \1=/g')
   a="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$a" | sed -E "${norm[@]}")"
   b="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$b" | sed -E "${norm[@]}")"
   if [[ "$a" == "$b" ]]; then
@@ -162,5 +178,32 @@ PRE='mkdir -p /etc/ca/templates/profiles && printf "lifetime = 3d\nrenew_before 
 run prof-rm profile rm default --yes; run prof-reset profile reset default --yes --json; run prof-rm-local profile rm only-local --yes
 run prof-rm-dry profile rm default --dry-run; run prof-reset-local profile reset only-local --yes
 run unknown-cmd frobnicate
+echo "--- pki: switching the signing CA, taking the root key offline"
+INT=/var/lib/ca/pki/certs/intermediate_ca.crt IKEY=/var/lib/ca/pki/secrets/intermediate_ca_key
+PRE='rm -rf /root/exp; mkdir -p /root/exp /root/exp-dir'
+run ui-again pki use-intermediate --yes; run ui-dry pki use-intermediate --dry-run; run ui-json pki use-intermediate --yes --json
+run ui-revert pki use-intermediate --revert --yes; run ui-revert-dry pki use-intermediate --revert --dry-run
+run ui-nocert pki use-intermediate --cert /nope.crt; run ui-nokey pki use-intermediate --key /nope.key
+run ui-relcert pki use-intermediate --cert ../var/lib/ca/pki/certs/intermediate_ca.crt
+run ui-root-as-int pki use-intermediate --cert /var/lib/ca/pki/certs/root_ca.crt --key "$IKEY" --yes
+run ui-wrongkey pki use-intermediate --cert "$INT" --key /var/lib/ca/keys/root_ca_key.enc --yes
+run re-noout pki root export; run re-rel pki root export --output exp/k.enc; run re-sp pki root export --output '/root/exp/a b'
+run re-copy pki root export --output /root/exp/k.enc; run re-copy-json pki root export --output /root/exp/k.enc --json
+run re-dry pki root export --output /root/exp/k.enc --remove --dry-run; run re-rm pki root export --output /root/exp/k.enc --remove --yes
+run re-inside pki root export --output /var/lib/ca/k.enc; run re-inside-etc pki root export --output /etc/ca/x/../k.enc
+run re-nodir pki root export --output /root/nope/k.enc; run re-verb pki root import; run re-help pki root --help
+PRE='rm -rf /root/exp; mkdir -p /root/exp && touch /root/exp/k.enc'
+run re-exists pki root export --output /root/exp/k.enc
+PRE='rm -rf /root/exp; mkdir -p /root/exp && sed -i "/^CA_INTERMEDIATE_/d" /etc/ca/ca.conf'
+run ui-switch pki use-intermediate --yes; run ui-revert-root pki use-intermediate --revert --yes
+run re-rm-rootsigns pki root export --output /root/exp/k.enc --remove --yes; run pki-status-root pki status
+PRE='rm -rf /root/exp; mkdir -p /root/exp && sed -i "/^CA_KEY_ENC=/d" /etc/ca/ca.conf'
+# (--revert without CA_KEY_ENC: 1.2.2 stops on an unbound variable, exit 1; 2.0 says why, exit 3)
+run re-nokey pki root export --output /root/exp/k.enc
+PRE='rm -rf /root/exp; mkdir -p /root/exp && sed -i "s/^CA_PASS_FILE=.*/CA_PASS_FILE=\"\/nope\"/" /etc/ca/ca.conf'
+run ui-nopass pki use-intermediate --yes
+PRE='rm -rf /root/exp; mkdir -p /root/exp && cp /var/lib/ca/pki/certs/root_ca.crt /root/exp/other.crt && sed -i "s|^CA_CHAIN=.*|CA_CHAIN=\"/root/exp/none.crt\"|" /etc/ca/ca.conf'
+run ui-nochain pki use-intermediate --yes
+PRE=":"
 echo "pass=$pass fail=$fail"
 (( fail == 0 ))
