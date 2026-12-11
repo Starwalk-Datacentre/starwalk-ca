@@ -162,7 +162,14 @@ as_package() { export INSTALLED="$1" CA_PACKAGE_DIR="$REPO_ROOT"; }
 @test "update of a tarball install goes through ca upgrade to the newest release" {
   P="$BATS_TEST_TMPDIR/opt/starwalk-ca"
   mkdir -p "$P/releases/$CUR"
-  cp -a "$REPO_ROOT"/{ca,lib,commands,templates,completions,node,packaging} "$P/releases/$CUR/"
+  # a real copy of whichever ca is under test, at the path "update" is told it lives at
+  # (CA_CODE_DIR resolution — readlink -f for Bash, canonicalize for Rust — needs a real
+  # file there, not a symlink, for either binary to see itself as this release)
+  if [[ -n "${CA_BIN:-}" ]]; then
+    cp "$CA_BIN" "$P/releases/$CUR/ca"
+  else
+    cp -a "$REPO_ROOT"/{ca,lib,commands,templates,completions,node,packaging} "$P/releases/$CUR/"
+  fi
   ln -s "releases/$CUR" "$P/current"
   export CA_PREFIX="$P" CA_OLD_PREFIX="$BATS_TEST_TMPDIR/opt/ca-control-plane"
   run "$P/current/ca" update --check --json
