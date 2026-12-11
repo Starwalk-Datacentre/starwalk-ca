@@ -341,39 +341,6 @@ fn set_cert_entry(doc: &mut Value, id: &str, v: Value) {
     }
 }
 
-/// `state_node_seen <node> <ok> [error]`
-fn node_seen(env: &Env, node: &str, ok: bool, err: &str) {
-    let (node, err, ts) = (node.to_owned(), err.to_owned(), Utc::from_unix(now()).iso());
-    state_write(env.paths, env.out, false, move |doc| {
-        let Some(o) = doc.as_object_mut() else {
-            return;
-        };
-        let nodes = o
-            .entry("nodes")
-            .or_insert_with(|| Value::Object(json::Map::new()));
-        if !nodes.is_object() {
-            *nodes = Value::Object(json::Map::new());
-        }
-        let Some(nodes) = nodes.as_object_mut() else {
-            return;
-        };
-        let mut m = nodes
-            .get(&node)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        m.insert("reachable".into(), Value::Bool(ok));
-        m.insert("last_check".into(), Value::from(ts.clone()));
-        if ok {
-            m.insert("last_seen".into(), Value::from(ts));
-            m.insert("last_error".into(), Value::Null);
-        } else {
-            m.insert("last_error".into(), Value::from(err));
-        }
-        nodes.insert(node, Value::Object(m));
-    });
-}
-
 // ── One cert ────────────────────────────────────────────────────────────────
 
 /// `_renew_stage`: issue one cert and stage it on the node. Err is the exit
@@ -635,7 +602,7 @@ fn node_report(env: &Env, log: &Log, node: &str, rc: i32, err: &str) {
     let warn = |m: &str| log.warn(m);
     let details = json!({"node": node});
     if rc == 255 || rc == 124 {
-        node_seen(env, node, false, err);
+        crate::remote::node_seen(env.paths, env.out, node, false, err, None);
         n.problem(
             &format!("node:{node}"),
             "node_unreachable",
@@ -645,7 +612,7 @@ fn node_report(env: &Env, log: &Log, node: &str, rc: i32, err: &str) {
             &warn,
         );
     } else {
-        node_seen(env, node, true, "");
+        crate::remote::node_seen(env.paths, env.out, node, true, "", None);
         if n.clear(&format!("node:{node}")) {
             n.send(
                 "node_recovered",

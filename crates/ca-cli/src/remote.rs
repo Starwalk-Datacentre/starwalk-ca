@@ -207,3 +207,113 @@ pub(crate) fn key_path(n: &Value) -> Option<&Path> {
         _ => None,
     }
 }
+
+/// `tcp_probe <host> <port> [timeout]`: does anything listen there?
+/// (`CA_SKIP_TCP_PROBE=1` skips it: tests, or networks where only ssh gets through.)
+pub(crate) fn tcp_probe(host: &str, port: &str, secs: u64) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs as _};
+    if std::env::var_os("CA_SKIP_TCP_PROBE").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    let Ok(port) = port.parse::<u16>() else {
+        return false;
+    };
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    let t = std::time::Duration::from_secs(secs);
+    addrs
+        .into_iter()
+        .any(|a| TcpStream::connect_timeout(&a, t).is_ok())
+}
+
+/// `state_node_seen <node> <ok> [error] [clock-skew]`: what the last contact
+/// with a node showed.
+pub(crate) fn node_seen(
+    paths: &Paths,
+    out: &ca_core::out::Out,
+    node: &str,
+    ok: bool,
+    err: &str,
+    skew: Option<i64>,
+) {
+    use ca_core::time::{Utc, now};
+    let (node, err, ts) = (node.to_owned(), err.to_owned(), Utc::from_unix(now()).iso());
+    crate::notifier::state_write(paths, out, false, move |doc| {
+        let Some(o) = doc.as_object_mut() else {
+            return;
+        };
+        let nodes = o
+            .entry("nodes")
+            .or_insert_with(|| Value::Object(json::Map::new()));
+        if !nodes.is_object() {
+            *nodes = Value::Object(json::Map::new());
+        }
+        let Some(nodes) = nodes.as_object_mut() else {
+            return;
+        };
+        let mut m = nodes
+            .get(&node)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        m.insert("reachable".into(), Value::Bool(ok));
+        m.insert("last_check".into(), Value::from(ts.clone()));
+        if ok {
+            m.insert("last_seen".into(), Value::from(ts));
+            m.insert("last_error".into(), Value::Null);
+        } else {
+            m.insert("last_error".into(), Value::from(err));
+        }
+        if let Some(s) = skew {
+            m.insert("clock_skew_s".into(), Value::from(s));
+        }
+        nodes.insert(node, Value::Object(m));
+    });
+}
+
+/// `peer_ssh "$(ca_epoch) <verb>" </dev/null 2>&1` to the HA standby named in
+/// role.json (pinned host key only): whether it ran, and what it printed.
+pub(crate) fn peer_call(
+    paths: &Paths,
+    role_json: &Value,
+    epoch: &str,
+    verb: &str,
+) -> (bool, String) {
+    let peer = json::get(role_json, "peer").cloned().unwrap_or(Value::Null);
+    let host = field_or(&peer, "host", "");
+    let key = field_or(&peer, "key", "");
+    if host.is_empty() || key.is_empty() {
+        return (false, "[✗] No HA peer configured (ca ha status)\n".into());
+    }
+    prepare(paths);
+    let dest = Dest {
+        host,
+        port: field_or(&peer, "port", "22").parse().unwrap_or(22),
+        user: field_or(&peer, "user", "root"),
+    };
+    let link = Link::new(
+        "ha-peer",
+        dest,
+        Auth::Key(PathBuf::from(key)),
+        options(paths, HostKeys::Strict),
+        epoch,
+    );
+    let o = link.exec(&format!("{epoch} {verb}"), b"");
+    link.close();
+    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&String::from_utf8_lossy(&o.stderr));
+    (o.code == 0, text)
+}
+
+/// `ha_reply <reply> <key>`: the first `HA|<key>|<value>` line's value.
+pub(crate) fn ha_reply<'a>(reply: &'a str, key: &str) -> &'a str {
+    let prefix = format!("HA|{key}|");
+    reply
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .unwrap_or("")
+}

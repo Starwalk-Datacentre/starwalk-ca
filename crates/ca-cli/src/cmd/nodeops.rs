@@ -40,7 +40,7 @@ fn fingerprints(keys: &[(String, String)]) -> Vec<String> {
 }
 
 /// `ssh_pinned_keys <host> <port>`
-fn pinned(ctx: &Ctx, host: &str, port: &str) -> Vec<(String, String)> {
+pub(super) fn pinned(ctx: &Ctx, host: &str, port: &str) -> Vec<(String, String)> {
     remote::prepare(&ctx.paths);
     known_hosts::pinned_keys(&ctx.paths.known_hosts, &host_pattern(host, port))
 }
@@ -220,25 +220,6 @@ fn record_agent(
     .map(|_| ())
 }
 
-/// `tcp_probe <host> <port> [timeout]`: does anything listen there?
-/// (`CA_SKIP_TCP_PROBE=1` skips it: tests, or networks where only ssh gets through.)
-fn tcp_probe(host: &str, port: &str, secs: u64) -> bool {
-    use std::net::{TcpStream, ToSocketAddrs as _};
-    if std::env::var_os("CA_SKIP_TCP_PROBE").is_some_and(|v| !v.is_empty()) {
-        return true;
-    }
-    let Ok(port) = port.parse::<u16>() else {
-        return false;
-    };
-    let Ok(addrs) = (host, port).to_socket_addrs() else {
-        return false;
-    };
-    let t = Duration::from_secs(secs);
-    addrs
-        .into_iter()
-        .any(|a| TcpStream::connect_timeout(&a, t).is_ok())
-}
-
 /// `--pass-file`: what root opened before dropping privileges, or the file.
 fn pass_from_file(ctx: &mut Ctx, path: &str) -> Option<Secret> {
     use std::io::Read as _;
@@ -349,7 +330,7 @@ fn add_steps(
     }
 
     ctx.out.info(&format!("Checking {ip}:{bport} ..."));
-    if !tcp_probe(&ip, &bport, 5) {
+    if !remote::tcp_probe(&ip, &bport, 5) {
         return Err(die(
             exit::FAIL,
             format!(
@@ -554,12 +535,12 @@ fn add_steps(
     // the window's sshd stops a moment after its session: confirm the port is really shut
     if bport != ssh_port {
         for _ in 0..12 {
-            if !tcp_probe(&ip, &bport, 1) {
+            if !remote::tcp_probe(&ip, &bport, 1) {
                 break;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        if tcp_probe(&ip, &bport, 1) {
+        if remote::tcp_probe(&ip, &bport, 1) {
             ctx.out.warn(&format!(
                 "Bootstrap port {bport} still answers — the node closes it by itself within 15 minutes"
             ));

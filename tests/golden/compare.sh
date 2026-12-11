@@ -21,9 +21,11 @@ dc() { docker compose -p cagolden -f "$ROOT/tests/lab/docker-compose.yml" "$@"; 
 if [[ -n "${LOCAL:-}" ]]; then
   on() { bash -c "$1" < /dev/null; }
   xc() { env NO_COLOR=1 bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' "$@" < /dev/null; }
+  xj() { env NO_COLOR=1 bash -c 'f="$1"; shift; "$0" "$@" 2>/dev/null | jq -S "$f"; echo "[exit ${PIPESTATUS[0]}]"' "$@" < /dev/null; }
 else
   on() { dc exec -T cp bash -c "$1" < /dev/null; }
   xc() { dc exec -T -e NO_COLOR=1 cp bash -c '"$0" "$@" 2>&1; echo "[exit $?]"' "$@" < /dev/null; }
+  xj() { dc exec -T -e NO_COLOR=1 cp bash -c 'f="$1"; shift; "$0" "$@" 2>/dev/null | jq -S "$f"; echo "[exit ${PIPESTATUS[0]}]"' "$@" < /dev/null; }
 fi
 
 [[ -n "${CA_BIN:-}" ]] || { echo "set CA_BIN to the ca to compare" >&2; exit 64; }
@@ -50,17 +52,23 @@ STATE='cd /; for f in /var/lib/ca/registry.json /var/lib/ca/registry.json.bak /v
        echo "## exported"; for f in /root/exp/*; do [ -e "$f" ] && echo "$f $(stat -c "%a" "$f") $(sha256sum < "$f")"; done'
 
 PRE=":"
+# JQ: when set, only stdout is compared, through this jq filter (it takes out what differs on purpose)
+JQ=""
 pass=0 fail=0
 run() {  # <label> <ca arguments...> — under the current $PRE setup
   local label="$1"; shift
-  local a b
+  local a b x=(xc)
   [[ -z "${ONLY:-}" || "$label" =~ $ONLY ]] || return 0
+  [[ -z "$JQ" ]] || x=(xj "$JQ")
   restore; on "$PRE"
-  a="$(xc ca "$@"; on "$STATE")"
+  a="$("${x[0]}" ca "${x[@]:1}" "$@"; on "$STATE")"
   restore; on "$PRE"
-  b="$(xc "$OTHER" "$@"; on "$STATE")"
+  b="$("${x[0]}" "$OTHER" "${x[@]:1}" "$@"; on "$STATE")"
   # allowed: the version, and mktemp names in messages
   local norm=(-e 's/this ca \([0-9.]+(-dev)?\)/this ca (<VERSION>)/' -e 's/\.([a-z0-9]+)\.conf\.[A-Za-z0-9]{6}/.\1.conf.<TMP>/')
+  # a live probe: the node's clock against the middle of a round trip timed in whole seconds,
+  # and the free space of a disk that both runs write to
+  norm+=(-e 's/"clock_skew_s": -?1(,?)$/"clock_skew_s": 0\1/' -e 's/clock (within )?[+-]?1s/clock \10s/' -e 's/[0-9]+ MB free/<N> MB free/')
   # openssl before 3.2 prints "O = x, CN = y" (the lab's prints "O=x, CN=y", as recorded)
   [[ -z "${LOCAL:-}" ]] || norm+=(-e 's/(^|[ "])(C|O|OU|CN) = /\1\2=/g' -e 's/, (C|O|OU|CN) = /, \1=/g')
   a="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$a" | sed -E "${norm[@]}")"
@@ -125,6 +133,20 @@ PRE='printf "not json" > /var/lib/ca/registry.json'; run badreg node ls
 PRE='printf "{\"schema\":3}" > /var/lib/ca/registry.json'; run schema3 list
 PRE='printf "BOGUS_KEY=1\n" >> /etc/ca/ca.conf'; run unknownkey pki status; run unknownkey2 status
 PRE='printf "CA_NAME=\$(id)\n" >> /etc/ca/ca.conf'; run badconf pki status; run badconf-certshow cert show api-tls; run badconf-ha ha status
+
+echo "--- live: every node asked (the agent release a node is compared with, and doctor's"
+echo "    Tools section, differ on purpose: docs/rust/contract.md)"
+PRE=":"
+JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated"))'
+run live status --live --json; run live-node status --live --node node1 --json; run live-check status --live --check --json
+JQ='.checks |= map(select(.section != "Tools" and (.id | endswith(".version") | not))) | del(.summary)'
+run doctor doctor --json; run doctor-off doctor --offline --strict --json
+PRE='jq ".nodes[1].ip = \"127.0.0.9\" | .nodes[1].ssh_port = 1" /root/snap/var/ca/registry.json > /var/lib/ca/registry.json; chown ca:ca /var/lib/ca/registry.json'
+JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated"))'
+run live-down status --live --json
+JQ='.checks |= map(select(.section != "Tools" and (.id | endswith(".version") | not))) | del(.summary)'
+run doctor-down doctor --json
+JQ=""
 
 echo "--- changes"
 PRE=":"

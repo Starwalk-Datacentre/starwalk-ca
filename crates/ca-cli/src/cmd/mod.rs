@@ -5,9 +5,11 @@
 mod audit;
 mod backup;
 mod certw;
+mod doctor;
 mod ha;
 mod init;
 mod inventory;
+mod live;
 mod nodeops;
 mod nodew;
 mod notify;
@@ -42,6 +44,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "profile ls" => templates::profile_ls(ctx),
         "profile show" => templates::profile_show(ctx, p),
         "status" => status::status(ctx, p),
+        "doctor" => doctor::doctor(ctx, p),
         "metrics" => status::metrics(ctx, p),
         "audit" => audit::audit(ctx, p),
         "pki status" => pki::pki_status(ctx),

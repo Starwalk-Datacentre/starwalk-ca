@@ -1,5 +1,5 @@
-//! `ca status` (stored state; `--live` needs the SSH client, phase 4) and
-//! `ca metrics` (commands/status.sh, metrics.sh, lib/report.sh).
+//! `ca status` (stored state, or with `--live` every node asked now: see
+//! live.rs) and `ca metrics` (commands/status.sh, metrics.sh, lib/report.sh).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -12,7 +12,7 @@ use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, VERSION, exit};
 use ca_pki::x509::Cert;
 
-use super::{classify, flag, load, not_ported, print_json, templates};
+use super::{classify, flag, live, load, print_json, templates};
 use crate::Ctx;
 use crate::spec::Parsed;
 
@@ -28,7 +28,7 @@ fn optional_config(ctx: &Ctx) -> Result<Config, Fail> {
 /// `cmd_status`
 pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (reg, st) = load(ctx)?;
-    let _conf = optional_config(ctx)?;
+    let conf = optional_config(ctx)?;
     let (node_f, route_f) = (p.get("NODE"), p.get("ROUTE"));
     let all = reg.all_certs();
     let (nodes, certs): (Vec<String>, Vec<Value>) = if !route_f.is_empty() {
@@ -66,12 +66,23 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             .collect();
         (nodes, all)
     };
-    if flag(p, "LIVE") {
-        return Err(not_ported("status --live"));
-    }
+    let is_live = flag(p, "LIVE");
     let t = now();
-    let classified = classify(&certs, &st, &templates(ctx), t);
-    let node_rows = stored_nodes(ctx, &reg, &st, &nodes);
+    let mut classified = classify(&certs, &st, &templates(ctx), t);
+    let (node_rows, drift) = if is_live {
+        let rows = live::probe_all(ctx, &reg, &conf, &nodes);
+        let ids: Vec<Value> = reg
+            .all_certs()
+            .iter()
+            .map(|c| get(c, "id").cloned().unwrap_or(Value::Null))
+            .collect();
+        let release = crate::bundle::release(&ctx.paths).ok();
+        let drift = live::drift(&classified, &rows, &ids, release.as_deref());
+        live::join(&mut classified, &rows);
+        (rows, drift)
+    } else {
+        (stored_nodes(ctx, &reg, &st, &nodes), Vec::new())
+    };
 
     let routes: Vec<Value> = reg
         .routes()
@@ -125,10 +136,16 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .filter(|n| reach(n) == json!(false) || ssh_false(n))
         .count();
     let unknown = node_rows.iter().filter(|n| reach(n).is_null()).count();
+    let sev = |s: &str| {
+        drift
+            .iter()
+            .filter(|d| get(d, "severity").and_then(Value::as_str) == Some(s))
+            .count()
+    };
     let summary = json!({
-        "live": false, "certs": cert_counts,
+        "live": is_live, "certs": cert_counts,
         "nodes": {"total": node_rows.len(), "reachable": reachable, "unreachable": unreachable, "unknown": unknown},
-        "drift": {"total": 0, "critical": 0, "warning": 0},
+        "drift": {"total": drift.len(), "critical": sev("critical"), "warning": sev("warning")},
     });
     let problems = classified
         .iter()
@@ -139,15 +156,22 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ) || !get(c, "last_error").is_none_or(Value::is_null)
         })
         .count()
-        + unreachable;
+        + unreachable
+        + drift
+            .iter()
+            .filter(|d| {
+                get(d, "severity").and_then(Value::as_str) != Some("info")
+                    && get(d, "type").and_then(Value::as_str) != Some("node_unreachable")
+            })
+            .count();
 
     if ctx.out.json {
-        let v = json!({"generated": Utc::from_unix(t).iso(), "live": false, "summary": summary,
+        let v = json!({"generated": Utc::from_unix(t).iso(), "live": is_live, "summary": summary,
                        "problems": problems, "nodes": node_rows, "certs": classified,
-                       "routes": routes, "drift": []});
+                       "routes": routes, "drift": drift});
         print_json(ctx, &v);
     } else {
-        print_status(ctx, &classified, &node_rows, &summary, t);
+        print_status(ctx, &classified, &node_rows, &drift, &summary, t);
     }
     if flag(p, "CHECK") && problems > 0 {
         return Ok(exit::FAIL);
@@ -194,12 +218,25 @@ fn stored_nodes(
     out
 }
 
-fn print_status(ctx: &Ctx, classified: &[Value], nodes: &[Value], summary: &Value, t: i64) {
+fn print_status(
+    ctx: &Ctx,
+    classified: &[Value],
+    nodes: &[Value],
+    drift: &[Value],
+    summary: &Value,
+    t: i64,
+) {
     let o = &ctx.out;
+    let is_live = get(summary, "live") == Some(&Value::Bool(true));
     o.say("");
     o.say(&format!(
-        "  CA status — {}   (stored state; --live asks the nodes)",
-        Utc::from_unix(t).minute_utc()
+        "  CA status — {}   ({})",
+        Utc::from_unix(t).minute_utc(),
+        if is_live {
+            "live: nodes were asked just now"
+        } else {
+            "stored state; --live asks the nodes"
+        }
     ));
     match ca_core::ha::role(&ctx.paths).as_str() {
         "primary" => {
@@ -234,6 +271,8 @@ fn print_status(ctx: &Ctx, classified: &[Value], nodes: &[Value], summary: &Valu
             let enabled_false = matches!(get(c, "enabled"), Some(Value::Bool(false)));
             let mut status = if enabled_false {
                 "- disabled".to_owned()
+            } else if get(c, "missing") == Some(&Value::Bool(true)) {
+                "✗ MISSING on the node".to_owned()
             } else {
                 match get(c, "status").and_then(Value::as_str) {
                     Some("ok") => "✓ ok",
@@ -310,6 +349,34 @@ fn print_status(ctx: &Ctx, classified: &[Value], nodes: &[Value], summary: &Valu
         ]);
     }
     o.data(&indent(&column(&rows)));
+    if is_live {
+        o.say("");
+        if drift.is_empty() {
+            o.say("  DRIFT   none — every node holds what was issued");
+        } else {
+            o.say("  DRIFT");
+            let mut text = String::new();
+            for d in drift {
+                let f = |k: &str| tostring(get(d, k).unwrap_or(&null));
+                let mark = match get(d, "severity").and_then(Value::as_str) {
+                    Some("critical") => "✗",
+                    Some("warning") => "⚠",
+                    _ => "·",
+                };
+                let cert = match get(d, "cert") {
+                    Some(c) if truthy(Some(c)) => format!("/{}", tostring(c)),
+                    _ => String::new(),
+                };
+                text.push_str(&format!(
+                    "    {mark} {}  {}{cert}: {}\n",
+                    f("type"),
+                    f("node"),
+                    f("detail")
+                ));
+            }
+            o.data(&text);
+        }
+    }
     o.say("");
     let certs = get(summary, "certs")
         .and_then(Value::as_object)
@@ -322,8 +389,18 @@ fn print_status(ctx: &Ctx, classified: &[Value], nodes: &[Value], summary: &Valu
         .collect();
     let nodes_s = get(summary, "nodes").cloned().unwrap_or(Value::Null);
     let nf = |k: &str| tostring(get(&nodes_s, k).unwrap_or(&null));
+    let drift_s = get(summary, "drift").cloned().unwrap_or(Value::Null);
+    let drift_note = if is_live {
+        format!(
+            "   ·   drift: {} critical, {} warning",
+            tostring(get(&drift_s, "critical").unwrap_or(&null)),
+            tostring(get(&drift_s, "warning").unwrap_or(&null))
+        )
+    } else {
+        String::new()
+    };
     o.data(&format!(
-        "  {} cert(s){}   ·   {} node(s): {} reachable, {} unreachable, {} unchecked\n",
+        "  {} cert(s){}   ·   {} node(s): {} reachable, {} unreachable, {} unchecked{drift_note}\n",
         tostring(certs.get("total").unwrap_or(&null)),
         if parts.is_empty() {
             String::new()
