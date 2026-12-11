@@ -21,6 +21,7 @@ mod service;
 mod status;
 mod templates;
 mod trust;
+mod tui;
 mod uninstall;
 mod upgrade;
 
@@ -71,6 +72,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "uninstall" => uninstall::uninstall(ctx, p),
         "upgrade" => upgrade::upgrade(ctx, spec, p),
         "update" => upgrade::update(ctx, spec, p),
+        "tui" => tui::tui(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),
         "service set" => service::set(ctx, spec, p),
