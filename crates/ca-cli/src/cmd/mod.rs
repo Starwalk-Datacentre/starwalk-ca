@@ -10,6 +10,7 @@ mod ha;
 mod init;
 mod inventory;
 mod live;
+mod migrate;
 mod nodeops;
 mod nodew;
 mod notify;
@@ -20,6 +21,7 @@ mod service;
 mod status;
 mod templates;
 mod trust;
+mod uninstall;
 
 use ca_core::json::{self, Value};
 use ca_core::registry::Registry;
@@ -64,6 +66,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "ha run" => ha::run(ctx),
         "ha promote" => ha::promote(ctx, p),
         "ha adopt" => ha::adopt(ctx, p),
+        "migrate" => migrate::migrate(ctx, spec, p),
+        "uninstall" => uninstall::uninstall(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),
         "service set" => service::set(ctx, spec, p),
