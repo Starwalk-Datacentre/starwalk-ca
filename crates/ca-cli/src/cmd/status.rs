@@ -580,6 +580,19 @@ fn render_metrics(
     out
 }
 
+/// `report_metrics_write` after a renew run: nothing unless `CA_METRICS_FILE` is set.
+pub(super) fn write_metrics_file(ctx: &Ctx, conf: &Config) {
+    let file = conf.get("CA_METRICS_FILE");
+    if file.is_empty() {
+        return;
+    }
+    let Ok(reg) = ca_core::registry::require(&ctx.paths) else {
+        return;
+    };
+    let st = State::load(&ctx.paths);
+    write_metrics(ctx, file, &render_metrics(ctx, &reg, &st, conf));
+}
+
 /// `report_metrics_write`: atomically, readable by node_exporter. Never fails the caller.
 fn write_metrics(ctx: &Ctx, file: &str, text: &str) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

@@ -3,7 +3,10 @@
 bats_require_minimum_version 1.5.0
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
-CA="$REPO_ROOT/ca"
+# CA_BIN: run the suites against another ca (the Rust build with the test-backend
+# feature; commands it does not have yet go to the Bash ca through CA_FALLBACK)
+CA="${CA_BIN:-$REPO_ROOT/ca}"
+if [[ -n "${CA_BIN:-}" ]]; then export CA_FALLBACK="${CA_FALLBACK:-$REPO_ROOT/ca}"; fi
 
 setup_ca_home() {
   export CA_HOME="$BATS_TEST_TMPDIR/ca"
@@ -156,6 +159,8 @@ STEP
   mkdir -p "$FAKE/stbbin"
   printf '#!/bin/bash\nexec "%s/ca" "$@"\n' "$REPO_ROOT" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
+  # the Rust ca (test build) calls the fake ssh the way lib/ssh.sh calls ssh
+  export CA_SSH_TEST_BACKEND="$FAKE/bin/ssh"
 }
 
 # agent_nodes — mark every registry node as an agent node
@@ -181,6 +186,7 @@ printf '%s|%s|%s\n' "$args" "$url" "$(tr '\n' ' ' <<< "$body")" >> "$FAKE/curl.l
 [[ ! -e "$FAKE/curl.fail" ]]
 CURL
   chmod +x "$FAKE/bin/curl"
+  export CA_HTTP_TEST_BACKEND="$FAKE/bin/curl"
 }
 
 # notified — number of calls the fake curl recorded (optionally only those containing a word)

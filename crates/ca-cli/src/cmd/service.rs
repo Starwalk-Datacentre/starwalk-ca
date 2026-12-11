@@ -61,7 +61,7 @@ pub(super) fn add_plain(reg: &Registry, node: &str, name: &str) -> Value {
 }
 
 /// `service_json`: the registry entry merged over its template, or the error line(s).
-pub(super) fn service_json(
+pub(crate) fn service_json(
     reg: &Registry,
     tpl: &Templates,
     node: &str,

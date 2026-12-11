@@ -353,7 +353,7 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 /// `shred -u`: overwrite a file's bytes, flush, then unlink it. (On journalling
 /// and copy-on-write file systems no overwrite is guaranteed to reach the old
 /// blocks; shred has the same limit.)
-pub(super) fn shred(path: &Path) {
+pub(crate) fn shred(path: &Path) {
     use std::io::Write as _;
     if let Ok(len) = std::fs::metadata(path).map(|m| m.len())
         && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path)

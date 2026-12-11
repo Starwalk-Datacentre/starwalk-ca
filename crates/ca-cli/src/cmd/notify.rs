@@ -7,39 +7,7 @@ use ca_core::{Fail, exit};
 
 use super::print_json;
 use crate::Ctx;
-
-/// `notify_destinations`: webhook URLs, then `mail:<address>`.
-fn destinations(conf: &Config) -> Vec<String> {
-    let mut d: Vec<String> = conf
-        .get("NOTIFY_WEBHOOKS")
-        .split_ascii_whitespace()
-        .map(str::to_owned)
-        .collect();
-    if !conf.get("NOTIFY_MAIL").is_empty() {
-        d.push(format!("mail:{}", conf.get("NOTIFY_MAIL")));
-    }
-    d
-}
-
-/// `notify_mask`: a URL without its path or query, which often hold the secret.
-fn mask(d: &str) -> String {
-    let rest = d.strip_prefix("text+").unwrap_or(d);
-    let scheme = if rest.starts_with("https://") {
-        "https://"
-    } else if rest.starts_with("http://") {
-        "http://"
-    } else {
-        return d.to_owned();
-    };
-    let prefix_len = d.len() - rest.len() + scheme.len();
-    let host_len = d[prefix_len..]
-        .find(['/', '?'])
-        .unwrap_or(d.len() - prefix_len);
-    if host_len == 0 {
-        return d.to_owned();
-    }
-    format!("{}/…", &d[..prefix_len + host_len])
-}
+use crate::notifier::{destinations, mask};
 
 /// `notify_show`
 pub(super) fn show(ctx: &mut Ctx) -> Result<u8, Fail> {
