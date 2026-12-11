@@ -117,6 +117,107 @@ fn trim_end(mut s: &[u8]) -> &[u8] {
     s
 }
 
+/// A request from the control plane: `<epoch> <verb> [args...]`, in the
+/// characters of docs/agent-protocol.md and nothing else.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Request<'a> {
+    /// 1 to 9 decimal digits
+    pub epoch: &'a str,
+    /// "" when the request has no verb (the agent then says the verb is unknown)
+    pub verb: &'a str,
+    pub args: Vec<&'a str>,
+}
+
+impl<'a> Request<'a> {
+    /// Parse a request line; on refusal, the message and exit code to answer with.
+    pub fn parse(req: &'a str) -> Result<Self, (&'static str, u8)> {
+        let req_ok = req
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._:,*-".contains(&b));
+        if !req_ok {
+            return Err(("invalid characters in request", ca_core::exit::USAGE));
+        }
+        let words: Vec<&str> = req.split(' ').filter(|w| !w.is_empty()).collect();
+        let epoch = words.first().copied().unwrap_or("");
+        if epoch.is_empty() || epoch.len() > 9 || !epoch.bytes().all(|b| b.is_ascii_digit()) {
+            return Err((
+                "request must start with the control plane epoch",
+                ca_core::exit::USAGE,
+            ));
+        }
+        Ok(Self {
+            epoch,
+            verb: words.get(1).copied().unwrap_or(""),
+            args: words.get(2..).unwrap_or_default().to_vec(),
+        })
+    }
+}
+
+/// The certificates of a PEM text; blocks that are not certificates are skipped.
+pub fn certs_of(text: &str) -> Vec<ca_pki::x509::Cert> {
+    ca_pki::x509::pem_blocks(text)
+        .into_iter()
+        .filter_map(ca_pki::x509::Cert::from_der)
+        .collect()
+}
+
+/// `stage`: the certificate (the first of `input`) must hold the staged key's
+/// public key.
+pub fn stage_cert(
+    input: &[u8],
+    key_spki: Option<&[u8]>,
+) -> Result<ca_pki::x509::Cert, &'static str> {
+    let Some(cert) = ca_pki::x509::Cert::first_pem(&String::from_utf8_lossy(input)) else {
+        return Err("stdin is not a certificate");
+    };
+    let spki = cert.spki_der();
+    if spki.is_none() || spki.as_deref() != key_spki {
+        return Err("certificate does not match the staged key");
+    }
+    Ok(cert)
+}
+
+/// `stage`: the certificate must chain, through the rest of `input`, to a
+/// certificate of the trust bundle.
+pub fn stage_chains(
+    cert: &ca_pki::x509::Cert,
+    input: &[u8],
+    trust_bundle: &[u8],
+    now: i64,
+) -> Result<(), &'static str> {
+    let anchors = certs_of(&String::from_utf8_lossy(trust_bundle));
+    let chain = certs_of(&String::from_utf8_lossy(input));
+    ca_pki::x509::verify_chain_with(cert, &chain, &anchors, now)
+        .map_err(|_| "certificate does not chain to the trust bundle")
+}
+
+/// `trust`: 1 to 16 certificates, the first a CA, and nothing that is not a
+/// certificate (stricter than 1.2.x: such a block would break every later
+/// `stage` on the node).
+pub fn check_trust(input: &[u8]) -> Result<(), &'static str> {
+    let text = String::from_utf8_lossy(input);
+    let n = text
+        .lines()
+        .filter(|l| l.contains("BEGIN CERTIFICATE"))
+        .count();
+    if !(1..=16).contains(&n) {
+        return Err("bundle must hold 1-16 certificates");
+    }
+    if !ca_pki::x509::Cert::first_pem(&text).is_some_and(|c| c.is_ca()) {
+        return Err("first certificate in the bundle is not a CA");
+    }
+    if certs_of(&text).len() != n {
+        return Err("the bundle holds something that is not a certificate");
+    }
+    Ok(())
+}
+
+/// Compare two decimal strings by value (any length).
+pub fn dec_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
 /// A value from a `key = value` file, the agent's way (never sourced): the
 /// first line setting `key` decides; its value, without surrounding blanks,
 /// must be made of `A-Za-z0-9 ._:/=,@+-` or the lookup fails. None if the
@@ -329,6 +430,33 @@ pub fn account_id(file: &str, name: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requests() {
+        use super::{Request, dec_cmp};
+        let r = Request::parse("0042 stage web  x").unwrap();
+        assert_eq!(
+            (r.epoch, r.verb, r.args),
+            ("0042", "stage", vec!["web", "x"])
+        );
+        assert_eq!(Request::parse("7").unwrap().verb, "");
+        for bad in ["", " ", "x hello", "1234567890 hello", "-1 hello"] {
+            assert_eq!(
+                Request::parse(bad).unwrap_err().1,
+                ca_core::exit::USAGE,
+                "{bad:?}"
+            );
+        }
+        for bad in ["1 hello;id", "1 hello\n", "1 a/b", "1 $(id)", "1 \u{e9}"] {
+            assert_eq!(
+                Request::parse(bad).unwrap_err().0,
+                "invalid characters in request"
+            );
+        }
+        assert!(
+            dec_cmp("007", "7").is_eq() && dec_cmp("10", "9").is_gt() && dec_cmp("0", "").is_eq()
+        );
+    }
+
     use super::*;
 
     #[test]

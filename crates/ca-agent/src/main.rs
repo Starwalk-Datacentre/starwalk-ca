@@ -35,16 +35,20 @@
 //! the node needs no openssl.
 
 mod activate;
+mod bootstrap;
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use ca_agent::{Layout, conf_get, is_file, valid_config_name, valid_id, valid_name};
+use ca_agent::{
+    Layout, Request, check_trust, conf_get, dec_cmp, is_file, stage_cert, stage_chains,
+    valid_config_name, valid_id, valid_name,
+};
 use ca_core::exit;
 use ca_pki::keys::{KeyType, PrivateKey};
-use ca_pki::x509::{self, Cert};
+use ca_pki::x509::Cert;
 
 /// Largest request payload read from stdin (`head -c 262144`).
 const STDIN_CAP: u64 = 262_144;
@@ -70,6 +74,17 @@ fn log(msg: &str) {
 }
 
 fn main() -> ExitCode {
+    // `ca-agent bootstrap` prepares a node, run by hand as root; over SSH the
+    // arguments are never looked at (the request is SSH_ORIGINAL_COMMAND)
+    let over_ssh = std::env::var_os("SSH_CONNECTION").is_some_and(|v| !v.is_empty());
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if !over_ssh && argv.first().is_some_and(|a| a == "bootstrap") {
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        return ExitCode::from(bootstrap::main(argv.get(1..).unwrap_or_default()));
+    }
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let lay = Layout::from_env("SSH_CONNECTION");
     let code = match run(&lay) {
@@ -99,12 +114,6 @@ fn request() -> String {
         .join(" ")
 }
 
-/// Compare two decimal strings by value (any length).
-fn dec_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
 fn read_trimmed(p: &Path) -> Option<String> {
     let s = std::fs::read(p).ok()?;
     Some(
@@ -116,22 +125,10 @@ fn read_trimmed(p: &Path) -> Option<String> {
 
 fn run(lay: &Layout) -> Reply {
     let req = request();
-    let req_ok = req
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b" ._:,*-".contains(&b));
-    if !req_ok {
-        return err("invalid characters in request", exit::USAGE);
-    }
-    let words: Vec<&str> = req.split(' ').filter(|w| !w.is_empty()).collect();
-    let epoch = words.first().copied().unwrap_or("");
-    let verb = words.get(1).copied().unwrap_or("");
-    let args: Vec<&str> = words.get(2..).unwrap_or_default().to_vec();
-    if epoch.is_empty() || epoch.len() > 9 || !epoch.bytes().all(|b| b.is_ascii_digit()) {
-        return err(
-            "request must start with the control plane epoch",
-            exit::USAGE,
-        );
-    }
+    let Request { epoch, verb, args } = match Request::parse(&req) {
+        Ok(r) => r,
+        Err((msg, code)) => return err(msg, code),
+    };
 
     let _ = std::fs::create_dir_all(&lay.staging);
     let epoch_file = lay.state_dir.join("epoch");
@@ -324,17 +321,10 @@ fn csr(lay: &Layout, args: &[&str]) -> Reply {
     Ok(exit::OK)
 }
 
-fn print_raw(text: &str) {
+pub(crate) fn print_raw(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
-}
-
-fn certs_of(text: &str) -> Vec<Cert> {
-    x509::pem_blocks(text)
-        .into_iter()
-        .filter_map(Cert::from_der)
-        .collect()
 }
 
 fn stage(lay: &Layout, args: &[&str]) -> Reply {
@@ -349,10 +339,6 @@ fn stage(lay: &Layout, args: &[&str]) -> Reply {
     let Some(input) = read_stdin() else {
         return err("no certificate on stdin", 1);
     };
-    let text = String::from_utf8_lossy(&input);
-    let Some(cert) = Cert::first_pem(&text) else {
-        return err("stdin is not a certificate", 1);
-    };
     let key_pem = std::fs::read(&key_path).unwrap_or_default();
     // the staged key is the plain PKCS#8 `csr` wrote (or 1.2.x's agent did)
     let key_spki = ca_pki::pem::parse(&String::from_utf8_lossy(&key_pem))
@@ -360,9 +346,10 @@ fn stage(lay: &Layout, args: &[&str]) -> Reply {
         .find(|b| b.label == "PRIVATE KEY")
         .and_then(|b| PrivateKey::from_pkcs8(&b.der).ok())
         .map(|k| k.spki_der());
-    if cert.spki_der().is_none() || cert.spki_der() != key_spki {
-        return err("certificate does not match the staged key", 1);
-    }
+    let cert = match stage_cert(&input, key_spki.as_deref()) {
+        Ok(cert) => cert,
+        Err(msg) => return err(msg, 1),
+    };
     let cert_dir = lay.cert_dir();
     let mut trust = cert_dir.join("root_ca.crt.tmp");
     if !is_file(&trust) {
@@ -371,12 +358,9 @@ fn stage(lay: &Layout, args: &[&str]) -> Reply {
     if !is_file(&trust) {
         return err("no trust bundle on this node — send 'trust' first", 1);
     }
-    let anchors = certs_of(&String::from_utf8_lossy(
-        &std::fs::read(&trust).unwrap_or_default(),
-    ));
-    let chain = certs_of(&text);
-    if x509::verify_chain_with(&cert, &chain, &anchors, ca_core::time::now()).is_err() {
-        return err("certificate does not chain to the trust bundle", 1);
+    let anchors = std::fs::read(&trust).unwrap_or_default();
+    if let Err(msg) = stage_chains(&cert, &input, &anchors, ca_core::time::now()) {
+        return err(msg, 1);
     }
     let wrote = put(&cert_dir.join(format!("{id}.crt.tmp")), &input, 0o644)
         .and_then(|()| put(&cert_dir.join(format!("{id}.key.tmp")), &key_pem, 0o600));
@@ -394,21 +378,8 @@ fn trust(lay: &Layout) -> Reply {
     let Some(input) = read_stdin() else {
         return err("no bundle on stdin", 1);
     };
-    let text = String::from_utf8_lossy(&input);
-    let n = text
-        .lines()
-        .filter(|l| l.contains("BEGIN CERTIFICATE"))
-        .count();
-    if !(1..=16).contains(&n) {
-        return err("bundle must hold 1-16 certificates", 1);
-    }
-    if !Cert::first_pem(&text).is_some_and(|c| c.is_ca()) {
-        return err("first certificate in the bundle is not a CA", 1);
-    }
-    // stricter than 1.2.x: a bundle with a block that is not a certificate
-    // would break every later `stage` on this node
-    if certs_of(&text).len() != n {
-        return err("the bundle holds something that is not a certificate", 1);
+    if let Err(msg) = check_trust(&input) {
+        return err(msg, 1);
     }
     let cert_dir = lay.cert_dir();
     if put(&cert_dir.join("root_ca.crt.tmp"), &input, 0o644).is_err() {
