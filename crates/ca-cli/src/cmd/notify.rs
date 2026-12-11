@@ -1,5 +1,4 @@
-//! `ca notify show` (commands/notify.sh). `notify test` sends over the network
-//! and comes with the notification client.
+//! `ca notify show` and `ca notify test` (commands/notify.sh).
 
 use ca_core::conf::Config;
 use ca_core::json::{Value, json};
@@ -64,6 +63,56 @@ pub(super) fn show(ctx: &mut Ctx) -> Result<u8, Fail> {
     o.say(&format!("  Events:        {events}"));
     o.say(&format!("  Repeat every:  {repeat}h while a problem lasts"));
     Ok(exit::OK)
+}
+
+/// `notify_test`: a test message to every destination.
+pub(super) fn test(ctx: &mut Ctx, p: &crate::spec::Parsed) -> Result<u8, Fail> {
+    let event = p.get("EVENT").to_owned();
+    if !crate::notifier::ALL_EVENTS.contains(&event.as_str()) {
+        return Err(Fail::new(exit::USAGE, format!("Unknown event '{event}'")));
+    }
+    let conf = if ctx.paths.conf.is_file() {
+        Config::load(&ctx.paths, &|w| ctx.out.warn(w))?
+    } else {
+        Config::from_env()
+    };
+    let n = crate::notifier::Notifier {
+        paths: &ctx.paths,
+        conf: &conf,
+        out: &ctx.out,
+        dry_run: false,
+    };
+    if !n.configured() {
+        return Err(Fail::new(
+            exit::PRECOND,
+            "No notification destination configured (ca notify show)".into(),
+        ));
+    }
+    let events = conf.get("NOTIFY_EVENTS");
+    if !events.is_empty() && !events.split_ascii_whitespace().any(|e| e == event) {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("'{event}' is not in NOTIFY_EVENTS ({events})"),
+        ));
+    }
+    let summary = format!("Test message from ca {}", ca_core::VERSION);
+    if n.send(&event, "info", &summary, &json!({"test": true}), &|w| {
+        ctx.out.warn(w);
+    }) {
+        if ctx.out.json {
+            print_json(ctx, &json!({"ok": true}));
+        }
+        ctx.out.ok(&format!(
+            "Sent '{event}' to {} destination(s)",
+            destinations(&conf).len()
+        ));
+        Ok(exit::OK)
+    } else {
+        Err(Fail::new(
+            exit::FAIL,
+            "Could not deliver the message (details above)".into(),
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -764,9 +764,10 @@ fn batch(
     if result == Some("RESULT|ok|-") && arc == 0 {
         let validated = out.lines().any(|l| l.starts_with("STEP|validate|ok"));
         for (cert, facts) in &staged {
-            let facts = ca_core::registry::with(facts, "validated", Value::Bool(validated));
-            res.result(cert, true, 0, "", Some(&facts));
-            cert_ok(env, &s(cert, "id"), &facts);
+            // (validated goes into the run's result only, not into state.json)
+            let with_v = ca_core::registry::with(facts, "validated", Value::Bool(validated));
+            res.result(cert, true, 0, "", Some(&with_v));
+            cert_ok(env, &s(cert, "id"), facts);
         }
         log.ok(&format!(
             "{node}/{service}: {} cert(s) active",

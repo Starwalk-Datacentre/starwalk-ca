@@ -13,6 +13,30 @@ use crate::paths::Paths;
 /// A secret string, zeroed when dropped.
 pub type Secret = Zeroizing<String>;
 
+/// The CA passphrase root handed down before dropping to the `ca` user (1.2.x:
+/// a pipe on `CA_PASS_FD`), or the one first read from `CA_PASS_FD`, which
+/// only one reader can drain. Zeroed by `forget` before the process ends.
+static HANDED: std::sync::Mutex<Option<Secret>> = std::sync::Mutex::new(None);
+
+/// Keep the passphrase for this run (see `HANDED`).
+pub fn hand_down(s: Secret) {
+    if let Ok(mut h) = HANDED.lock() {
+        *h = Some(s);
+    }
+}
+
+/// The handed-down passphrase, if any.
+pub fn handed() -> Option<Secret> {
+    HANDED.lock().ok().and_then(|h| h.clone())
+}
+
+/// Zero and drop the handed-down passphrase.
+pub fn forget() {
+    if let Ok(mut h) = HANDED.lock() {
+        *h = None;
+    }
+}
+
 /// `read_secret`: the first line of a file, without its newline. None if the
 /// file can't be read or is empty. Bash's `read` drops NUL bytes; so does this.
 pub fn read_secret(path: &Path) -> Option<Secret> {
@@ -31,15 +55,20 @@ pub fn first_line(bytes: &[u8]) -> Option<Secret> {
     Some(Zeroizing::new(String::from_utf8_lossy(&clean).into_owned()))
 }
 
-/// `core_ca_passphrase`: the CA key passphrase, from (in order) `$CA_PASS_FD`,
+/// `core_ca_passphrase`: the CA key passphrase, from (in order) what root
+/// handed down (`hand_down`), `$CA_PASS_FD`,
 /// `$CREDENTIALS_DIRECTORY/ca-pass` (inside ca-renew.service), `CA_PASS_FILE`,
 /// and, for root, the sealed systemd credential.
 pub fn ca_passphrase(paths: &Paths, conf: &Config, out: &Out) -> Option<Secret> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(s) = handed() {
+        return Some(s);
+    }
     if let Some(fd) = env("CA_PASS_FD")
         && fd.bytes().all(|b| b.is_ascii_digit())
         && let Some(s) = read_secret(Path::new(&format!("/dev/fd/{fd}")))
     {
+        hand_down(s.clone());
         return Some(s);
     }
     if let Some(dir) = env("CREDENTIALS_DIRECTORY")

@@ -1,0 +1,75 @@
+#!/usr/bin/env bats
+# tests/rust/sealed-as-root.bats — root on an FHS install whose CA passphrase is
+# sealed with systemd-creds (what install.sh sets up): the commands that sign drop
+# to the ca user and must still sign, and so must the 'ca renew' each re-issue
+# starts (cert revoke, profile apply --renew).
+#
+# 1.2.x re-executes itself under setpriv and passes the decrypted passphrase on a
+# descriptor; 2.0 drops privileges in-process, so root decrypts it first and keeps
+# it in memory (crates/ca-cli/src/gate.rs), and hands each child its own pipe.
+#
+# Needs root, a 'ca' system user and systemd-creds, and opens the directories up
+# to the test (and the binary) for the ca user, so it runs only when asked:
+#   sudo env CA_ROOT_TESTS=1 CA_BIN=<test build of ca> bats tests/rust/sealed-as-root.bats
+# (CI job 'bats' runs it on its throwaway VM.)
+
+load ../unit/helpers
+
+setup() {
+  [[ "${CA_ROOT_TESTS:-}" == 1 ]] || skip "set CA_ROOT_TESTS=1 (and run as root) to run these"
+  [[ "$(id -u)" == 0 ]] || { echo "run as root" >&2; return 1; }
+  id ca >/dev/null || { echo "needs a 'ca' system user" >&2; return 1; }
+  command -v systemd-creds >/dev/null || { echo "needs systemd-creds" >&2; return 1; }
+
+  # a CA with two issued certs, made in the single-directory layout as the suites make it
+  setup_ca_home
+  seed_nodes outreach-01 app-01
+  make_pki
+  setup_fake_nodes 10.0.0.1 10.0.0.2
+  agent_nodes
+  "$CA" profile new app-standard --from default --lifetime 7d --renew-before 2h --yes -q
+  "$CA" cert add c1 --node app-01 --service nginx --type server --san c1.test -q
+  "$CA" cert add c2 --node app-01 --service nginx --type server --san c2.test -q
+  "$CA" renew --all -q
+
+  # …then moved to the FHS layout, its passphrase sealed and no longer in a file
+  T="$BATS_TEST_TMPDIR/fhs"; E="$T/etc/ca"; V="$T/var/lib/ca"; R="$T/run/ca"
+  mkdir -p "$E/credstore" "$V" "$R"
+  grep -v '^CA_PASS_FILE=' "$CA_HOME/config/ca.conf" | sed "s#$CA_HOME/issued#$V/issued#" > "$E/ca.conf"
+  echo 'CA_PASS_STORE="systemd-creds"' >> "$E/ca.conf"
+  cp -a "$CA_HOME/issued" "$V/issued"
+  cp -a "$CA_HOME/config/templates" "$E/templates"
+  cp "$CA_HOME/config/nodes.json" "$V/registry.json"
+  cp "$CA_HOME/config/state.json" "$V/state.json"
+  [[ ! -f "$CA_HOME/config/known_hosts" ]] || cp "$CA_HOME/config/known_hosts" "$V/known_hosts"
+  systemd-creds encrypt --name=ca-pass - "$E/credstore/ca-pass.cred" < "$PKI/pass" 2>/dev/null
+  chown -R ca: "$V" "$R" "$PKI" "$FAKE"
+  chmod -R a+rX "$E"; chmod 600 "$E/credstore/ca-pass.cred"
+  local d
+  for d in "$BATS_TEST_TMPDIR" "$REPO_ROOT" "$(dirname "$CA")"; do
+    while [[ "$d" != / ]]; do chmod o+x "$d"; d="$(dirname "$d")"; done
+  done
+  FHS=(env -u CA_HOME CA_ETC_DIR="$E" CA_STATE_DIR="$V" CA_RUN_DIR="$R" CA_CREDSTORE="$E/credstore/ca-pass.cred")
+}
+
+@test "root: ca renew signs with the sealed passphrase, as the ca user" {
+  run --separate-stderr "${FHS[@]}" "$CA" renew --cert c1 --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.renewed' <<< "$output")" = 1 ]
+  [ "$(stat -c %U "$V/state.json")" = ca ]
+}
+
+@test "root: profile apply --renew hands the passphrase to every 'ca renew' it starts" {
+  run --separate-stderr "${FHS[@]}" "$CA" profile apply app-standard --cert c1 --cert c2 --renew --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.renewed, .failed]' <<< "$output")" = '[2,0]' ]
+  [ "$(jq -r '[.certs.c1.profile, .certs.c2.profile] | join(" ")' "$V/state.json")" = "app-standard app-standard" ]
+}
+
+@test "root: cert revoke re-issues with the sealed passphrase" {
+  old="$(jq -r '.certs.c1.serial' "$V/state.json")"
+  run --separate-stderr "${FHS[@]}" "$CA" cert revoke c1 --yes --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.replaced' <<< "$output")" = true ]
+  [ "$(jq -r '.certs.c1.serial' "$V/state.json")" != "$old" ]
+}

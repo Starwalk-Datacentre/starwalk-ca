@@ -19,6 +19,7 @@ mod routew;
 mod service;
 mod status;
 mod templates;
+mod trust;
 
 use ca_core::json::{self, Value};
 use ca_core::registry::Registry;
@@ -49,6 +50,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "audit" => audit::audit(ctx, p),
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx),
+        "trust push" => trust::push(ctx, spec, p),
         "pki use-intermediate" => pki::use_intermediate(ctx, p),
         "pki root export" => pki::root_export(ctx, spec, p),
         "init" => init::init(ctx, spec, p),
@@ -61,6 +63,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "service rm" => service::rm(ctx, p),
         "cert add" => certw::add(ctx, p),
         "cert rm" => certw::rm(ctx, p),
+        "cert revoke" => certw::revoke(ctx, p),
         "cert enable" => certw::set_enabled(ctx, p, true),
         "cert disable" => certw::set_enabled(ctx, p, false),
         "route add" => routew::add(ctx, p),
@@ -80,6 +83,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "node bundle" => nodeops::bundle(ctx),
         "node upgrade" => nodeops::upgrade(ctx, spec, p),
         "notify show" => notify::show(ctx),
+        "notify test" => notify::test(ctx, p),
         "renew" => crate::renew::renew(ctx, spec, p),
         _ => return None,
     };
@@ -103,6 +107,59 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
 }
 
 pub(crate) use service::service_json;
+
+/// `"$CA_CODE_DIR/ca" renew --cert <id> [-q] >&2`: this same binary, its
+/// output on our stderr (`cert revoke`, `profile apply --renew`). A passphrase
+/// root handed down goes to it on a pipe of its own (`CA_PASS_FD`), as 1.2.x
+/// gave each such `ca renew` its own copy.
+pub(crate) fn renew_child(ctx: &Ctx, id: &str) -> i32 {
+    use std::io::Write as _;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let Ok(exe) = std::env::current_exe() else {
+        return i32::from(exit::FAIL);
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["renew", "--cert", id]);
+    if ctx.out.quiet {
+        cmd.arg("-q");
+    }
+    for (k, v) in &ctx.child_env {
+        cmd.env(k, v);
+    }
+    if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+        cmd.stdout(std::process::Stdio::from(fd));
+    }
+    // (read the pipe we may have been given once, so every child gets a copy)
+    let pass = ca_core::secret::handed().or_else(|| {
+        let fd = std::env::var("CA_PASS_FD").ok()?;
+        if !fd.bytes().all(|b| b.is_ascii_digit()) || fd.is_empty() {
+            return None;
+        }
+        let s = ca_core::secret::read_secret(std::path::Path::new(&format!("/dev/fd/{fd}")))?;
+        ca_core::secret::hand_down(s.clone());
+        Some(s)
+    });
+    // the read end stays open (and inherited) until the child has started
+    let mut _pipe_read = None;
+    if let Some(pass) = pass
+        && let Ok((r, w)) = rustix::pipe::pipe()
+    {
+        let mut w = std::fs::File::from(w);
+        let line = zeroize::Zeroizing::new(format!("{}\n", pass.as_str()));
+        if w.write_all(line.as_bytes()).is_ok() {
+            drop(w);
+            cmd.env("CA_PASS_FD", r.as_raw_fd().to_string());
+            _pipe_read = Some(r);
+        }
+    }
+    let code = cmd
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+        .unwrap_or(i32::from(exit::FAIL));
+    drop(_pipe_read);
+    code
+}
 
 /// `shred -u`
 pub(crate) fn shred_file(p: &std::path::Path) {

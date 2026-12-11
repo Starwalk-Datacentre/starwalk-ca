@@ -19,7 +19,7 @@ use ca_core::paths::Paths;
 use ca_core::state::{self, State};
 use ca_core::time::{Utc, now, parse_iso};
 
-const ALL_EVENTS: &[&str] = &[
+pub(crate) const ALL_EVENTS: &[&str] = &[
     "renew_failed",
     "renew_recovered",
     "expiring_soon",
