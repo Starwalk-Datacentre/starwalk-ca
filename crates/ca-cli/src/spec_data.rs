@@ -30,6 +30,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         opts: &[
             OptSpec { flag: "--output", kind: Kind::Str, required: true, var: "OUTPUT", help: "Archive to write ('-' for stdout)", default: "" },
             OptSpec { flag: "--passphrase-file", kind: Kind::Str, required: false, var: "PASS_FILE", help: "File with the backup passphrase (otherwise prompted twice)", default: "" },
+            OptSpec { flag: "--format", kind: Kind::Str, required: false, var: "FORMAT", help: "v2 (the default: authenticated, AES-256-GCM) or legacy (what 1.2.x reads, for a rollback)", default: "v2" },
         ],
         examples: &[
             "sudo ca backup --output /root/ca-{yyyymmdd}.cabackup",

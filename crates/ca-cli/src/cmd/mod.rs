@@ -3,6 +3,7 @@
 //! golden recordings in tests/golden/expected/ hold them to it.
 
 mod audit;
+mod backup;
 mod certw;
 mod ha;
 mod init;
@@ -47,6 +48,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "pki use-intermediate" => pki::use_intermediate(ctx, p),
         "pki root export" => pki::root_export(ctx, spec, p),
         "init" => init::init(ctx, spec, p),
+        "backup" => backup::backup(ctx, p),
+        "restore" => backup::restore(ctx, p),
         "ha status" => ha::ha_status(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),

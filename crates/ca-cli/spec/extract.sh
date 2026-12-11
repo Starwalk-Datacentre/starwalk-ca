@@ -45,9 +45,12 @@ dump_spec() {
     source "$ROOT/lib/core.sh"; source "$ROOT/lib/cli.sh"
     # shellcheck source=/dev/null
     source "$ROOT/commands/$noun.sh"
+    # shellcheck source=additions.sh
+    source "$ROOT/crates/ca-cli/spec/additions.sh"
     runtime_stubs
     cli_parse() {
       local i
+      spec_additions "$CLI_CMD"
       printf '    CommandSpec {\n'
       printf '        path: %s,\n' "$(rs "$CLI_CMD")"
       printf '        desc: %s,\n' "$(rs "$CLI_DESC")"
