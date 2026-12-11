@@ -3,6 +3,8 @@
 //!
 //! - [`known_hosts`]: the managed known_hosts (pins), shared with 1.2.x.
 //! - [`client`]: connections, commands, scp uploads and key scans.
+//! - [`conn`]: what `ca` holds: a connection (or, in test builds, a fake).
 
 pub mod client;
+pub mod conn;
 pub mod known_hosts;

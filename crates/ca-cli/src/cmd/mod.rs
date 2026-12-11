@@ -71,12 +71,16 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "profile apply" => profilew::apply(ctx, p),
         "node rm" => nodew::rm(ctx, p),
         "notify show" => notify::show(ctx),
+        "renew" => crate::renew::renew(ctx, spec, p),
         _ => return None,
     };
     Some(match r {
         Ok(code) => code,
         Err(f) if f.code == NOT_PORTED => {
             ctx.not_ported = true;
+            if let Some(code) = crate::fallback() {
+                return Some(code);
+            }
             ctx.out.err(&f.msg);
             exit::USAGE
         }
@@ -87,6 +91,23 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
             f.code
         }
     })
+}
+
+pub(crate) use service::service_json;
+
+/// `shred -u`
+pub(crate) fn shred_file(p: &std::path::Path) {
+    pki::shred(p);
+}
+
+/// `renew_classify` for the renewal engine's expiry notices.
+pub(crate) fn classify_certs(certs: &[Value], st: &State, tpl: &Templates, now: i64) -> Vec<Value> {
+    classify(certs, st, tpl, now)
+}
+
+/// `report_metrics_write`: when `CA_METRICS_FILE` is set.
+pub(crate) fn write_metrics_file(ctx: &Ctx, conf: &ca_core::conf::Config) {
+    status::write_metrics_file(ctx, conf);
 }
 
 /// Marks a `not_ported` failure (exit 64; not recorded in the audit log).

@@ -17,3 +17,8 @@ zeroize.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# CA_SSH_TEST_BACKEND=<fake ssh>: connections run a program instead (src/conn.rs).
+# For test builds only; release builds never enable it.
+test-backend = []
