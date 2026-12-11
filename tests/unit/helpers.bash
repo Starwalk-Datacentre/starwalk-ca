@@ -120,6 +120,8 @@ if [[ -f "$FAKE/flaky.$target" ]]; then
   n="$(cat "$FAKE/flaky.$target")"
   if (( n > 0 )); then echo $((n - 1)) > "$FAKE/flaky.$target"; echo "ssh: connection reset by peer" >&2; exit 255; fi
 fi
+# a legacy (pre-agent) node: a plain shell login, run here
+if [[ -f "$FAKE/legacy.$target" ]]; then exec bash -c "$cmd"; fi
 if [[ "$target" == standby.test ]]; then
   # the standby: with the HA key the command is replaced by `ca ha recv` (sshd's forced command),
   # with any other key it is a plain root login (the bootstrap)
@@ -145,9 +147,30 @@ if [[ -f "$FAKE/skew.$target" ]]; then
 fi
 exec "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
 SSH
+  cat > "$FAKE/bin/scp" <<'SCP'
+#!/bin/bash
+# fake scp: the last two arguments are <file> and <user@host:path>; the path is local
+src="${*: -2:1}" dst="${*: -1}"
+target="${dst%%:*}"; target="${target#*@}"
+if [[ -f "$FAKE/down.$target" ]]; then echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255; fi
+cp -- "$src" "${dst#*:}"
+SCP
   cat > "$FAKE/bin/step" <<'STEP'
 #!/bin/bash
-# fake step: only `certificate sign <csr> <cert> <key> [--bundle] ...`
+# fake step: `certificate sign <csr> <cert> <key> [--bundle] ...` and, for legacy nodes,
+# `certificate create <cn> <cert> <key> --ca <c> --ca-key <k> [--san ...] [--bundle] ...` (EC P-256)
+if [[ "$1 $2" == "certificate create" ]]; then
+  cn="$3" cert="$4" key="$5"; shift 5; ca="" cakey="" bundle=false
+  while (( $# )); do
+    case "$1" in --ca) ca="$2"; shift ;; --ca-key) cakey="$2"; shift ;; --bundle) bundle=true ;;
+                 --san|--template|--not-after|--kty|--curve|--size) shift ;; esac; shift
+  done
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key" 2>/dev/null || exit 1
+  openssl req -new -key "$key" -subj "/CN=$cn" 2>/dev/null \
+    | openssl x509 -req -CA "$ca" -CAkey "$cakey" -set_serial "$RANDOM$RANDOM" -days 7 -out "$cert" 2>/dev/null || exit 1
+  if [[ "$bundle" == true ]]; then cat "$ca" >> "$cert"; fi
+  exit 0
+fi
 [[ "$1 $2" == "certificate sign" ]] || { echo "fake step: unsupported: $*" >&2; exit 2; }
 csr="$3" cert="$4" key="$5"; shift 5; bundle=false
 while (( $# )); do case "$1" in --bundle) bundle=true ;; --template|--not-after) shift ;; esac; shift; done
@@ -155,12 +178,18 @@ openssl x509 -req -in "$csr" -CA "$cert" -CAkey "$key" -set_serial "$RANDOM$RAND
 [[ "$bundle" == true ]] && cat "$cert"
 exit 0
 STEP
-  chmod +x "$FAKE/bin/ssh" "$FAKE/bin/step"
+  chmod +x "$FAKE/bin/ssh" "$FAKE/bin/scp" "$FAKE/bin/step"
   mkdir -p "$FAKE/stbbin"
   printf '#!/bin/bash\nexec "%s/ca" "$@"\n' "$REPO_ROOT" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
   # the Rust ca (test build) calls the fake ssh the way lib/ssh.sh calls ssh
   export CA_SSH_TEST_BACKEND="$FAKE/bin/ssh"
+}
+
+# legacy_nodes <ip>... — these fake nodes are pre-agent: ssh runs the command here, scp copies here
+legacy_nodes() {
+  local ip
+  for ip in "$@"; do touch "$FAKE/legacy.$ip"; done
 }
 
 # agent_nodes — mark every registry node as an agent node
