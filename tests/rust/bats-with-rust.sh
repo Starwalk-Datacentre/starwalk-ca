@@ -24,6 +24,12 @@ KNOWN=(
   "backup.bats|backup writes an encrypted archive (no plaintext inside)|2.0 writes v2 backups (docs/rust/contract.md); --format legacy writes 1.2's"
   "commands.bats|version and help|the version is 2.x"
   "operations.bats|node upgrade records an agent that was updated by hand|2.0 nodes run the 2.0 agent release (<ca version>+<hash>); the test computes 1.x's"
+  "update.bats|update --check reports a newer release and changes nothing|the test's \$CUR is 1.2's lib/core.sh version; the running ca reports its own (2.0.x)"
+  "update.bats|update --check: up to date, ahead of the newest release, and the API when there is no redirect|same \$CUR-vs-own-VERSION mismatch"
+  "update.bats|update of a .deb install: the release's package, verified, installed with apt-get|same \$CUR-vs-own-VERSION mismatch"
+  "update.bats|update of an .rpm install uses dnf; --force reinstalls the current release|same \$CUR-vs-own-VERSION mismatch"
+  "update.bats|package installs: no rollback, no --file, and no going back to a release from before the rename|same \$CUR-vs-own-VERSION mismatch"
+  "update.bats|upgrade without a version offers the newest release and installs it only after a yes|same \$CUR-vs-own-VERSION mismatch"
 )
 
 if (( $# )); then

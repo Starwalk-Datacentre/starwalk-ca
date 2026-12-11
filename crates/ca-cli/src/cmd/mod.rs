@@ -22,6 +22,7 @@ mod status;
 mod templates;
 mod trust;
 mod uninstall;
+mod upgrade;
 
 use ca_core::json::{self, Value};
 use ca_core::registry::Registry;
@@ -68,6 +69,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "ha adopt" => ha::adopt(ctx, p),
         "migrate" => migrate::migrate(ctx, spec, p),
         "uninstall" => uninstall::uninstall(ctx, p),
+        "upgrade" => upgrade::upgrade(ctx, spec, p),
+        "update" => upgrade::update(ctx, spec, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),
         "service set" => service::set(ctx, spec, p),
