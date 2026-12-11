@@ -66,7 +66,13 @@ impl Config {
 
     /// `core_load_config`: ca.conf, then ca.local.conf, then the defaults.
     pub fn load(paths: &Paths, warn: &dyn Fn(&str)) -> Result<Self, Fail> {
-        let mut c = Self::from_env();
+        Self::load_over(paths, warn, Self::from_env())
+    }
+
+    /// `core_load_config` on top of values a command set first (it overwrote the
+    /// environment's for those keys before loading).
+    pub fn load_over(paths: &Paths, warn: &dyn Fn(&str), base: Self) -> Result<Self, Fail> {
+        let mut c = base;
         if !paths.conf.is_file() {
             return Err(Fail::new(
                 exit::PRECOND,

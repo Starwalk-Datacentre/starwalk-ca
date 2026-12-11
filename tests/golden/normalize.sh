@@ -30,4 +30,4 @@ LC_ALL=C sed -E \
   -e 's/[0-9]+ MB free/<N> MB free/g' \
   -e 's/clock [+-][0-9]+s/clock <SKEW>s/g' \
   -e 's/clock within [0-9]+s/clock within <SKEW>s/g' \
-  -e 's/"(hours_left|days_left|left_h|clock_skew_s|duration_s|age_s)": ?-?[0-9]+/"\1":<N>/g'
+  -e 's/"(hours_left|days_left|left_h|clock_skew_s|duration_s|age_s|heartbeat_age_s)": ?-?[0-9]+/"\1":<N>/g'

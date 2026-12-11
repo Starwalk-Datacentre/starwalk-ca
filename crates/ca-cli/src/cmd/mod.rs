@@ -3,9 +3,15 @@
 //! golden recordings in tests/golden/expected/ hold them to it.
 
 mod audit;
+mod certw;
 mod ha;
 mod inventory;
+mod nodew;
+mod notify;
 mod pki;
+mod profilew;
+mod routew;
+mod service;
 mod status;
 mod templates;
 
@@ -38,10 +44,35 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx),
         "ha status" => ha::ha_status(ctx, p),
+        "service ls" => service::ls(ctx, p),
+        "service add" => service::add(ctx, p),
+        "service set" => service::set(ctx, spec, p),
+        "service rm" => service::rm(ctx, p),
+        "cert add" => certw::add(ctx, p),
+        "cert rm" => certw::rm(ctx, p),
+        "cert enable" => certw::set_enabled(ctx, p, true),
+        "cert disable" => certw::set_enabled(ctx, p, false),
+        "route add" => routew::add(ctx, p),
+        "route rm" => routew::rm(ctx, p),
+        "route member add" => routew::member(ctx, spec, p, true),
+        "route member rm" => routew::member(ctx, spec, p, false),
+        "route snippet" => routew::snippet(ctx, spec, p),
+        "profile new" => profilew::new(ctx, p),
+        "profile set" => profilew::set(ctx, p),
+        "profile rm" => profilew::drop(ctx, p, "remove"),
+        "profile reset" => profilew::reset(ctx, p),
+        "profile apply" => profilew::apply(ctx, p),
+        "node rm" => nodew::rm(ctx, p),
+        "notify show" => notify::show(ctx),
         _ => return None,
     };
     Some(match r {
         Ok(code) => code,
+        Err(f) if f.code == NOT_PORTED => {
+            ctx.not_ported = true;
+            ctx.out.err(&f.msg);
+            exit::USAGE
+        }
         Err(f) => {
             if !f.msg.is_empty() {
                 ctx.out.err(&f.msg);
@@ -51,10 +82,13 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
     })
 }
 
+/// Marks a `not_ported` failure (exit 64; not recorded in the audit log).
+const NOT_PORTED: u8 = 200;
+
 /// What a command that is not ported yet (or a flag of it) says.
 pub(crate) fn not_ported(what: &str) -> Fail {
     Fail::new(
-        exit::USAGE,
+        NOT_PORTED,
         format!(
             "'ca {what}' is not available in the Rust build of ca yet (v{VERSION}); use the Bash ca for it"
         ),
@@ -142,4 +176,76 @@ fn classify(certs: &[Value], st: &State, tpl: &Templates, now: i64) -> Vec<Value
             })
         })
         .collect()
+}
+
+/// How registry writes of this run are done.
+fn wopts<'a>(ctx: &'a Ctx, p: &Parsed) -> ca_core::registry::WriteOpts<'a> {
+    ca_core::registry::WriteOpts {
+        paths: &ctx.paths,
+        out: &ctx.out,
+        dry_run: p.dry_run,
+    }
+}
+
+/// `registry_require; registry_lock`, then the registry as it is under the lock.
+fn require_locked(ctx: &Ctx) -> Result<(Registry, ca_core::registry::RegLock), Fail> {
+    ca_core::registry::require(&ctx.paths)?;
+    let lock = ca_core::registry::lock(&ctx.paths)?;
+    Ok((ca_core::registry::require(&ctx.paths)?, lock))
+}
+
+/// `state_write` for this run.
+fn state_write(ctx: &Ctx, p: &Parsed, change: impl FnOnce(&mut Value)) {
+    ca_core::state::write(&ctx.paths, &ctx.out, p.dry_run, change);
+}
+
+/// `confirm`: --yes answers; without a terminal and without --yes, refuse.
+fn confirm(ctx: &Ctx, p: &Parsed, question: &str) -> Result<bool, Fail> {
+    use std::io::{BufRead, IsTerminal};
+    if p.yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(Fail::new(
+            exit::USAGE,
+            "Refusing to continue without confirmation: re-run with --yes".into(),
+        ));
+    }
+    ctx.out.stderr(&format!("  {question} [y/N] "));
+    let mut answer = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut answer);
+    let a = answer.trim_end_matches('\n');
+    Ok(matches!(
+        a,
+        "y" | "Y" | "yes" | "Yes" | "yEs" | "yeS" | "YEs" | "YeS" | "yES" | "YES"
+    ))
+}
+
+/// `die`
+fn die(code: u8, msg: impl Into<String>) -> Fail {
+    Fail::new(code, msg.into())
+}
+
+/// The command's usage error (`_cli_usage_error`).
+fn usage(ctx: &Ctx, spec: &CommandSpec, msg: &str) -> Fail {
+    let crate::spec::Stop::Exit(code) = crate::spec::usage_error(&ctx.out, spec, msg);
+    Fail::quiet(code)
+}
+
+/// The cert with this id (route-expanded), or die (`_cert_get`).
+fn cert_get(reg: &Registry, id: &str) -> Result<Value, Fail> {
+    reg.all_certs()
+        .into_iter()
+        .find(|c| json::get(c, "id").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| {
+            die(
+                exit::PRECOND,
+                format!("Cert '{id}' not found (see: ca cert ls)"),
+            )
+        })
+}
+
+/// `valid_cert_id`: also the file name on nodes.
+fn valid_cert_id(id: &str) -> bool {
+    ca_core::valid::name(id) && id != "root_ca" && !id.contains("..")
 }
