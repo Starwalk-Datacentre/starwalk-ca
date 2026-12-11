@@ -26,6 +26,8 @@ pub(crate) struct Ctx {
     pub opened: gate::Opened,
     /// environment for programs this run starts (`HOME` etc. after the drop)
     pub child_env: Vec<(String, String)>,
+    /// the command is not in the Rust build yet: nothing happened, nothing is audited
+    pub not_ported: bool,
 }
 
 impl Ctx {
@@ -76,6 +78,7 @@ fn main() -> ExitCode {
         paths: Paths::from_env(),
         opened: gate::Opened::default(),
         child_env: Vec::new(),
+        not_ported: false,
     };
     ExitCode::from(run(&mut ctx, &args))
 }
@@ -88,9 +91,64 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
     if let Err(code) = gate::gate(ctx, args) {
         return code;
     }
+    if let Some(code) = ha_guard(ctx, args) {
+        return code;
+    }
+    // commands that can change something are recorded with their exit code
+    let audit = ca_core::audit::wanted(args);
+    let code = dispatch(ctx, cmd, args);
+    if audit && !ctx.not_ported {
+        ca_core::audit::log(&ctx.paths, &ctx.out, code, args, None);
+    }
+    code
+}
+
+/// `ha_guard`: a standby (or fenced) control plane changes nothing.
+fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
+    if std::env::var_os("CA_HA_BYPASS").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let role = ca_core::ha::role(&ctx.paths);
+    if role != "standby" && role != "fenced" {
+        return None;
+    }
+    let cmd = args.first().map_or("", String::as_str);
+    let verb = args.get(1).map_or("", String::as_str);
+    const READ_VERBS: &[&str] = &[
+        "ls", "show", "list", "status", "doctor", "audit", "metrics", "snippet", "inspect", "help",
+        "version",
+    ];
+    match cmd {
+        "node" | "service" | "cert" | "route" | "trust" | "pki" | "profile" => {
+            if verb.is_empty()
+                || (READ_VERBS.contains(&verb) && !args.iter().any(|a| a == "--install"))
+            {
+                return None;
+            }
+        }
+        "renew" => {
+            if args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--dry-run" | "--help" | "-h"))
+            {
+                return None;
+            }
+            if role == "standby" && args.iter().any(|a| a == "--due") {
+                ctx.out.say("Standby control plane: renewals are the primary's job (promote with: ca ha promote)");
+                return Some(exit::OK);
+            }
+        }
+        _ => return None,
+    }
+    let f = ca_core::registry::ha_refuse(&ctx.paths, &role);
+    ctx.out.err(&f.msg);
+    Some(f.code)
+}
+
+fn dispatch(ctx: &mut Ctx, cmd: &str, args: &[String]) -> u8 {
     let rest = args.get(1..).unwrap_or(&[]);
     let removed = |old: &str, new: &str| format!("'ca {old}' was removed in 1.0 — use '{new}'");
-    match cmd.as_str() {
+    match cmd {
         c if NOUNS.contains(&c) => run_noun(ctx, c, rest),
         c if TOPS.contains(&c) => run_command(ctx, c, rest),
         "version" | "--version" | "-v" => {
@@ -211,7 +269,8 @@ fn run_command(ctx: &mut Ctx, path: &str, rest: &[String]) -> u8 {
     }
     let f = cmd::not_ported(path);
     ctx.out.err(&f.msg);
-    f.code
+    ctx.not_ported = true;
+    exit::USAGE
 }
 
 /// `ca completion bash|zsh`

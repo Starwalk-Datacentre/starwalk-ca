@@ -1,5 +1,5 @@
 //! The registry (`registry.json`, schema 2): desired state — nodes, routes and
-//! standalone certs. Reading only, for now; lib/registry.sh is the reference.
+//! standalone certs; lib/registry.sh is the reference.
 //!
 //! A route expands into certs (one client cert per outreach member, one server
 //! cert per app member); `all_certs` is the one place that expansion happens,
@@ -8,8 +8,61 @@
 use serde_json::{Map, Value, json};
 
 use crate::json::{alt, get, tostring, truthy};
+use crate::out::Out;
 use crate::paths::Paths;
+use crate::store::{self, Lock, LockError};
 use crate::{Fail, VERSION, exit};
+
+/// The registry lock, held (`registry_lock`).
+#[derive(Debug)]
+pub struct RegLock(#[allow(dead_code)] Lock);
+
+/// `registry_lock`: wait up to 30 s for other ca processes (Bash ones too).
+pub fn lock(paths: &Paths) -> Result<RegLock, Fail> {
+    match Lock::acquire(&paths.registry_lock, std::time::Duration::from_secs(30)) {
+        Ok(l) => Ok(RegLock(l)),
+        Err(LockError::Busy) => Err(Fail::new(
+            exit::PRECOND,
+            "Registry is locked by another ca process (waited 30s)".into(),
+        )),
+        Err(LockError::Open(e)) => Err(Fail::new(
+            exit::PRECOND,
+            format!(
+                "Cannot open the registry lock {}: {e}",
+                paths.registry_lock.display()
+            ),
+        )),
+    }
+}
+
+/// How a write is done: where, what to print, and whether only to show it.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOpts<'a> {
+    pub paths: &'a Paths,
+    pub out: &'a Out,
+    pub dry_run: bool,
+}
+
+/// `ha_refuse`: a standby or fenced control plane changes nothing.
+pub fn ha_refuse(paths: &Paths, role: &str) -> Fail {
+    if role == "fenced" {
+        return Fail::new(
+            exit::PRECOND,
+            format!(
+                "This control plane was fenced: a newer one took over (epoch {} is out of date). It changes nothing. Re-adopt it as a standby from the new primary: ca ha standby add --host <this host> --force",
+                tostring(&crate::ha::registry_epoch(paths))
+            ),
+        );
+    }
+    let rj = crate::ha::role_json(paths);
+    let primary = crate::json::get_or(&rj, "primary_host", "the primary");
+    Fail::new(
+        exit::PRECOND,
+        format!(
+            "This control plane is a standby of {primary} — it changes nothing. Make the change on the primary, or take over: ca ha promote"
+        ),
+    )
+}
 
 /// A loaded, schema-2 registry.
 #[derive(Debug, Clone)]
@@ -63,6 +116,63 @@ pub fn require(paths: &Paths) -> Result<Registry, Fail> {
 }
 
 impl Registry {
+    /// `registry_write`: replace the registry with `new` — atomically, keeping
+    /// `registry.json.bak`, under the lock (taken here if `held` is None). With
+    /// `--dry-run` only the change is shown, as `diff -u` of the sorted JSON.
+    pub fn write(
+        &mut self,
+        w: &WriteOpts<'_>,
+        held: Option<&RegLock>,
+        new: Value,
+    ) -> Result<(), Fail> {
+        if std::env::var_os("CA_HA_BYPASS").is_none_or(|v| v.is_empty()) {
+            let role = crate::ha::role(w.paths);
+            if role == "standby" || role == "fenced" {
+                return Err(ha_refuse(w.paths, &role));
+            }
+        }
+        let _own = match held {
+            Some(_) => None,
+            None => Some(lock(w.paths)?),
+        };
+        let failed = || {
+            Fail::new(
+                exit::FAIL,
+                "Registry update failed — registry left unchanged".into(),
+            )
+        };
+        if !new.is_object() {
+            return Err(failed());
+        }
+        if w.dry_run {
+            w.out.say("[dry-run] registry change:");
+            let d = crate::diff::unified(
+                &crate::json::pretty_sorted(&self.doc),
+                &crate::json::pretty_sorted(&new),
+                "nodes.json",
+                "nodes.json (proposed)",
+            );
+            let indented: String = d.lines().map(|l| format!("    {l}\n")).collect();
+            w.out.stderr(&indented);
+            return Ok(());
+        }
+        let reg = &w.paths.registry;
+        let tmp = store::stage(reg, ".registry.json.", crate::json::pretty(&new).as_bytes())
+            .map_err(|_| failed())?;
+        if store::is_root() {
+            store::chown_like(&tmp, reg);
+        }
+        let mut bak = reg.as_os_str().to_owned();
+        bak.push(".bak");
+        let _ = store::backup_copy(reg, std::path::Path::new(&bak));
+        std::fs::rename(&tmp, reg).map_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            failed()
+        })?;
+        self.doc = new;
+        Ok(())
+    }
+
     pub fn nodes(&self) -> &[Value] {
         items(&self.doc, "nodes")
     }

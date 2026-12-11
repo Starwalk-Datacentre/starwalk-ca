@@ -1,11 +1,13 @@
 //! Observed state (`state.json`, lib/state.sh): what renewals and node checks
-//! actually saw. Read-only here. A missing or unreadable file, or one without
+//! actually saw. A missing or unreadable file, or one without
 //! `schema: 1`, reads as the empty state — losing it loses history, never config.
 
 use serde_json::{Value, json};
 
 use crate::json::get;
+use crate::out::Out;
 use crate::paths::Paths;
+use crate::store::{self, Lock};
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -50,5 +52,60 @@ impl State {
 
     pub fn get(&self, key: &str) -> Value {
         get(&self.doc, key).cloned().unwrap_or(Value::Null)
+    }
+}
+
+/// `state_write`: change state.json under its own lock, atomically. Never fails
+/// the caller: a problem is reported as a warning. Does nothing under
+/// `--dry-run`, and on a standby or fenced control plane.
+pub fn write(paths: &Paths, out: &Out, dry_run: bool, change: impl FnOnce(&mut Value)) {
+    if dry_run {
+        return;
+    }
+    if std::env::var_os("CA_HA_BYPASS").is_none_or(|v| v.is_empty()) {
+        let role = crate::ha::role(paths);
+        if role == "standby" || role == "fenced" {
+            return;
+        }
+    }
+    let Ok(_lock) = Lock::acquire(&paths.state_lock, std::time::Duration::from_secs(30)) else {
+        out.warn(&format!(
+            "state: could not lock {} — result not recorded",
+            paths.state_lock.display()
+        ));
+        return;
+    };
+    let mut doc = State::load(paths).doc;
+    change(&mut doc);
+    let ok_schema = get(&doc, "schema").is_some_and(|s| crate::json::eq(s, &json!(1)));
+    let text = format!("{}\n", crate::json::compact(&doc));
+    let staged = if ok_schema {
+        store::stage(&paths.state_file, ".state.json.", text.as_bytes()).ok()
+    } else {
+        None
+    };
+    let Some(tmp) = staged else {
+        out.warn(&format!(
+            "state: update failed — {} left unchanged",
+            paths.state_file.display()
+        ));
+        return;
+    };
+    if store::is_root() && !store::chown_like(&tmp, &paths.state_file) {
+        store::chown_like(&tmp, &paths.registry);
+    }
+    if std::fs::rename(&tmp, &paths.state_file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        out.warn(&format!(
+            "state: update failed — {} left unchanged",
+            paths.state_file.display()
+        ));
+    }
+}
+
+/// `.certs[$id]` removed (`del(.certs[$id])`).
+pub fn forget_cert(doc: &mut Value, id: &str) {
+    if let Some(c) = doc.get_mut("certs").and_then(Value::as_object_mut) {
+        c.shift_remove(id);
     }
 }
