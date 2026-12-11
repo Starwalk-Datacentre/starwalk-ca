@@ -86,7 +86,7 @@ pub(crate) fn mask(d: &str) -> String {
 }
 
 /// `NOTIFY_URL_RE`: `^(text\+)?https?://[A-Za-z0-9._~:/?&=%#@+,;-]+$`
-fn url_ok(d: &str) -> bool {
+pub(crate) fn url_ok(d: &str) -> bool {
     let rest = d.strip_prefix("text+").unwrap_or(d);
     let rest = rest
         .strip_prefix("https://")

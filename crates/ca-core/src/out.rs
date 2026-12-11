@@ -29,6 +29,8 @@ pub struct Out {
     pub json: bool,
     pub color: ColorMode,
     colors: bool,
+    /// prints nothing at all (`2>/dev/null` around a helper)
+    mute: bool,
 }
 
 impl Default for Out {
@@ -38,6 +40,7 @@ impl Default for Out {
             json: false,
             color: ColorMode::Auto,
             colors: false,
+            mute: false,
         };
         o.init_colors();
         o
@@ -52,6 +55,15 @@ impl Out {
             ColorMode::Never => false,
             ColorMode::Auto => std::io::stdout().is_terminal() && !no_color && !self.json,
         };
+    }
+
+    /// The same settings, printing nothing.
+    #[must_use]
+    pub fn muted(&self) -> Self {
+        Self {
+            mute: true,
+            ..self.clone()
+        }
     }
 
     fn c(&self, code: &'static str) -> &'static str {
@@ -81,7 +93,7 @@ impl Out {
 
     /// Progress text, unless `--quiet`: stdout, or stderr in JSON mode.
     pub fn say(&self, line: &str) {
-        if self.quiet {
+        if self.quiet || self.mute {
             return;
         }
         if self.json {
@@ -100,6 +112,9 @@ impl Out {
     }
 
     pub fn warn(&self, msg: &str) {
+        if self.mute {
+            return;
+        }
         let _ = writeln!(
             std::io::stderr().lock(),
             "{}[!]{} {msg}",
@@ -109,6 +124,9 @@ impl Out {
     }
 
     pub fn err(&self, msg: &str) {
+        if self.mute {
+            return;
+        }
         let _ = writeln!(
             std::io::stderr().lock(),
             "{}[✗]{} {msg}",
@@ -119,6 +137,9 @@ impl Out {
 
     /// Raw text to stderr (continuation lines of an error).
     pub fn stderr(&self, text: &str) {
+        if self.mute {
+            return;
+        }
         let _ = std::io::stderr().lock().write_all(text.as_bytes());
     }
 
@@ -136,6 +157,9 @@ impl Out {
     /// Raw text to the command's real output (stdout). In JSON mode this is
     /// the JSON document; otherwise plain output such as help or a table.
     pub fn stdout(&self, text: &str) {
+        if self.mute {
+            return;
+        }
         let _ = std::io::stdout().lock().write_all(text.as_bytes());
     }
 }
