@@ -1,0 +1,7 @@
+$ ca ha status
+[exit 0]
+── stdout
+
+  HA:        standalone (no standby) — add one: sudo ca ha standby add --host <standby>
+
+── stderr

@@ -1,0 +1,5 @@
+$ ca add-node
+[exit 64]
+── stdout
+── stderr
+[✗] 'ca add-node' was removed in 1.0 — use 'ca node add'

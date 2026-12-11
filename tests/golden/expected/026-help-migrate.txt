@@ -1,0 +1,26 @@
+$ ca migrate --help
+[exit 0]
+── stdout
+
+Usage:
+  ca migrate [flags]
+
+  Move a v0.1/0.2 install into the FHS layout (--layout), or upgrade the registry schema (--registry).
+
+Flags:
+  --layout                           Move /opt/ca into /etc/ca + /var/lib/ca and switch cron to ca-renew.timer
+  --registry                         Upgrade the registry to schema 2 (backup kept)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca migrate --layout --dry-run
+  sudo ca migrate --layout --yes
+  sudo ca migrate --registry --dry-run
+
+── stderr

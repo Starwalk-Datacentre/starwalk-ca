@@ -1,0 +1,18 @@
+$ ca ha status --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha status [flags]
+
+  Role, epoch, and how the primary and standby are doing.
+
+Flags:
+  --live                             Ask the standby now (primary only)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

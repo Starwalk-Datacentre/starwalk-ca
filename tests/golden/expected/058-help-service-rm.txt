@@ -1,0 +1,21 @@
+$ ca service rm --help
+[exit 0]
+── stdout
+
+Usage:
+  ca service rm [service] [flags]
+
+  Remove a service from a node (refused while certs or routes use it).
+
+Flags:
+  --service <name>  (required)       Service name
+  --node <name>  (required)          Node the service runs on
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

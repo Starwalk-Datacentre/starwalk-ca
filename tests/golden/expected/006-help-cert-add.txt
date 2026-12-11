@@ -1,0 +1,30 @@
+$ ca cert add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca cert add [id] [flags]
+
+  Add a cert for a service; 'ca renew --cert <id>' issues and activates it.
+
+Flags:
+  --id <name>  (required)            Cert id; also the file name on the node (<id>.crt / <id>.key)
+  --node <name>  (required)          Node the cert is installed on
+  --service <name>  (required)       Service on that node that uses it
+  --type <str>  (required)           server | client | both
+  --san <list…>                    Subject alternative name — IP or hostname (repeatable; default: the CN)
+  --cn <host>                        Common name (default: first hostname SAN, else the id)
+  --profile <name>                   Cert profile
+  --peer <list…>                   Node that verifies this cert (informational, repeatable)
+  --group <name>                     Rolling group: members on different nodes renew one node at a time; the first failure halts the rest
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca cert add grafana --node app-01 --service nginx --type server --san grafana.internal --san 192.168.1.50
+
+── stderr

@@ -1,0 +1,31 @@
+$ ca ha standby add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha standby add [flags]
+
+  Enroll a standby control plane that receives everything and can take over.
+
+Flags:
+  --host <host>  (required)          The standby (the same ca release must be installed there; no 'ca init')
+  --port <port>                      SSH port of the standby
+  --user <user>                      Account for the one-time bootstrap login (needs root rights)
+  --pass-file <str>                  File with that account's password (or SSHPASS, or a prompt)
+  --identity <str>                   Private key for the bootstrap login instead of a password
+  --host-key-fp <str>                Expected host key fingerprint (SHA256:...) — skips the prompt
+  --primary-addr <host>              Address of THIS host as the standby should reach it (default: first local address)
+  --primary-port <port>              SSH port of this host
+  --force                            The standby already holds a CA: back it up and overwrite it
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca ha standby add --host ca2.example.com --identity /root/.ssh/id_ed25519
+
+── stderr

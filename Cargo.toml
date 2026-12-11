@@ -1,0 +1,49 @@
+# StarWalk CA 2.0 — the Rust rewrite (see docs/rust/contract.md).
+# The Bash implementation (ca, lib/, commands/, node/) stays the shipped product
+# until the Rust one passes the full compatibility suite.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.0.0-dev"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/Starwalk-Datacentre/starwalk-ca"
+publish = false
+
+[workspace.dependencies]
+ca-core = { path = "crates/ca-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# A panic in the control plane aborts a run half way; errors are values here.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stderr = "warn"
+indexing_slicing = "warn"
+# Secrets and node replies are handled as bytes and strings: no silent truncation.
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# abort, not unwind: nothing half-done is ever resumed after a bug, the OS
+# releases locks, and decrypted keys only ever lived in this process's memory.
+panic = "abort"
+debug = false
+incremental = false

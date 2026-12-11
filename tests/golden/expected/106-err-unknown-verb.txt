@@ -1,0 +1,19 @@
+$ ca node frobnicate
+[exit 64]
+── stdout
+── stderr
+[✗] Unknown command: ca node frobnicate
+
+Usage:
+  ca node add <name> --ip <ip> --port <bootstrap-port> --user <bootstrap-user> [flags]
+  ca node rm <name> [--purge] [--with-routes]
+  ca node ls
+  ca node show <name>
+  ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]
+  ca node pin --all
+  ca node set <name> [--ip <ip>] [--ssh-port <port>]   the node moved (new address or ssh port)
+  ca node upgrade <name> | --all
+  ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update
+
+Run 'ca node <verb> --help' for flags.
+

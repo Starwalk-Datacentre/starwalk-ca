@@ -1,0 +1,25 @@
+$ ca node upgrade --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node upgrade [name] [flags]
+
+  Install the node agent on legacy nodes (retiring their broad sudo rules), or update it.
+
+Flags:
+  --name <name>                      Node to upgrade
+  --all                              Every enrolled node
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node upgrade app-01
+  ca node upgrade --all --yes
+
+── stderr

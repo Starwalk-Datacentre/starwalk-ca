@@ -1,0 +1,25 @@
+[package]
+name = "ca-agent"
+description = "The StarWalk CA node agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Two binaries on purpose: the agent runs as the unprivileged cert user, and
+# only the tiny ca-agent-priv runs as root (through one fixed sudo rule).
+[[bin]]
+name = "ca-agent"
+path = "src/main.rs"
+
+[[bin]]
+name = "ca-agent-priv"
+path = "src/bin/priv.rs"
+
+[dependencies]
+ca-core.workspace = true
+
+[lints]
+workspace = true

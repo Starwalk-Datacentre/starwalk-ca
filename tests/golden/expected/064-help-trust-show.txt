@@ -1,0 +1,17 @@
+$ ca trust show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca trust show [flags]
+
+  List the certificates in the trust bundle that nodes verify against.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

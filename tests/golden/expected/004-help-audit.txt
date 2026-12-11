@@ -1,0 +1,27 @@
+$ ca audit --help
+[exit 0]
+── stdout
+
+Usage:
+  ca audit [flags]
+
+  Show the audit log: who ran which changing command, and the result.
+
+Flags:
+  --tail <int>                       Last N entries
+  --since <str>                      Only entries at or after this time (e.g. 2026-11-16 or <TS>)
+  --verb <str>                       Only this verb (e.g. 'renew', 'node add')
+  --user <str>                       Only this user
+  --failed                           Only commands that failed
+  --all                              Include the rotated files (audit.jsonl.1 …)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca audit --tail 10
+  ca audit --verb 'node add' --since 2026-11-01 --json
+
+── stderr

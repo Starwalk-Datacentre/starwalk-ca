@@ -1,0 +1,27 @@
+$ ca restore --help
+[exit 0]
+── stdout
+
+Usage:
+  ca restore [flags]
+
+  Restore a CA from an encrypted 'ca backup' archive (run as root).
+
+Flags:
+  --input <str>  (required)          Archive to read ('-' for stdin)
+  --passphrase-file <str>            File with the backup passphrase (otherwise prompted)
+  --verify-only                      Decrypt and check the archive; change nothing
+  --force                            Replace an existing CA (moved aside, not deleted)
+  --no-timer                         Do not enable ca-renew.timer
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca restore --input /root/ca-<YYYYMMDD>.cabackup --verify-only
+  sudo ca restore --input /root/ca-<YYYYMMDD>.cabackup
+
+── stderr

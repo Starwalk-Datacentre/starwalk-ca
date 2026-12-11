@@ -1,0 +1,20 @@
+$ ca node show node1
+[exit 0]
+── stdout
+  node1  [172.30.0.11:22]  distro: debian
+  cert user:    cert
+  agent:        <AGENT>
+  key:          /var/lib/ca/keys/node1_ed25519  (SHA256:<FP>)
+  enrolled:     <TS>
+
+  services:
+    nginx    template: nginx
+
+  certs:
+    outreach_web.golden.test  nginx  client  profile=default  route=web  renewed: <TS>
+
+  routes:
+    web  web.golden.test  (outreach)
+
+  pinned host key: SHA256:<FP> SHA256:<FP> SHA256:<FP>
+── stderr

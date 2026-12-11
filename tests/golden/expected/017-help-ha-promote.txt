@@ -1,0 +1,22 @@
+$ ca ha promote --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha promote [flags]
+
+  Take over as primary: raise the epoch, take the role, fence the old primary at the nodes.
+
+Flags:
+  --force                            Promote even though the primary seems alive (two control planes at once!)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca ha promote
+
+── stderr

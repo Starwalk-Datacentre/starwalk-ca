@@ -1,0 +1,26 @@
+$ ca cert revoke --help
+[exit 0]
+── stdout
+
+Usage:
+  ca cert revoke [id] [flags]
+
+  Replace a cert now with a new key (and record the old serial), or --remove it entirely.
+
+Flags:
+  --id <name>  (required)            Cert id
+  --reason <str>                     Why (kept in the record and the audit log)
+  --remove                           Also delete it from the node and the registry (standalone certs only)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca cert revoke grafana --reason 'key copied to a laptop'
+  ca cert revoke old-api --remove --yes
+
+── stderr
