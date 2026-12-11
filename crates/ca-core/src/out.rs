@@ -1,0 +1,130 @@
+//! Output, as lib/core.sh does it:
+//! - progress (`say`, `info`, `ok`) goes to stdout, or to stderr in `--json`
+//!   mode so the one JSON document on stdout can never be corrupted;
+//! - warnings and errors always go to stderr;
+//! - colours only when stdout is a terminal, `NO_COLOR` is unset and the
+//!   output is not JSON, unless `--no-color` says never.
+
+use std::io::{IsTerminal, Write};
+
+/// `--no-color` (never) or automatic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    Auto,
+    Never,
+}
+
+const RED: &str = "\x1b[0;31m";
+const GREEN: &str = "\x1b[0;32m";
+const YELLOW: &str = "\x1b[1;33m";
+const CYAN: &str = "\x1b[0;36m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const RESET: &str = "\x1b[0m";
+
+/// The output settings of one command run.
+#[derive(Debug, Clone)]
+pub struct Out {
+    pub quiet: bool,
+    pub json: bool,
+    pub color: ColorMode,
+    colors: bool,
+}
+
+impl Default for Out {
+    fn default() -> Self {
+        let mut o = Self {
+            quiet: false,
+            json: false,
+            color: ColorMode::Auto,
+            colors: false,
+        };
+        o.init_colors();
+        o
+    }
+}
+
+impl Out {
+    /// Decide on colours again (after the flags are parsed: `core_init_colors`).
+    pub fn init_colors(&mut self) {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        self.colors = match self.color {
+            ColorMode::Never => false,
+            ColorMode::Auto => std::io::stdout().is_terminal() && !no_color && !self.json,
+        };
+    }
+
+    fn c(&self, code: &'static str) -> &'static str {
+        if self.colors { code } else { "" }
+    }
+    pub fn red(&self) -> &'static str {
+        self.c(RED)
+    }
+    pub fn green(&self) -> &'static str {
+        self.c(GREEN)
+    }
+    pub fn yellow(&self) -> &'static str {
+        self.c(YELLOW)
+    }
+    pub fn cyan(&self) -> &'static str {
+        self.c(CYAN)
+    }
+    pub fn bold(&self) -> &'static str {
+        self.c(BOLD)
+    }
+    pub fn dim(&self) -> &'static str {
+        self.c(DIM)
+    }
+    pub fn reset(&self) -> &'static str {
+        self.c(RESET)
+    }
+
+    /// Progress text, unless `--quiet`: stdout, or stderr in JSON mode.
+    pub fn say(&self, line: &str) {
+        if self.quiet {
+            return;
+        }
+        if self.json {
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        } else {
+            let _ = writeln!(std::io::stdout().lock(), "{line}");
+        }
+    }
+
+    pub fn info(&self, msg: &str) {
+        self.say(&format!("{}[*]{} {msg}", self.cyan(), self.reset()));
+    }
+
+    pub fn ok(&self, msg: &str) {
+        self.say(&format!("{}[✓]{} {msg}", self.green(), self.reset()));
+    }
+
+    pub fn warn(&self, msg: &str) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}[!]{} {msg}",
+            self.yellow(),
+            self.reset()
+        );
+    }
+
+    pub fn err(&self, msg: &str) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}[✗]{} {msg}",
+            self.red(),
+            self.reset()
+        );
+    }
+
+    /// Raw text to stderr (continuation lines of an error).
+    pub fn stderr(&self, text: &str) {
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    }
+
+    /// Raw text to the command's real output (stdout). In JSON mode this is
+    /// the JSON document; otherwise plain output such as help or a table.
+    pub fn stdout(&self, text: &str) {
+        let _ = std::io::stdout().lock().write_all(text.as_bytes());
+    }
+}
