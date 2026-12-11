@@ -83,6 +83,7 @@ jobs:
         run: |
           cargo build --locked --release --target ${{ matrix.target }}
           cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
+          cargo build --locked --release --target ${{ matrix.target }} -p ca-ssh --example sshtool
           # the node binaries come from the release-agent profile (Cargo.toml)
           cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
           cp target/${{ matrix.target }}/release-agent/ca-agent target/${{ matrix.target }}/release-agent/ca-agent-priv \
@@ -97,6 +98,7 @@ jobs:
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
             target/${{ matrix.target }}/release/examples/pkitool
+            target/${{ matrix.target }}/release/examples/sshtool
           retention-days: 14
 
   agent:
@@ -115,13 +117,15 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client \
             openssh-server sshpass acl
-          chmod +x rust-bin/ca-agent rust-bin/ca-agent-priv
+          chmod +x rust-bin/ca-agent rust-bin/ca-agent-priv rust-bin/examples/sshtool
       - name: side by side with the Bash agent (relocated, and the root helper on the real paths)
         run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_AGENT_SYSTEM=1 bash tests/rust/agent-vs-bash.sh
       - name: installed for real (cert user, the sudo rule, root-owned templates), side by side
         run: sudo CA_AGENT_RUST="$PWD/rust-bin" bash tests/rust/agent-system.sh
       - name: the enrollment window, node/install.sh and ca-agent bootstrap side by side (systemd-run path, TTL expiry)
         run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_BOOTSTRAP_EXPIRY=1 bash tests/rust/bootstrap-vs-bash.sh
+      - name: the built-in SSH client against OpenSSH as lib/ssh.sh runs it (a throwaway sshd)
+        run: sudo CA_SSHTOOL="$PWD/rust-bin/examples/sshtool" bash tests/rust/ssh-vs-openssh.sh
       - name: the 1.2.x control plane's tests, with the Rust agent on their fake nodes
         run: |
           CA_AGENT_RUST="$PWD/rust-bin" bats tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats \
