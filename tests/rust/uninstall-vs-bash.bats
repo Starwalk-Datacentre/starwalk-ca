@@ -49,6 +49,12 @@ norm() {
 }
 
 @test "uninstall --dry-run: the plan is shown and nothing is removed, with and without --purge" {
+  # a dry run must never touch the real system paths this verb otherwise would — snapshot
+  # whatever state they're in on this host (present or not; CI has no real install, this
+  # container does) and require it to be exactly unchanged after, rather than assuming either
+  before_link="$( [ -L /usr/bin/ca ] && readlink /usr/bin/ca || echo absent )"
+  before_timer="$( [ -f /etc/systemd/system/ca-renew.timer ] && echo present || echo absent )"
+
   for args in "--dry-run" "--dry-run --purge"; do
     run env -u CA_BIN "$REL/ca" uninstall $args
     b_status=$status; b_out="$(echo "$output" | norm)"
@@ -58,7 +64,9 @@ norm() {
     [ "$(echo "$output" | norm)" = "$b_out" ]
     [ "$status" -eq 0 ]; [[ "$output" == *"nothing removed"* ]]
   done
-  # a dry run never touches the real system paths this verb otherwise would
-  [ -L /usr/bin/ca ]
-  [ -f /etc/systemd/system/ca-renew.timer ]
+
+  after_link="$( [ -L /usr/bin/ca ] && readlink /usr/bin/ca || echo absent )"
+  after_timer="$( [ -f /etc/systemd/system/ca-renew.timer ] && echo present || echo absent )"
+  [ "$after_link" = "$before_link" ]
+  [ "$after_timer" = "$before_timer" ]
 }
