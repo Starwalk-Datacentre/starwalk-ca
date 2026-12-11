@@ -9,3 +9,22 @@
 -err-unknown-flag\.
 -err-missing-arg\.
 -err-removed-verb\.
+# phase 1b: the read-only commands
+-list(-json)?\.txt$
+-node-ls(-json)?\.txt$
+-node-show-node1(-json)?\.txt$
+-cert-ls(-json)?\.txt$
+-cert-show-api-tls(-json)?\.txt$
+-route-ls(-json)?\.txt$
+-route-show-web(-json)?\.txt$
+-template-ls(-json)?\.txt$
+-template-show-nginx\.txt$
+-profile-ls(-json)?\.txt$
+-profile-show-default(-json)?\.txt$
+-status(-json)?\.txt$
+-pki-status(-json)?\.txt$
+-trust-show(-json)?\.txt$
+-ha-status(-json)?\.txt$
+-audit(-json)?\.txt$
+-metrics\.txt$
+-err-unknown-node\.

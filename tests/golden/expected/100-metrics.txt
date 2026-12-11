@@ -3,7 +3,7 @@ $ ca metrics
 ── stdout
 # HELP ca_info Control plane version and signing CA
 # TYPE ca_info gauge
-ca_info{version="1.2.2",signing="intermediate"} 1
+ca_info{version="<VERSION>",signing="intermediate"} 1
 # HELP ca_cert_expiry_timestamp_seconds Expiry of the cert issued for this id
 # TYPE ca_cert_expiry_timestamp_seconds gauge
 ca_cert_expiry_timestamp_seconds{cert="outreach_web.golden.test",node="node1",service="nginx"} <EPOCH>

@@ -49,6 +49,11 @@ pub struct Paths {
     pub local_conf: PathBuf,
     pub keys_dir: PathBuf,
     pub credstore: PathBuf,
+    /// where this release is installed (`CA_CODE_DIR`): the shipped templates
+    /// are shown under `<code_dir>/templates`
+    pub code_dir: PathBuf,
+    pub ha_dir: PathBuf,
+    pub audit_file: PathBuf,
 }
 
 impl Paths {
@@ -113,6 +118,9 @@ impl Paths {
         let local_conf = path_or("CA_LOCAL_CONF", config_dir.join("ca.local.conf"));
         let keys_dir = path_or("CA_KEYS_DIR", data_dir.join("keys"));
         let credstore = path_or("CA_CREDSTORE", config_dir.join("credstore/ca-pass.cred"));
+        let code_dir = path_or("CA_CODE_DIR", exe_dir());
+        let ha_dir = path_or("CA_HA_DIR", data_dir.join("ha"));
+        let audit_file = path_or("CA_AUDIT_FILE", data_dir.join("audit.jsonl"));
 
         Self {
             layout,
@@ -135,8 +143,21 @@ impl Paths {
             local_conf,
             keys_dir,
             credstore,
+            code_dir,
+            ha_dir,
+            audit_file,
         }
     }
+}
+
+/// The directory of the running binary, symlinks resolved (a release lives in
+/// `/opt/starwalk-ca/releases/<version>/`, with `/usr/local/bin/ca` linking to it).
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("/usr/local/lib/ca"))
 }
 
 #[cfg(test)]
