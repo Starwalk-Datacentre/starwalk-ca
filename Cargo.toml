@@ -26,6 +26,11 @@ x509-cert = { version = "0.3.1", default-features = false }
 aws-lc-rs = { version = "1.19.0" }
 # secrets are zeroed when dropped
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+# the built-in SSH client (crates/ca-ssh): AWS-LC for its ciphers and hashes; curve25519,
+# ECDH and ML-KEM key exchange; ed25519, ECDSA and RSA host and user keys. No CBC/CTR
+# ciphers, SHA-1, DSA or DH groups.
+russh = { version = "0.66.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
+tokio = { version = "1.48", default-features = false, features = ["rt", "net", "time", "io-util"] }
 # MD5, only to read 1.2.x's legacy encrypted PEM keys (OpenSSL's EVP_BytesToKey); never used to protect anything new
 md-5 = { version = "0.10", default-features = false }
 # DEFLATE for the tar.gz inside backups and HA payloads (pure Rust, no unsafe in its API use here)
