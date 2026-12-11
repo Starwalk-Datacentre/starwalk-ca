@@ -52,6 +52,9 @@ use ca_pki::x509::Cert;
 
 /// Largest request payload read from stdin (`head -c 262144`).
 const STDIN_CAP: u64 = 262_144;
+/// Largest agent bundle `self-update` takes: a 2.0 bundle carries the native
+/// agent for each architecture, far more than a request.
+const BUNDLE_CAP: u64 = 64 << 20;
 
 /// A refusal: `ERR <why>` and this exit code.
 struct Fail(String, u8);
@@ -269,10 +272,15 @@ fn put(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
 
 /// The request payload (at most 256 KiB); None when there is none.
 fn read_stdin() -> Option<Vec<u8>> {
+    read_stdin_max(STDIN_CAP)
+}
+
+/// At most `cap` bytes of stdin; None when there are none.
+fn read_stdin_max(cap: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     std::io::stdin()
         .lock()
-        .take(STDIN_CAP)
+        .take(cap)
         .read_to_end(&mut buf)
         .ok()?;
     (!buf.is_empty()).then_some(buf)
@@ -675,9 +683,12 @@ fn self_update(lay: &Layout) -> Reply {
             exit::PRECOND,
         );
     }
-    let Some(input) = read_stdin() else {
+    let Some(input) = read_stdin_max(BUNDLE_CAP + 1) else {
         return err("no bundle on stdin", 1);
     };
+    if input.len() as u64 > BUNDLE_CAP {
+        return err("bundle too large", 1);
+    }
     let b = staged(lay, "bundle.sh");
     if put(&b, &input, 0o600).is_err() {
         return err("no bundle on stdin", 1);

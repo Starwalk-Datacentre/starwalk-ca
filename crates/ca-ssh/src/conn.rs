@@ -7,7 +7,25 @@
 //! for uploads). That is how the 1.2.x test suites, whose fake `ssh` runs the
 //! agent locally, drive the Rust `ca`. Release builds have no such switch.
 
+use std::time::Duration;
+
 use crate::client::{Auth, Dest, Failure, Options, Output, Session};
+
+/// `ssh_scan`: every host key a host offers, as sorted, unique `(type,
+/// base64)` pairs (see [`crate::client::scan`]). With the test backend, the
+/// `ssh-keyscan` next to the fake ssh answers instead.
+pub fn scan(host: &str, port: u16, timeout: Duration) -> Vec<(String, String)> {
+    #[cfg(feature = "test-backend")]
+    if let Some(program) = std::env::var_os("CA_SSH_TEST_BACKEND").filter(|p| !p.is_empty()) {
+        return fake::scan(
+            &std::path::PathBuf::from(program).with_file_name("ssh-keyscan"),
+            host,
+            port,
+            timeout,
+        );
+    }
+    crate::client::scan(host, port, timeout)
+}
 
 /// An open connection.
 #[derive(Debug)]
@@ -210,6 +228,40 @@ mod fake {
                 code,
             }
         }
+    }
+
+    /// `ssh-keyscan -T <s> -p <port> <host>`, read as lib/ssh.sh reads it.
+    pub(super) fn scan(
+        program: &std::path::Path,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Vec<(String, String)> {
+        let out = Command::new(program)
+            .args([
+                "-T",
+                &timeout.as_secs().to_string(),
+                "-p",
+                &port.to_string(),
+                host,
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let text = out
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let mut keys: Vec<(String, String)> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                Some((f.get(1)?.to_string(), f.get(2)?.to_string()))
+            })
+            .collect();
+        keys.sort_by(|a, b| format!("{} {}", a.0, a.1).cmp(&format!("{} {}", b.0, b.1)));
+        keys.dedup();
+        keys
     }
 
     fn tempdir() -> std::io::Result<PathBuf> {

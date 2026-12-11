@@ -1,0 +1,209 @@
+//! Talking to nodes, for every command that does: one connection per node,
+//! opened on first use (lib/ssh.sh `node_ssh`, `node_scp`, `node_close`), and
+//! agent requests with lib/agent.sh `agent_call`'s error and warning rules.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use ca_core::json::{self, Value};
+use ca_core::paths::Paths;
+use ca_ssh::client::{Auth, Dest, EXIT_SSH, HostKeys, Options, Output};
+use ca_ssh::conn::Conn;
+
+/// `<field> // <default>` of a registry entry, as text.
+fn field_or(n: &Value, key: &str, default: &str) -> String {
+    json::get(n, key)
+        .filter(|v| json::truthy(Some(v)))
+        .map_or_else(|| default.to_owned(), json::tostring)
+}
+
+/// This control plane's epoch (`.epoch // 1`): raised by HA promotion, it
+/// fences an old primary out of the nodes.
+pub(crate) fn epoch(reg_doc: &Value) -> String {
+    field_or(reg_doc, "epoch", "1")
+}
+
+/// The ssh options of key-based connections (`_ssh_opts`).
+pub(crate) fn options(paths: &Paths, host_keys: HostKeys) -> Options {
+    Options::from_env(paths.known_hosts.clone(), host_keys)
+}
+
+/// `_ssh_prepare`: the run directory, and an empty known_hosts if none.
+pub(crate) fn prepare(paths: &Paths) {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let _ = std::fs::create_dir_all(&paths.run_dir);
+    let _ = std::fs::set_permissions(&paths.run_dir, std::fs::Permissions::from_mode(0o700));
+    if let Some(d) = paths.known_hosts.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if !paths.known_hosts.is_file() {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&paths.known_hosts);
+    }
+}
+
+/// Where a registry node is reached, and with which key (`_node_target`).
+pub(crate) fn node_target(n: &Value) -> (Dest, Auth) {
+    let port = field_or(n, "ssh_port", "22");
+    (
+        Dest {
+            host: json::get(n, "ip").map(json::tostring).unwrap_or_default(),
+            port: port.parse().unwrap_or(22),
+            user: field_or(n, "cert_user", "cert"),
+        },
+        Auth::Key(PathBuf::from(
+            json::get(n, "key").map(json::tostring).unwrap_or_default(),
+        )),
+    )
+}
+
+/// A connection to one node, opened on first use and dropped when ssh
+/// reports trouble (exit 255), so the next request connects again.
+#[derive(Debug)]
+pub(crate) struct Link {
+    /// the node's registry name (what messages say)
+    pub name: String,
+    dest: Dest,
+    auth: Auth,
+    opts: Options,
+    epoch: String,
+    conn: RefCell<Option<Conn>>,
+}
+
+impl Link {
+    pub(crate) fn new(name: &str, dest: Dest, auth: Auth, opts: Options, epoch: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            dest,
+            auth,
+            opts,
+            epoch: epoch.to_owned(),
+            conn: RefCell::new(None),
+        }
+    }
+
+    /// To a registry node (`node_ssh <name>`).
+    pub(crate) fn node(name: &str, n: &Value, opts: &Options, epoch: &str) -> Self {
+        let (dest, auth) = node_target(n);
+        Self::new(name, dest, auth, opts.clone(), epoch)
+    }
+
+    fn with_conn(&self, f: impl FnOnce(&Conn) -> Output) -> Output {
+        let mut slot = self.conn.borrow_mut();
+        if slot.is_none() {
+            match Conn::open(&self.dest, &self.auth, &self.opts) {
+                Ok(c) => *slot = Some(c),
+                Err(e) => {
+                    return Output {
+                        stdout: Vec::new(),
+                        stderr: format!("{}\n", e.message).into_bytes(),
+                        code: e.code,
+                    };
+                }
+            }
+        }
+        let out = slot.as_ref().map_or_else(Output::default, f);
+        if out.code == EXIT_SSH {
+            *slot = None;
+        }
+        out
+    }
+
+    /// Run a command there, `stdin` as its input.
+    pub(crate) fn exec(&self, command: &str, stdin: &[u8]) -> Output {
+        self.with_conn(|c| c.exec(command, stdin))
+    }
+
+    /// Upload a file (`node_scp`).
+    pub(crate) fn scp(&self, data: &[u8], mode: u32, remote: &str) -> Output {
+        self.with_conn(|c| c.scp_put(data, mode, remote))
+    }
+
+    /// `node_close`: the next request connects again.
+    pub(crate) fn close(&self) {
+        self.conn.borrow_mut().take();
+    }
+}
+
+/// An agent request's outcome: its reply, or the exit code with the reason.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    pub stdout: String,
+    pub code: i32,
+    /// what `agent_call` prints to stderr, in order: (is it an error, message)
+    pub notes: Vec<(bool, String)>,
+}
+
+/// `agent_call <node> <words...>` without printing: the reply, and the
+/// messages it would print.
+pub(crate) fn agent_raw(link: &Link, words: &[&str], payload: &[u8]) -> Reply {
+    let line = match ca_proto::request(&link.epoch, words) {
+        Ok(l) => l,
+        Err(bad) => {
+            return Reply {
+                stdout: String::new(),
+                code: 64,
+                notes: vec![(true, format!("agent request: refusing argument '{bad}'"))],
+            };
+        }
+    };
+    let verb = words.first().copied().unwrap_or("");
+    let stdin = if ca_proto::takes_payload(verb) {
+        payload
+    } else {
+        b""
+    };
+    let o = link.exec(&line, stdin);
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    let sshmsg = ca_proto::last_line(&stderr).to_owned();
+    let rc = o.code;
+    let node = &link.name;
+    let mut notes = Vec::new();
+    let code = if let Some(reason) = ca_proto::err_reason(&stdout) {
+        notes.push((true, format!("agent on {node}: {reason}")));
+        if rc != 0 { rc } else { 1 }
+    } else if rc != 0 {
+        let why = if sshmsg.is_empty() {
+            ca_proto::last_line(&stdout).to_owned()
+        } else {
+            sshmsg
+        };
+        notes.push((
+            true,
+            format!("agent on {node}: ssh failed (exit {rc}): {why}"),
+        ));
+        rc
+    } else {
+        if !sshmsg.is_empty() {
+            notes.push((false, format!("agent on {node}: {sshmsg}")));
+        }
+        0
+    };
+    Reply {
+        stdout,
+        code,
+        notes,
+    }
+}
+
+/// `agent_hello`: the agent's `AGENT|<key>|<value>` facts as an object.
+pub(crate) fn hello_json(reply: &str) -> Value {
+    let mut m = json::Map::new();
+    for (k, v) in ca_proto::hello_facts(reply) {
+        m.insert(k, Value::String(v));
+    }
+    Value::Object(m)
+}
+
+/// A registry path as a `Path` (`.key` of a node).
+pub(crate) fn key_path(n: &Value) -> Option<&Path> {
+    match json::get(n, "key") {
+        Some(Value::String(s)) if !s.is_empty() => Some(Path::new(s.as_str())),
+        _ => None,
+    }
+}

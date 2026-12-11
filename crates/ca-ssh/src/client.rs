@@ -843,7 +843,7 @@ async fn login(
 
 /// Append a first pin, as OpenSSH writes it with `HashKnownHosts=no`. The
 /// file is made (0600) if it is missing.
-fn append_pin(file: &Path, pattern: &str, ktype: &str, key: &str) -> std::io::Result<()> {
+pub fn append_pin(file: &Path, pattern: &str, ktype: &str, key: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     if let Some(dir) = file.parent() {

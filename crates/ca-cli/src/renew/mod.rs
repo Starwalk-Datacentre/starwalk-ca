@@ -16,7 +16,7 @@ use ca_core::store::{Lock, LockError};
 use ca_core::templates::Templates;
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, exit};
-use ca_ssh::client::{HostKeys, Options};
+use ca_ssh::client::HostKeys;
 
 use crate::Ctx;
 use crate::notifier::{Notifier, state_write};
@@ -239,7 +239,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         jobs.len()
     ));
 
-    ssh_prepare(ctx);
+    crate::remote::prepare(&ctx.paths);
     let env_num = |k: &str, d: u64| {
         std::env::var(k)
             .ok()
@@ -253,12 +253,10 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         reg: &reg,
         out: &ctx.out,
         signer: &signer,
-        epoch: json::get(&reg.doc, "epoch")
-            .filter(|v| json::truthy(Some(v)))
-            .map_or_else(|| "1".to_owned(), json::tostring),
+        epoch: crate::remote::epoch(&reg.doc),
         local_cert_dir: local_dir,
         remote_cert_dir: rdir,
-        ssh: Options::from_env(ctx.paths.known_hosts.clone(), HostKeys::AcceptNew),
+        ssh: crate::remote::options(&ctx.paths, HostKeys::AcceptNew),
         retries: u32::try_from(env_num("CA_RETRIES", 2)).unwrap_or(2),
         retry_delay: env_num("CA_RETRY_DELAY", 2),
     };
@@ -351,23 +349,6 @@ fn ensure_dir(p: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::create_dir_all(p);
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
-}
-
-/// `_ssh_prepare`: the run directory and an empty known_hosts if none.
-fn ssh_prepare(ctx: &Ctx) {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    ensure_dir(&ctx.paths.run_dir, 0o700);
-    if let Some(d) = ctx.paths.known_hosts.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if !ctx.paths.known_hosts.is_file() {
-        let _ = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&ctx.paths.known_hosts);
-    }
 }
 
 /// `renew_report`

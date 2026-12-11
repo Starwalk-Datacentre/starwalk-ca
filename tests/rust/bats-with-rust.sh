@@ -16,11 +16,14 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [[ -n "${CA_BIN:-}" && -x "${CA_BIN:-}" ]] || { echo "set CA_BIN to a test build of the Rust ca" >&2; exit 64; }
 export CA_BIN
+# the node agent a test build bundles (release builds carry it inside)
+export CA_AGENT_DIR="${CA_AGENT_DIR:-$(dirname "$CA_BIN")}"
 
 # suite|test name|why it differs
 KNOWN=(
   "backup.bats|backup writes an encrypted archive (no plaintext inside)|2.0 writes v2 backups (docs/rust/contract.md); --format legacy writes 1.2's"
   "commands.bats|version and help|the version is 2.x"
+  "operations.bats|node upgrade records an agent that was updated by hand|2.0 nodes run the 2.0 agent release (<ca version>+<hash>); the test computes 1.x's"
   "ha.bats|every change on the primary reaches the standby at once; unchanged state is only a heartbeat|phase 5: the push after a change"
   "ha.bats|a profile change on the primary reaches the standby, and its files match|phase 5: the push after a change"
   "ha.bats|the nodes refuse the old primary once the standby has taken over|phase 5: renew's push to the standby finds out it is fenced"
