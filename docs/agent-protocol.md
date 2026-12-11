@@ -93,7 +93,7 @@ reload the services you registered, and nothing else, on the nodes.
 
 ## Enrollment
 
-1. `node/install.sh` on the node creates the cert user and `/etc/certs`, and opens a
+1. `node/install.sh` (2.0: `sudo ca-agent bootstrap`, the same window) on the node creates the cert user and `/etc/certs`, and opens a
    **bootstrap window**: a second, temporary sshd on port 2222 (its own config under
    `/run/ca-bootstrap`; the node's own sshd, its config and its ports are never touched) for
    one random user with a random password, closed automatically after 15 minutes.

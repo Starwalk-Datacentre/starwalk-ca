@@ -26,6 +26,8 @@ path = "src/bin/priv.rs"
 ca-core.workspace = true
 ca-pki.workspace = true
 rustix.workspace = true
+aws-lc-rs.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

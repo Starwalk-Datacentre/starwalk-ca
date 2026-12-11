@@ -371,9 +371,28 @@ if [[ "$got" != "$want" ]]; then
   echo "trust with a garbage block: unexpected:"; echo "$got"; exit 1
 fi
 
+# key files: what the Rust agent writes is byte for byte what openssl writes back for the
+# same key (nginx, haproxy and postgres load them through openssl), with the ASN.1 shape
+# of a key from `openssl genpkey` of that type
+shape() { openssl asn1parse -in "$1" | sed -E 's/^ *[0-9]+:d=([0-9]+) +hl= *[0-9]+ l= *[0-9]+ /\1 /; s/:[0-9A-F]{8,}$/:HEX/'; }
+export CA_AGENT_TEST_ROOT="$W/rust"
+for kt in ec-p256 ec-p384 ed25519 rsa-2048 rsa-3072 rsa-4096; do
+  "$W/rust/usr/local/lib/ca-agent/ca-agent" "9 csr kf-$kt $kt kf.test" > /dev/null || { echo "key format: csr $kt failed"; exit 1; }
+  k="$W/rust/var/lib/ca-agent/staging/kf-$kt.key"
+  openssl pkey -in "$k" -out "$W/kf.pem" || { echo "key format: openssl can not read the $kt key"; exit 1; }
+  cmp -s "$k" "$W/kf.pem" || { echo "key format: openssl re-encodes the $kt key differently"; exit 1; }
+  case "$kt" in
+    ec-*) openssl genpkey -algorithm EC -pkeyopt "ec_paramgen_curve:P-${kt#ec-p}" -pkeyopt ec_param_enc:named_curve -out "$W/ref.pem" ;;
+    ed25519) openssl genpkey -algorithm ED25519 -out "$W/ref.pem" ;;
+    rsa-*) openssl genpkey -algorithm RSA -pkeyopt "rsa_keygen_bits:${kt#rsa-}" -out "$W/ref.pem" 2>/dev/null ;;
+  esac
+  [[ "$(shape "$k")" == "$(shape "$W/ref.pem")" ]] || { echo "key format: the $kt key is not shaped like openssl's"; diff <(shape "$k") <(shape "$W/ref.pem"); exit 1; }
+  [[ "$(stat -c %a "$k")" == 600 ]] || { echo "key format: the $kt key is not 0600"; exit 1; }
+done
+
 pass=$(grep -c '^== ' "$W/bash.txt")
 if diff -u "$W/bash.txt" "$W/rust.txt" > "$W/diff"; then
-  echo "agent-vs-bash: $pass requests, transcripts identical"
+  echo "agent-vs-bash: $pass requests, transcripts identical; key files match openssl for 6 key types"
   [[ -n "${KEEP:-}" ]] && cp "$W/bash.txt" "$KEEP"
   exit 0
 fi
