@@ -122,6 +122,17 @@ impl Out {
         let _ = std::io::stderr().lock().write_all(text.as_bytes());
     }
 
+    /// Plain output a command writes to its standard output (tables, `jq -r`
+    /// text), not subject to `--quiet`. In JSON mode the Bash version points
+    /// fd 1 at stderr, so this goes there and the JSON stream stays clean.
+    pub fn data(&self, text: &str) {
+        if self.json {
+            self.stderr(text);
+        } else {
+            self.stdout(text);
+        }
+    }
+
     /// Raw text to the command's real output (stdout). In JSON mode this is
     /// the JSON document; otherwise plain output such as help or a table.
     pub fn stdout(&self, text: &str) {
