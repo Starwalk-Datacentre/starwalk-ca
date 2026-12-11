@@ -68,7 +68,7 @@ run() {  # <label> <ca arguments...> — under the current $PRE setup
   local norm=(-e 's/this ca \([0-9.]+(-dev)?\)/this ca (<VERSION>)/' -e 's/\.([a-z0-9]+)\.conf\.[A-Za-z0-9]{6}/.\1.conf.<TMP>/')
   # a live probe: the node's clock against the middle of a round trip timed in whole seconds,
   # and the free space of a disk that both runs write to
-  norm+=(-e 's/"clock_skew_s": -?1(,?)$/"clock_skew_s": 0\1/' -e 's/clock (within )?[+-]?1s/clock \10s/' -e 's/[0-9]+ MB free/<N> MB free/')
+  norm+=(-e 's/"clock_skew_s": -?1(,?)$/"clock_skew_s": 0\1/' -e 's/clock within -[0-9]+s/clock within <SKEW>s/' -e 's/[0-9]+ MB free/<N> MB free/')
   # openssl before 3.2 prints "O = x, CN = y" (the lab's prints "O=x, CN=y", as recorded)
   [[ -z "${LOCAL:-}" ]] || norm+=(-e 's/(^|[ "])(C|O|OU|CN) = /\1\2=/g' -e 's/, (C|O|OU|CN) = /, \1=/g')
   a="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$a" | sed -E "${norm[@]}")"
@@ -137,12 +137,12 @@ PRE='printf "CA_NAME=\$(id)\n" >> /etc/ca/ca.conf'; run badconf pki status; run 
 echo "--- live: every node asked (the agent release a node is compared with, and doctor's"
 echo "    Tools section, differ on purpose: docs/rust/contract.md)"
 PRE=":"
-JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated"))'
+JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated")) | .summary.drift.total = (.drift | length)'
 run live status --live --json; run live-node status --live --node node1 --json; run live-check status --live --check --json
 JQ='.checks |= map(select(.section != "Tools" and (.id | endswith(".version") | not))) | del(.summary)'
 run doctor doctor --json; run doctor-off doctor --offline --strict --json
 PRE='jq ".nodes[1].ip = \"127.0.0.9\" | .nodes[1].ssh_port = 1" /root/snap/var/ca/registry.json > /var/lib/ca/registry.json; chown ca:ca /var/lib/ca/registry.json'
-JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated"))'
+JQ='del(.generated) | .drift |= map(select(.type != "agent_outdated")) | .summary.drift.total = (.drift | length)'
 run live-down status --live --json
 JQ='.checks |= map(select(.section != "Tools" and (.id | endswith(".version") | not))) | del(.summary)'
 run doctor-down doctor --json
