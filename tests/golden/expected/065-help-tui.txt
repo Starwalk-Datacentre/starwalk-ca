@@ -1,0 +1,23 @@
+$ ca tui --help
+[exit 0]
+── stdout
+
+Usage:
+  ca tui [flags]
+
+  Interactive terminal UI: dashboard, nodes, services, certs, routes, renew, HA, doctor, audit (needs gum).
+
+Flags:
+  --once                             Print the dashboard once (no gum, no terminal needed) and exit
+  --refresh <int>                    Seconds between dashboard refreshes; 0 = only after you act
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca tui
+  ca tui --once                 # the dashboard as plain text
+  watch -c -n 10 'ca tui --once'
+
+── stderr

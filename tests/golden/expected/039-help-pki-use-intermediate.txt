@@ -1,0 +1,24 @@
+$ ca pki use-intermediate --help
+[exit 0]
+── stdout
+
+Usage:
+  ca pki use-intermediate [flags]
+
+  Sign certs with the intermediate CA from now on (or go back with --revert).
+
+Flags:
+  --revert                           Go back to signing with the root key
+  --cert <str>                       Intermediate certificate (default: step's, under the CA data dir)
+  --key <str>                        Intermediate key (default: step's, under the CA data dir)
+
+Global flags:
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca pki use-intermediate
+
+── stderr

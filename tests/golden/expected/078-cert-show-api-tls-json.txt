@@ -1,0 +1,49 @@
+$ ca cert show api-tls --json
+[exit 0]
+── stdout
+{
+  "route": null,
+  "role": null,
+  "group": null,
+  "enabled": true,
+  "profile": "default",
+  "id": "api-tls",
+  "node": "node2",
+  "service": "nginx",
+  "type": "server",
+  "cn": "api.golden.test",
+  "sans": [
+    "api.golden.test",
+    "172.30.0.12"
+  ],
+  "peers": [],
+  "created_at": "<TS>",
+  "profile_detail": {
+    "name": "default",
+    "lifetime": "7d",
+    "renew_before": "<N>h",
+    "key_type": "ec-p256",
+    "eku": "auto",
+    "description": "7-day certs, renew at <N>h left",
+    "lifetime_s": 604800,
+    "renew_before_s": 201600,
+    "san_patterns": []
+  },
+  "state": {
+    "serial": "<SERIAL>",
+    "not_before": "<TS>",
+    "not_after": "<TS>",
+    "sha256": "<FP-HEX>",
+    "node": "node2",
+    "service": "nginx",
+    "profile": "default",
+    "signed_by": "intermediate",
+    "last_attempt": "<TS>",
+    "last_success": "<TS>",
+    "last_error": null,
+    "failures": 0
+  },
+  "revocations": [],
+  "issued_file": "/var/lib/ca/issued/api-tls.crt"
+}
+── stderr

@@ -1,0 +1,26 @@
+$ ca status --help
+[exit 0]
+── stdout
+
+Usage:
+  ca status [flags]
+
+  Certs, nodes and (with --live) drift between what was issued and what the nodes hold.
+
+Flags:
+  --live                             Ask the nodes now and report drift (otherwise: stored state only, no network)
+  --check                            Exit 1 if anything needs attention
+  --node <name>                      Only this node
+  --route <name>                     Only this route (and its two nodes)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca status
+  ca status --live --check || echo 'needs attention'
+  ca status --live --json | jq '.drift[] | select(.severity == "critical")'
+
+── stderr

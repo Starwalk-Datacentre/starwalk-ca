@@ -1,0 +1,26 @@
+$ ca service add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca service add [service] [flags]
+
+  Register a service on a node; renew validates, reloads and health-checks it via its template.
+
+Flags:
+  --service <name>  (required)       Service name (e.g. nginx, haproxy, authentik)
+  --node <name>  (required)          Node the service runs on
+  --template <name>                  Service template (default: same as the service name)
+  --reload <str>                     Reload command overriding the template's (required for 'generic')
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca service add nginx --node web-01
+  ca service add myapp --node web-01 --template generic --reload 'systemctl restart myapp'
+
+── stderr

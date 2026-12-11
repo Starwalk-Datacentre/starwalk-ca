@@ -1,0 +1,99 @@
+$ ca route show web --json
+[exit 0]
+── stdout
+{
+  "name": "web",
+  "domain": "web.golden.test",
+  "outreach_node": "node1",
+  "app_node": "node2",
+  "app_ip": "172.30.0.12",
+  "app_port": 8443,
+  "app_cert_name": "app_web",
+  "outreach_cert": "outreach_web.golden.test",
+  "outreach_members": [
+    {
+      "node": "node1",
+      "cert": "outreach_web.golden.test"
+    }
+  ],
+  "app_members": [
+    {
+      "node": "node2",
+      "cert": "app_web",
+      "ip": "172.30.0.12"
+    }
+  ],
+  "service": "nginx",
+  "profile": "default",
+  "created_at": "<TS>",
+  "outreach_nodes": [
+    "node1"
+  ],
+  "app_nodes": [
+    "node2"
+  ],
+  "last_renewed": "<TS>",
+  "certs": [
+    {
+      "id": "outreach_web.golden.test",
+      "node": "node1",
+      "type": "client",
+      "cn": "web.golden.test",
+      "role": "outreach",
+      "sans": [
+        "web.golden.test",
+        "172.30.0.11"
+      ],
+      "service": "nginx",
+      "profile": "default",
+      "enabled": true,
+      "route": "web",
+      "group": null,
+      "state": {
+        "serial": "<SERIAL>",
+        "not_before": "<TS>",
+        "not_after": "<TS>",
+        "sha256": "<FP-HEX>",
+        "node": "node1",
+        "service": "nginx",
+        "profile": "default",
+        "signed_by": "intermediate",
+        "last_attempt": "<TS>",
+        "last_success": "<TS>",
+        "last_error": null,
+        "failures": 0
+      }
+    },
+    {
+      "id": "app_web",
+      "node": "node2",
+      "type": "server",
+      "cn": "app_web",
+      "role": "app",
+      "sans": [
+        "app_web",
+        "172.30.0.12"
+      ],
+      "service": "nginx",
+      "profile": "default",
+      "enabled": true,
+      "route": "web",
+      "group": null,
+      "state": {
+        "serial": "<SERIAL>",
+        "not_before": "<TS>",
+        "not_after": "<TS>",
+        "sha256": "<FP-HEX>",
+        "node": "node2",
+        "service": "nginx",
+        "profile": "default",
+        "signed_by": "intermediate",
+        "last_attempt": "<TS>",
+        "last_success": "<TS>",
+        "last_error": null,
+        "failures": 0
+      }
+    }
+  ]
+}
+── stderr

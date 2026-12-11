@@ -1,0 +1,18 @@
+$ ca notify test --help
+[exit 0]
+── stdout
+
+Usage:
+  ca notify test [flags]
+
+  Send a test message to every destination.
+
+Flags:
+  --event <str>                      Event name to send (default: test)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

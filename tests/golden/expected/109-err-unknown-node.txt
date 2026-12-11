@@ -1,0 +1,5 @@
+$ ca node show nosuchnode
+[exit 1]
+── stdout
+── stderr
+[✗] Node 'nosuchnode' not found

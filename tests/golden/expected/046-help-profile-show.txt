@@ -1,0 +1,18 @@
+$ ca profile show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca profile show [name] [flags]
+
+  Show one cert profile as the renewal engine reads it (parsed and validated).
+
+Flags:
+  --profile <name>  (required)       Profile name
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

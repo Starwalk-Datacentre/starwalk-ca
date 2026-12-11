@@ -1,0 +1,32 @@
+$ ca renew --help
+[exit 0]
+── stdout
+
+Usage:
+  ca renew [flags]
+
+  Issue, push and activate certs, isolating failures per cert, service and node.
+
+Flags:
+  --due                              Only certs inside their renewal window or never issued (what the timer runs); combines with the selectors below
+  --cert <name>                      Renew one cert
+  --route <name>                     Renew both certs of a route
+  --node <name>                      Renew every cert on a node
+  --service <name>                   Only certs of this service (with --node or --all)
+  --domain <host>                    Renew certs whose CN or SANs contain this name
+  --all                              Renew every enabled cert, due or not
+  --parallel <int>                   Nodes renewed at the same time (1-32)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca renew --due                      # what the 15-minute timer runs
+  ca renew --all --parallel 8
+  ca renew --route web --dry-run
+  ca renew --all --json | jq '.certs[] | select(.ok | not)'
+
+── stderr

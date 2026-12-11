@@ -1,0 +1,6 @@
+$ ca node show
+[exit 64]
+── stdout
+── stderr
+[✗] --name is required
+    Run: ca node show --help

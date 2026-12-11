@@ -1,0 +1,24 @@
+$ ca uninstall --help
+[exit 0]
+── stdout
+
+Usage:
+  ca uninstall [flags]
+
+  Remove the software; keep the CA unless --purge (run as root).
+
+Flags:
+  --purge                            Also delete /etc/ca, /var/lib/ca and the 'ca' user — the CA is gone for good
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca uninstall
+  sudo ca backup --output /root/final.cabackup && sudo ca uninstall --purge
+
+── stderr

@@ -1,0 +1,27 @@
+$ ca node set --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node set [name] [flags]
+
+  Change a node's address or SSH port (after a renumbering or a new DHCP lease).
+
+Flags:
+  --name <name>  (required)          Node to change
+  --ip <host>                        Its new IP address or hostname
+  --ssh-port <port>                  Its new SSH port
+  --host-key-fp <str>                Accept this host key (SHA256:...) if the node presents a different one than pinned (verified rebuild)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node set app-01 --ip 192.168.1.26
+  ca node set web-01 --ssh-port 2222
+
+── stderr

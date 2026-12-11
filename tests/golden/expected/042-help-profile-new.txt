@@ -1,0 +1,31 @@
+$ ca profile new --help
+[exit 0]
+── stdout
+
+Usage:
+  ca profile new [name] [flags]
+
+  Create a local cert profile, starting from another profile's values.
+
+Flags:
+  --profile <name>  (required)       Profile name (also the file name in the templates profiles dir)
+  --from <name>  (required)          Profile to copy the values from
+  --lifetime <str>                   Validity of each issued cert (e.g. 14d, <N>h)
+  --renew-before <str>               Renew once less than this is left (must be shorter than lifetime)
+  --key-type <str>                   ec-p256 | ec-p384 | rsa-2048 | rsa-3072 | rsa-4096 | ed25519
+  --eku <str>                        server | client | both | auto
+  --description <str>                One line describing the profile
+  --san-patterns <list…>           Only these names may be signed (comma separated; repeatable)
+  --clear-san-patterns               Sign any name (drop the base's san_patterns)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca profile new app-standard --from default --lifetime 14d --renew-before <N>h --description '14-day certs'
+
+── stderr

@@ -1,0 +1,15 @@
+$ ca pki status
+[exit 0]
+── stdout
+
+  Signing CA:      intermediate
+  Root:            O=Golden CA, CN=Golden CA Root CA
+                   sha256 <FP-HEX>
+                   expires <DATE> (3649 days)
+  Intermediate:    O=Golden CA, CN=Golden CA Intermediate CA
+                   expires <DATE> (3649 days)
+  Root key:        ONLINE on this host (/var/lib/ca/keys/root_ca_key.enc)
+  Trust bundle:    /var/lib/ca/pki/certs/root_ca.crt (1 certificate(s))
+  Certs issued by: intermediate 3
+
+── stderr

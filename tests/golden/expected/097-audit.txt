@@ -1,0 +1,13 @@
+$ ca audit
+[exit 0]
+── stdout
+TIME                  USER  VIA    VERB         ARGS                                              RESULT
+<TS>  root  login  init         --answers /root/init.answers --yes                ok
+<TS>  ca    login  node add     node1 --ip 172.30.0.11 --port 2222 --user boo...  ok
+<TS>  ca    login  node add     node2 --ip 172.30.0.12 --port 2222 --user boo...  ok
+<TS>  ca    login  service add  nginx --node node1 -q                             ok
+<TS>  ca    login  service add  nginx --node node2 -q                             ok
+<TS>  ca    login  cert add     api-tls --node node2 --service nginx --type s...  ok
+<TS>  ca    login  route add    web --domain web.golden.test --outreach node1...  ok
+<TS>  ca    login  renew        --all -q                                          ok  3 renewed, 0 failed
+── stderr

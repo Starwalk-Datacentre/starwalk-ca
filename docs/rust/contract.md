@@ -1,0 +1,148 @@
+# StarWalk CA 2.0 (Rust): the compatibility contract
+
+StarWalk CA 2.0 is a rewrite of the Bash implementation in Rust: the same tool, as static
+binaries with no runtime dependencies. This document is what "the same" means. A change to
+anything below is a bug in the rewrite, unless this document is changed first.
+
+## Decisions
+
+| | |
+|---|---|
+| SSH | Built in (`russh`). No OpenSSH client, no `sshpass`, no `ssh_config` |
+| Crypto | AWS-LC (`aws-lc-rs`), statically linked; a FIPS 140-3 build is possible later |
+| Upgrades | Drop-in: `ca upgrade` takes 1.2.x to 2.0 in place; rollback to 1.2.x works; old and new agents work together |
+| Output | 2.0 prints what 1.2.2 prints; `--json` is identical. Redesigns come after 2.0 |
+
+## What is frozen
+
+1. **The command line.** Every command path declared with `cli_begin` in `commands/*.sh`
+   (64 of them), every flag declared with `cli_opt` (174), the global flags (`--json`,
+   `--dry-run`, `--yes/-y`, `--quiet/-q`, `--no-color`, `--help/-h`), help text, and the
+   exit codes:
+
+   | Code | Meaning |
+   |---|---|
+   | 0 | ok |
+   | 1 | failed (renew: some targets failed) |
+   | 2 | renew: every target failed |
+   | 3 | precondition failed (config, CA key, lock, unknown target) |
+   | 64 | usage error |
+
+2. **Output.** `--json` output is identical after normalization (same keys, same order,
+   same values). Human-readable output is identical too, including alignment. Both are
+   recorded in `tests/golden/expected/` (see "How it is checked").
+3. **Files**, read and written in the same formats, with the same owners and modes
+   (`docs/architecture.md`, "Layout and privileges"):
+   - `/etc/ca/ca.conf` and `ca.local.conf`: `KEY="value"` lines, parsed and never sourced,
+     with the same accepted keys and value rules (`docs/configuration.md`).
+   - `registry.json` (schema 2) and `state.json`: same fields and the same atomic,
+     locked writes. Lock files stay compatible, so a Bash `ca` and a Rust `ca` on one host
+     never write at the same time.
+   - Templates (`templates/services`, `profiles`, `snippets`) and overrides under
+     `/etc/ca/templates/`, including the snippet syntax (`{{name}}`, `{{#list}}…{{/list}}`).
+   - `known_hosts` (OpenSSH format), node keys (OpenSSH ed25519), `audit.jsonl`,
+     `issued/`, the metrics file.
+4. **Key formats.** Read everything 1.2.x wrote:
+   - `keys/root_ca_key.enc`: `openssl enc -aes-256-cbc -pbkdf2 -iter 600000`
+     (`Salted__` header, PBKDF2-HMAC-SHA256) around step's encrypted PEM.
+   - `pki/secrets/intermediate_ca_key`: legacy encrypted PEM (`Proc-Type: 4,ENCRYPTED`,
+     `DEK-Info: AES-256-CBC`, MD5-based key derivation), written by `step ca init`.
+   - Backups: the same `openssl enc` format around a tar.gz.
+5. **Rollback safety.** 2.0 never writes a file 1.2.x cannot read.
+   - New CA keys are PKCS#8 `ENCRYPTED PRIVATE KEY` (PBES2, PBKDF2-HMAC-SHA256 with
+     600,000 iterations, AES-256-CBC). `openssl pkey`, and so 1.2.x, reads them.
+   - New backups use an authenticated format (AES-256-GCM, key from PBKDF2-HMAC-SHA256).
+     `ca backup --format legacy` still writes the 1.2 format; `ca restore` reads both.
+6. **Certificates.** Same shape as 1.2.x issues, for every profile, key type and EKU:
+   - Leaf: subject `CN=<cn>`, SANs, key usage `digitalSignature` (critical; plus
+     `keyEncipherment` for RSA), EKU from the cert's type, `CA:FALSE`, the profile's
+     lifetime.
+   - Root: `CA:TRUE, pathlen:1`, key usage `keyCertSign, cRLSign` (critical), 10 years.
+   - Intermediate: `CA:TRUE, pathlen:0`, otherwise the same.
+7. **The node protocol** (`docs/agent-protocol.md`): requests `<epoch> <verb> [args]`,
+   `|`-separated replies, `OK`/`ERR`, exit codes, epoch fencing, the file layout on nodes,
+   the single sudo rule. A 2.0 control plane drives a 1.2.x agent, and a 1.2.x control
+   plane drives a 2.0 agent.
+8. **The HA protocol** (`docs/ha.md`): `ca ha recv` verbs, the tar.gz payload with its
+   fixed names and sha256, and the checks before anything is replaced. A 2.0 primary and
+   a 1.2.x standby work together, and the reverse.
+
+## Security rules
+
+These apply to all Rust code. A PR that breaks one is not merged.
+
+- **No unsafe code**, except one small reviewed module for privileges (drop to the `ca`
+  user, `no_new_privs`, not dumpable, core size 0), built on `rustix`.
+- **Secrets** are zeroized on drop. They never go in argv, the environment or a log, and
+  never reach disk unencrypted. The signing key is decrypted in memory, per run.
+- **No shell.** Commands from service templates are split on whitespace and executed
+  directly, as `ca-agent-priv` does today.
+- **Everything from a node is hostile.**
+  - Replies are limited to 5 minutes and 1 MiB, lines to 4096 bytes, and control
+    characters are removed.
+  - Every parser of node input is fuzzed.
+- **Signing.** Only the public key is taken from a CSR, after its own signature is
+  checked.
+  - Subject, SANs, EKU and basic constraints come from the registry.
+  - The key type must match the profile's.
+  - RSA keys under 2048 bits and unknown curves are refused.
+- **SSH.**
+  - Exec channels only; there is no code to request forwarding, an agent or a pty.
+  - Host keys are pinned; an unknown or changed key is refused.
+  - Modern algorithms only, with strict key exchange (the Terrapin fix).
+  - Password authentication only for the enrollment window.
+- **Dependencies** are few and deliberate.
+  - `Cargo.lock` is committed and every build uses `--locked`.
+  - `cargo deny` (`deny.toml`) and `cargo audit` gate every PR.
+  - OpenSSL bindings are banned.
+- **Lints:** `clippy -D warnings`; no `unwrap`, `expect` or `panic` outside tests
+  (`Cargo.toml`, `[workspace.lints]`). Release builds abort on panic.
+- **Releases** are verified on every `ca upgrade`, natively and always: the sigstore
+  signature over `SHA256SUMS`, against the release workflow's identity.
+
+## Lightness targets
+
+Checked in CI by `tests/rust/budgets.sh`:
+
+| | Budget |
+|---|---|
+| `ca` (including the agent binaries it carries for nodes) | ≤ 15 MB, static |
+| `ca-agent`, `ca-agent-priv` | ≤ 3 MB each, static |
+| `ca version` start-up | ≤ 10 ms |
+| Renewing 50 nodes | less memory and time than 1.2.2 |
+
+## What the binaries need
+
+- **Control plane:** nothing from outside the binary. It uses `systemd-creds` and
+  `systemctl` where systemd exists, and `sendmail` only if `NOTIFY_MAIL` is set.
+- **Nodes:** `sshd` and `sudo` (one fixed rule), plus each service's own tools (nginx and
+  so on).
+
+## How it is checked
+
+- `tests/golden/capture.sh` builds a scenario in the docker lab with the Bash `ca`, then
+  records stdout, stderr and the exit code of every read-only command, every `--help` and
+  the usage errors. `normalize.sh` replaces times, keys and serials with placeholders.
+  `tests/golden/expected/` holds the 1.2.2 recordings.
+- `CA_BIN=<rust ca> bash tests/golden/capture.sh --check` replays the captures through
+  another binary and fails on any difference.
+- Later phases add:
+  - the integration lab against both implementations;
+  - mixed-version runs (Rust control plane with Bash agents and the reverse, mixed HA
+    pairs);
+  - upgrade and rollback runs between 1.2.2 and 2.0;
+  - fuzz targets for every parser of untrusted input.
+
+## Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Workspace, CI, budgets, this contract, golden recordings | done |
+| 1 | Config, registry, state, templates; read-only commands | |
+| 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | |
+| 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
+| 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |
+| 5 | HA | |
+| 6 | `upgrade`/`update`/rollback, `migrate`, `uninstall`, packages | |
+| 7 | `ca tui` without gum | |
+| 8 | Full parity, fuzzing, security review, beta, v2.0.0 | |

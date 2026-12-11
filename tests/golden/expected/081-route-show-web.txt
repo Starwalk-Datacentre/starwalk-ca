@@ -1,0 +1,14 @@
+$ ca route show web
+[exit 0]
+── stdout
+  web  →  web.golden.test
+  outreach pool: node1    app pool: node2  (port 8443)
+  service: nginx   profile: default   created: <TS>
+
+  outreach  node1            outreach_web.golden.test  (client; sans web.golden.test,172.30.0.11)
+            last success: <TS>   expires: <TS>
+  app       node2            app_web  (server; sans app_web,172.30.0.12)
+            last success: <TS>   expires: <TS>
+
+  Config for both ends: ca route snippet web
+── stderr

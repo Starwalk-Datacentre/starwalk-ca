@@ -1,0 +1,20 @@
+$ ca cert rm --help
+[exit 0]
+── stdout
+
+Usage:
+  ca cert rm [id] [flags]
+
+  Remove a standalone cert. Files already on the node stay until removed by hand.
+
+Flags:
+  --id <name>  (required)            Cert id
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

@@ -1,0 +1,32 @@
+$ ca node add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node add [name] [flags]
+
+  Enroll a node through the bootstrap window opened by the node installer.
+
+Flags:
+  --name <name>  (required)          Friendly name for the node (e.g. grafana-01)
+  --ip <host>  (required)            IP address or hostname of the node
+  --port <port>  (required)          Bootstrap SSH port printed by the node installer
+  --user <user>  (required)          Bootstrap username printed by the node installer
+  --pass-file <str>                  File containing the bootstrap password
+  --ssh-port <port>                  Regular SSH port after bootstrap
+  --host-key-fp <str>                Expected host key fingerprint (SHA256:...) — skips the prompt
+  --cert-user <user>                 Account the CA logs in as after enrollment
+  --pass <str>                       Bootstrap password (deprecated: visible in ps and shell history)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node add web-01 --ip 10.0.0.5 --port 2222 --user bootstrap-<ID> --pass-file ./pw
+  SSHPASS='...' ca node add web-01 --ip 10.0.0.5 --port 2222 --user bootstrap-<ID> --yes
+
+── stderr

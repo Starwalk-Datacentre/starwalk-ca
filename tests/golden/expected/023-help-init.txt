@@ -1,0 +1,32 @@
+$ ca init --help
+[exit 0]
+── stdout
+
+Usage:
+  ca init [flags]
+
+  Create the certificate authority (once, as root). Unattended with flags or --answers, interactive otherwise.
+
+Flags:
+  --name <str>                       CA / datacenter name shown in every certificate (required, here or in --answers)
+  --answers <str>                    File with the answers: 'key = value' lines named like the flags (flags win)
+  --dns <host>                       CA hostname (default: ca.<host domain> or ca.internal)
+  --provisioner <str>                Admin contact e-mail (default: admin@<dns>)
+  --passphrase-file <str>            File with the CA key passphrase (otherwise prompted twice)
+  --passphrase-store <str>           auto | systemd-creds | file
+  --renew-at <str>                   (deprecated, ignored) the timer runs every 15 minutes and renews what is due
+  --keep-plaintext-root              Keep step's plaintext root key (not recommended)
+  --no-timer                         Do not enable ca-renew.timer
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca init --name 'Starwalk Datacentre'
+  sudo ca init --name 'Lab CA' --dns ca.lab.internal --passphrase-file /root/ca.pass --yes
+  sudo ca init --answers /root/ca-init.conf --yes
+
+── stderr

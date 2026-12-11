@@ -1,0 +1,19 @@
+$ ca cert ls --help
+[exit 0]
+── stdout
+
+Usage:
+  ca cert ls [flags]
+
+  List all certs (standalone and route), with their last renewal.
+
+Flags:
+  --node <name>                      Only this node
+  --service <name>                   Only this service
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

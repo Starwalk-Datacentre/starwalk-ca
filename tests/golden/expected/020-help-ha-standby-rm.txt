@@ -1,0 +1,18 @@
+$ ca ha standby rm --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha standby rm [flags]
+
+  Release the standby: it stops being one and keeps its copy of the data.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

@@ -1,0 +1,11 @@
+$ ca profile show default
+[exit 0]
+── stdout
+  # /opt/starwalk-ca/releases/1.2.2/templates/profiles/default.conf
+  lifetime         7d
+  renew_before     <N>h
+  key_type         ec-p256
+  eku              auto
+  description      7-day certs, renew at <N>h left
+  san_patterns    
+── stderr

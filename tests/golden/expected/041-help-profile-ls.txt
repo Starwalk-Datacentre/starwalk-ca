@@ -1,0 +1,17 @@
+$ ca profile ls --help
+[exit 0]
+── stdout
+
+Usage:
+  ca profile ls [flags]
+
+  List cert profiles: lifetime, renewal window, key type, EKU. Local overrides are marked *.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

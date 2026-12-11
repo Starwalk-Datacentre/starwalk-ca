@@ -1,0 +1,81 @@
+name: rust
+
+# The Rust rewrite (crates/, docs/rust/contract.md). Runs beside ci.yml, which
+# keeps testing the Bash implementation that is still the shipped product.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_AUDIT_VERSION: "0.23.0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: unit tests
+        run: cargo test --locked --workspace --all-features
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: install cargo-deny and cargo-audit (pinned)
+        run: cargo install --locked "cargo-deny@$CARGO_DENY_VERSION" "cargo-audit@$CARGO_AUDIT_VERSION"
+      - name: cargo deny (advisories, licenses, bans, sources)
+        run: cargo deny --locked check
+      - name: cargo audit
+        run: cargo audit --deny warnings
+
+  build:
+    # static musl binaries, built natively on each architecture
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain and musl
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: release build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: size, start-up and static linking budgets
+        run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starwalk-ca-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/ca
+            target/${{ matrix.target }}/release/ca-agent
+            target/${{ matrix.target }}/release/ca-agent-priv
+          retention-days: 14

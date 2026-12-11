@@ -1,0 +1,22 @@
+$ ca route member add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route member add [name] [flags]
+
+  Add a node to a route's outreach or app pool.
+
+Flags:
+  --name <name>  (required)          Route name
+  --outreach <str>                   Outreach node
+  --app <str>                        App node, optionally name:ip
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

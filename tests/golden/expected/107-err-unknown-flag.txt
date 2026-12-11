@@ -1,0 +1,6 @@
+$ ca node ls --frobnicate
+[exit 64]
+── stdout
+── stderr
+[✗] Unknown flag: --frobnicate
+    Run: ca node ls --help

@@ -1,0 +1,20 @@
+$ ca metrics --help
+[exit 0]
+── stdout
+
+Usage:
+  ca metrics [flags]
+
+  Print Prometheus metrics (cert expiry, renewals, node health).
+
+Flags:
+  --write                            Write CA_METRICS_FILE (node_exporter textfile collector) instead of printing
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca metrics | grep expiry
+
+── stderr

@@ -1,0 +1,19 @@
+$ ca template show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca template show [kind] [name] [flags]
+
+  Show a template, parsed and validated.
+
+Flags:
+  --kind <str>  (required)           services | profiles | snippets
+  --name <str>  (required)           Template name (snippets: <service>/<role>)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

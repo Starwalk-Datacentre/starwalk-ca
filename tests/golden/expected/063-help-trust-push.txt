@@ -1,0 +1,23 @@
+$ ca trust push --help
+[exit 0]
+── stdout
+
+Usage:
+  ca trust push [flags]
+
+  Push the trust bundle to agent nodes and reload their services so they read it.
+
+Flags:
+  --node <name>                      One node
+  --all                              Every agent node
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca trust push --all
+
+── stderr

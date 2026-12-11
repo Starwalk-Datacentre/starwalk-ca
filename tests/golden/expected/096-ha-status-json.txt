@@ -1,0 +1,18 @@
+$ ca ha status --json
+[exit 0]
+── stdout
+{
+  "role": "standalone",
+  "epoch": 1,
+  "since": null,
+  "peer": null,
+  "primary": null,
+  "sync": null,
+  "heartbeat": null,
+  "heartbeat_age_s": null,
+  "standby": null,
+  "stale_minutes": 10,
+  "auto_promote": false,
+  "promote_after_minutes": 30
+}
+── stderr

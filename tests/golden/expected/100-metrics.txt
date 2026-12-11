@@ -1,0 +1,53 @@
+$ ca metrics
+[exit 0]
+── stdout
+# HELP ca_info Control plane version and signing CA
+# TYPE ca_info gauge
+ca_info{version="1.2.2",signing="intermediate"} 1
+# HELP ca_cert_expiry_timestamp_seconds Expiry of the cert issued for this id
+# TYPE ca_cert_expiry_timestamp_seconds gauge
+ca_cert_expiry_timestamp_seconds{cert="outreach_web.golden.test",node="node1",service="nginx"} <EPOCH>
+ca_cert_expiry_timestamp_seconds{cert="app_web",node="node2",service="nginx"} <EPOCH>
+ca_cert_expiry_timestamp_seconds{cert="api-tls",node="node2",service="nginx"} <EPOCH>
+# HELP ca_cert_last_success_timestamp_seconds Last successful renewal
+# TYPE ca_cert_last_success_timestamp_seconds gauge
+ca_cert_last_success_timestamp_seconds{cert="outreach_web.golden.test",node="node1",service="nginx"} <EPOCH>
+ca_cert_last_success_timestamp_seconds{cert="app_web",node="node2",service="nginx"} <EPOCH>
+ca_cert_last_success_timestamp_seconds{cert="api-tls",node="node2",service="nginx"} <EPOCH>
+# HELP ca_cert_renew_failures Consecutive failed renewals
+# TYPE ca_cert_renew_failures gauge
+ca_cert_renew_failures{cert="outreach_web.golden.test",node="node1",service="nginx"} 0
+ca_cert_renew_failures{cert="app_web",node="node2",service="nginx"} 0
+ca_cert_renew_failures{cert="api-tls",node="node2",service="nginx"} 0
+# HELP ca_cert_status 1 for the status each cert is in (ok, due, expiring, expired, never)
+# TYPE ca_cert_status gauge
+ca_cert_status{cert="outreach_web.golden.test",node="node1",service="nginx",status="ok"} 1
+ca_cert_status{cert="app_web",node="node2",service="nginx",status="ok"} 1
+ca_cert_status{cert="api-tls",node="node2",service="nginx",status="ok"} 1
+# HELP ca_renew_last_tick_timestamp_seconds Last time a renew run looked at the certs
+# TYPE ca_renew_last_tick_timestamp_seconds gauge
+ca_renew_last_tick_timestamp_seconds <EPOCH>
+# HELP ca_renew_last_run_timestamp_seconds Last renewal run that had work
+# TYPE ca_renew_last_run_timestamp_seconds gauge
+ca_renew_last_run_timestamp_seconds <EPOCH>
+# HELP ca_renew_last_success_timestamp_seconds Last renewal run in which nothing failed
+# TYPE ca_renew_last_success_timestamp_seconds gauge
+ca_renew_last_success_timestamp_seconds <EPOCH>
+# HELP ca_renew_last_run_certs Certs in the last renewal run by result
+# TYPE ca_renew_last_run_certs gauge
+ca_renew_last_run_certs{result="renewed"} 3
+ca_renew_last_run_certs{result="failed"} 0
+ca_renew_last_run_certs{result="halted"} 0
+# HELP ca_node_reachable 1 if the last contact with the node worked
+# TYPE ca_node_reachable gauge
+ca_node_reachable{node="node1"} 1
+ca_node_reachable{node="node2"} 1
+# HELP ca_node_last_seen_timestamp_seconds Last successful contact with the node
+# TYPE ca_node_last_seen_timestamp_seconds gauge
+ca_node_last_seen_timestamp_seconds{node="node1"} <EPOCH>
+ca_node_last_seen_timestamp_seconds{node="node2"} <EPOCH>
+# HELP ca_ca_expiry_timestamp_seconds Expiry of the CA certificates
+# TYPE ca_ca_expiry_timestamp_seconds gauge
+ca_ca_expiry_timestamp_seconds{role="root"} <EPOCH>
+ca_ca_expiry_timestamp_seconds{role="intermediate"} <EPOCH>
+── stderr

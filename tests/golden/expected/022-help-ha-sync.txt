@@ -1,0 +1,17 @@
+$ ca ha sync --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha sync [flags]
+
+  Push the state to the standby now (primary only).
+
+Flags:
+  --force                            Send the whole payload even if nothing changed
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

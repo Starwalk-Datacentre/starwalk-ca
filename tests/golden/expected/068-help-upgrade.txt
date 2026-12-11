@@ -1,0 +1,32 @@
+$ ca upgrade --help
+[exit 0]
+── stdout
+
+Usage:
+  ca upgrade [version] [flags]
+
+  Install the newest release, or the version you name, after verifying it and asking you; roll back a tarball install (run as root).
+
+Flags:
+  --version <str>                    Release to install, e.g. 1.2.0 (default: the newest)
+  --file <str>                       Local release tarball instead of downloading (tarball installs)
+  --sha256 <str>                     Expected SHA-256 of --file
+  --checksums <str>                  SHA256SUMS file listing --file
+  --rollback                         Switch back to the previous release (tarball installs)
+  --list                             List installed releases
+  --force                            Reinstall even if that version is already current
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca upgrade                   # the newest release
+  sudo ca upgrade 1.2.0
+  sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS
+  sudo ca upgrade --rollback
+
+── stderr
