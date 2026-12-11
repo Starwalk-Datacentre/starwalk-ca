@@ -83,6 +83,10 @@ jobs:
         run: |
           cargo build --locked --release --target ${{ matrix.target }}
           cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
+          # the node binaries come from the release-agent profile (Cargo.toml)
+          cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
+          cp target/${{ matrix.target }}/release-agent/ca-agent target/${{ matrix.target }}/release-agent/ca-agent-priv \
+            target/${{ matrix.target }}/release/
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
       - uses: actions/upload-artifact@v4
@@ -94,6 +98,32 @@ jobs:
             target/${{ matrix.target }}/release/ca-agent-priv
             target/${{ matrix.target }}/release/examples/pkitool
           retention-days: 14
+
+  agent:
+    # the Rust node agent request by request against the 1.2.x Bash agent, installed for
+    # real, and driven by the 1.2.x control plane's own tests (an old control plane with a
+    # new agent, as during an upgrade)
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: starwalk-ca-x86_64-unknown-linux-musl
+          path: rust-bin
+      - name: test tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client
+          chmod +x rust-bin/ca-agent rust-bin/ca-agent-priv
+      - name: side by side with the Bash agent (relocated, and the root helper on the real paths)
+        run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_AGENT_SYSTEM=1 bash tests/rust/agent-vs-bash.sh
+      - name: installed for real (cert user, the sudo rule, root-owned templates), side by side
+        run: sudo CA_AGENT_RUST="$PWD/rust-bin" bash tests/rust/agent-system.sh
+      - name: the 1.2.x control plane's tests, with the Rust agent on their fake nodes
+        run: |
+          CA_AGENT_RUST="$PWD/rust-bin" bats tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats \
+            tests/unit/hostile.bats tests/unit/ha.bats tests/unit/nodeset.bats tests/unit/pools.bats \
+            tests/unit/observe.bats tests/unit/pki.bats tests/unit/profile.bats
 
   golden:
     # the Rust ca against the 1.2.2 recordings it covers so far (tests/golden/rust-covered)

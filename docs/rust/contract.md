@@ -114,7 +114,7 @@ Checked in CI by `tests/rust/budgets.sh`:
 | | Budget |
 |---|---|
 | `ca` (including the agent binaries it carries for nodes) | ≤ 15 MB, static |
-| `ca-agent`, `ca-agent-priv` | ≤ 3 MB each, static |
+| `ca-agent`, `ca-agent-priv` | ≤ 3 MB each, static (built with the `release-agent` profile: aws-lc's size-optimized build) |
 | `ca version` start-up | ≤ 10 ms |
 | Renewing 50 nodes | less memory and time than 1.2.2 |
 
@@ -123,7 +123,8 @@ Checked in CI by `tests/rust/budgets.sh`:
 - **Control plane:** nothing from outside the binary. It uses `systemd-creds` and
   `systemctl` where systemd exists, and `sendmail` only if `NOTIFY_MAIL` is set.
 - **Nodes:** `sshd` and `sudo` (one fixed rule), plus each service's own tools (nginx and
-  so on).
+  so on). The agent makes keys and CSRs and checks chains itself: no openssl. Installing
+  or updating it runs a bundle with `bash`, as in 1.2.x.
 
 ## How it is checked
 
@@ -144,10 +145,21 @@ Checked in CI by `tests/rust/budgets.sh`:
   only differences allowed are the version number, the clock and `mktemp` names.
 - `tests/rust/diff-vs-gnu.py` (CI, job `test`) holds the `--dry-run` registry diff to GNU
   `diff -u` (see "Deliberate differences").
+- The node agent (CI, job `agent`):
+  - `tests/rust/agent-vs-bash.sh` runs every request shape against the Bash agent and the
+    Rust one under relocated roots (136 requests: parsing, fencing, each key type, trust,
+    stage with and without intermediates, every activate and rollback outcome, config,
+    the root helper's verbs, and its refusal of untrusted templates on the real paths).
+    Replies, exit codes, stderr and the files left behind must match.
+  - `tests/rust/agent-system.sh` installs each agent for real (a `cert` user, the sudo
+    rule, root-owned templates) and drives it the way sshd runs the forced command.
+  - The 1.2.x control plane's own suites (`tests/unit/agent.bats`, `renew`, `operations`,
+    `hostile`, `ha`, `nodeset`, `pools`, `observe`, `pki`, `profile`: 129 tests) run
+    with the Rust agent on their fake nodes (`CA_AGENT_RUST=<dir>`): an old control plane
+    driving a new agent, as during an upgrade.
 - Later phases add:
   - the integration lab against both implementations;
-  - mixed-version runs (Rust control plane with Bash agents and the reverse, mixed HA
-    pairs);
+  - mixed-version runs (the Rust control plane with Bash agents, mixed HA pairs);
   - upgrade and rollback runs between 1.2.2 and 2.0;
   - fuzz targets for every parser of untrusted input.
 
@@ -190,6 +202,22 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
   likewise PKCS#8 PBES2.
 - **`ca pki use-intermediate --revert` without `CA_KEY_ENC`** exits 3 with "The root key is
   not on this host …"; 1.2.2 stopped on an unbound variable (exit 1).
+- **The node agent** answers every request as 1.2.x's does (`tests/rust/agent-vs-bash.sh`),
+  except:
+  - It checks a payload in memory before writing it. 1.2.x copied stdin into
+    `/var/lib/ca-agent/staging/` first and left the copy there when the check failed
+    (`<id>.crt`, `config-<name>`).
+  - `trust` refuses a bundle with a `CERTIFICATE` block that is not a certificate (`ERR the
+    bundle holds something that is not a certificate`). 1.2.x checked only the first
+    one, staged the rest, and every later `stage` on that node then failed.
+  - A health command that is not installed fails with `<command>: command not found`,
+    without the path of `activate.sh` (which 2.0 does not ship). The root helper's
+    `exec` failure has no line number (`ca-agent-priv: exec: <command>: not found`).
+  - `own` changes ownership itself, never following a symlink, and resolves `owner` and
+    `group` from `/etc/passwd` and `/etc/group`. An account only a directory service
+    (LDAP, SSSD) knows is reported as an invalid user, as `chown` reports a missing one.
+  - Keys are the same PKCS#8 PEM; a P-384 CSR is signed with SHA-384 (openssl used
+    SHA-256). `hello` still reports `openssl` when it is installed, and nothing when not.
 
 ## Phases
 
@@ -198,7 +226,7 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
 | 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5), upgrading a schema-1 registry (2, it writes) |
 | 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | 2a done: the write path (registry and state writes under the same locks as 1.2.x, atomic, with `.bak`; the audit log; the standby guard; `--dry-run` diffs) and the commands that change only the registry and templates: `service add/set/rm`, `cert add/rm/enable/disable`, `route add/rm`, `route member add/rm`, `profile new/set/rm/reset/apply`, `node rm`; plus `service ls`, `notify show`, `route snippet`. Not yet: `--install`, `--renew` and `cert revoke` (they need the agent and renewal engine, phase 4); handing a change to the HA standby right away (phase 5; the HA timer still carries it). 2b done: key formats and signing (`crates/ca-pki`): reads 1.2.x's root key (`openssl enc` around step's PEM) and intermediate key (legacy encrypted PEM), writes PKCS#8 PBES2 (PBKDF2-SHA256 600k, AES-256-CBC) that 1.2.x's `openssl pkey` opens, generates ec-p256/p384, ed25519 and RSA keys, verifies CSRs (signature first; key type must match the profile; RSA < 2048, P-521, RSA-PSS refused), and issues leaf and CA certs whose TBSCertificate is byte-identical to step's for every key type, EKU and CN shape (`tests/rust/pki-vs-step.sh`, 116 checks, in the CI golden job). 2c done: `init`, `pki use-intermediate`, `pki root export`, `backup`, `restore` (see "Deliberate differences"). Checked side by side with 1.2.2 and across versions by `tests/rust/init-vs-bash.sh` (32), `tests/rust/backup-vs-bash.sh` (58) and 32 `pki` cases in `tests/golden/compare.sh`. Left for phase 4: upgrading a schema-1 registry |
-| 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
+| 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | 3a done: `ca-agent` and `ca-agent-priv` (`crates/ca-agent`): every verb of docs/agent-protocol.md, `activate.sh` folded into the agent, keys and CSRs made natively, chains checked like `openssl verify -untrusted`, template commands run without a shell. Static, 1.8 MB and 0.5 MB. Checked request by request against the Bash agent, installed for real, and under the 1.2.x control plane's tests (see "How it is checked"). Next: `ca-agent bootstrap` (the enrollment window `node/install.sh` opens), and the bundle a 2.0 control plane sends (phase 4, with enrollment) |
 | 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |
 | 5 | HA | |
 | 6 | `upgrade`/`update`/rollback, `migrate`, `uninstall`, packages | |

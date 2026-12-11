@@ -254,6 +254,19 @@ impl Cert {
 /// verifying, every certificate valid at `now`, every issuer a CA within its
 /// path length. Err says why not, in openssl's words.
 pub fn verify_chain(cert: &Cert, bundle: &[Cert], now: i64) -> Result<(), &'static str> {
+    verify_chain_with(cert, &[], bundle, now)
+}
+
+/// `openssl verify -CAfile <trusted> -untrusted <untrusted> <cert>`: as
+/// [`verify_chain`], with intermediates also taken from `untrusted` (the node
+/// agent's `stage` passes the chain that came with the certificate). The path
+/// still has to end at a self-issued certificate of `trusted`.
+pub fn verify_chain_with(
+    cert: &Cert,
+    untrusted: &[Cert],
+    trusted: &[Cert],
+    now: i64,
+) -> Result<(), &'static str> {
     if !cert.valid_at(now) {
         return Err(if cert.not_before() > now {
             "certificate is not yet valid"
@@ -264,10 +277,15 @@ pub fn verify_chain(cert: &Cert, bundle: &[Cert], now: i64) -> Result<(), &'stat
     let mut cur = cert;
     // `below`: CAs between the issuer looked for and the target (RFC 5280 path length)
     for below in 0_u32..10 {
-        if cur.self_issued() && bundle.iter().any(|b| b.der == cur.der) {
+        if cur.self_issued() && trusted.iter().any(|b| b.der == cur.der) {
             return Ok(());
         }
-        let Some(issuer) = bundle.iter().find(|b| b.der != cur.der && cur.signed_by(b)) else {
+        // openssl looks in the trust store first
+        let Some(issuer) = trusted
+            .iter()
+            .chain(untrusted)
+            .find(|b| b.der != cur.der && cur.signed_by(b))
+        else {
             return Err("unable to get local issuer certificate");
         };
         if !issuer.is_ca() {

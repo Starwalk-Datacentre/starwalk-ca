@@ -62,3 +62,14 @@ strip = true
 panic = "abort"
 debug = false
 incremental = false
+
+# The node binaries (ca-agent, ca-agent-priv): release, with aws-lc's
+# size-optimized build (OPENSSL_SMALL, no AVX-512 assembly; still constant-time),
+# which takes the agent from 3.2 MB to 1.8 MB. The control plane keeps the fast
+# build: PBKDF2, run for every key it opens, is twice as fast there.
+#   cargo build --locked --profile release-agent -p ca-agent
+[profile.release-agent]
+inherits = "release"
+
+[profile.release-agent.package.aws-lc-sys]
+opt-level = "s"
