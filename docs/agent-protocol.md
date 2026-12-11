@@ -69,7 +69,7 @@ Line-oriented, `|`-separated fields, then a terminator:
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
 | `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
-| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node |
+| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node. A 1.x agent reads at most 256 KiB here, the 2.0 agent 64 MiB (a 2.0 bundle carries the native agent): a 1.x node takes the step to 2.0 by hand, once |
 
 ## What runs as root
 

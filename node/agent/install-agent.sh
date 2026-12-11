@@ -34,7 +34,7 @@ done
 [[ "$(id -u)" == 0 ]] || { echo "[agent] must run as root" >&2; exit 1; }
 [[ "$CERT_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "[agent] bad cert user" >&2; exit 64; }
 id "$CERT_USER" >/dev/null 2>&1 || { echo "[agent] user $CERT_USER does not exist — run the node installer first" >&2; exit 1; }
-for c in openssl sudo visudo install base64 tar; do
+for c in sudo visudo install base64 tar; do
   command -v "$c" >/dev/null 2>&1 || { echo "[agent] missing command: $c" >&2; exit 1; }
 done
 
@@ -42,6 +42,18 @@ LIB=/usr/local/lib/ca-agent ETC=/etc/ca-agent STATE=/var/lib/ca-agent
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "${tmp:?}"' EXIT
 _ca_payload | tar -xzf - -C "$tmp"
+# A 2.0 bundle carries the native agent for each architecture under bin/<arch>/
+if [[ -d "$tmp/bin" ]]; then
+  arch="$(uname -m)"
+  [[ -f "$tmp/bin/$arch/ca-agent" && -f "$tmp/bin/$arch/ca-agent-priv" ]] \
+    || { echo "[agent] this bundle has no agent for $arch (it has: $(ls "$tmp/bin" | paste -sd' ' -))" >&2; exit 1; }
+  mv -f "$tmp/bin/$arch/ca-agent" "$tmp/bin/$arch/ca-agent-priv" "$tmp/"
+  rm -rf -- "${tmp:?}/bin"
+fi
+# the shell agent (1.x) makes keys with openssl; the native one needs nothing
+if [[ "$(head -c 2 "$tmp/ca-agent" 2>/dev/null)" == '#!' ]]; then
+  command -v openssl >/dev/null 2>&1 || { echo "[agent] missing command: openssl" >&2; exit 1; }
+fi
 [[ -f "$tmp/ca-agent" && -f "$tmp/ca-agent-priv" && -f "$tmp/activate.sh" && -f "$tmp/VERSION" ]] \
   || { echo "[agent] bundle is incomplete" >&2; exit 1; }
 version="$(cat "$tmp/VERSION")"

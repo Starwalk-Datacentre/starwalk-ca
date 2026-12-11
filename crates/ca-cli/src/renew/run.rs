@@ -21,12 +21,12 @@ use ca_core::templates::Templates;
 use ca_core::time::{Utc, now};
 use ca_pki::issue::{self, Eku, LeafSpec};
 use ca_pki::keys::{KeyType, PrivateKey};
-use ca_ssh::client::{Auth, Dest, Options, Output, shell_quote};
-use ca_ssh::conn::Conn;
+use ca_ssh::client::{Options, shell_quote};
 
 use super::plan::{Batch, Job, s};
 use super::signer::Signer;
 use crate::notifier::{Notifier, state_write};
+use crate::remote::{Link, agent_raw};
 
 /// The legacy nodes' activation script, run there with `bash -s`.
 const ACTIVATE_SH: &str = include_str!("../../../../lib/remote/activate.sh");
@@ -180,141 +180,7 @@ fn cut(s: &str, n: usize) -> String {
     s.get(..i).unwrap_or("").to_owned()
 }
 
-// ── The connection to one node ──────────────────────────────────────────────
-
-/// One node's connection, opened on first use and again after a broken one
-/// (OpenSSH's ControlMaster did the same).
-struct Link<'e> {
-    name: String,
-    env: &'e Env<'e>,
-    conn: RefCell<Option<Conn>>,
-}
-
-impl<'e> Link<'e> {
-    fn new(env: &'e Env<'e>, name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-            env,
-            conn: RefCell::new(None),
-        }
-    }
-
-    fn dest_auth(&self) -> (Dest, Auth) {
-        let null = Value::Null;
-        let n = self.env.node(&self.name).unwrap_or(&null);
-        let port = json::get(n, "ssh_port")
-            .filter(|v| json::truthy(Some(v)))
-            .map_or_else(|| "22".to_owned(), json::tostring);
-        let user = json::get(n, "cert_user")
-            .filter(|v| json::truthy(Some(v)))
-            .map_or_else(|| "cert".to_owned(), json::tostring);
-        (
-            Dest {
-                host: s(n, "ip"),
-                port: port.parse().unwrap_or(22),
-                user,
-            },
-            Auth::Key(PathBuf::from(s(n, "key"))),
-        )
-    }
-
-    fn with_conn(&self, f: impl FnOnce(&Conn) -> Output) -> Output {
-        let mut slot = self.conn.borrow_mut();
-        if slot.is_none() {
-            let (dest, auth) = self.dest_auth();
-            match Conn::open(&dest, &auth, &self.env.ssh) {
-                Ok(c) => *slot = Some(c),
-                Err(f) => {
-                    return Output {
-                        stdout: Vec::new(),
-                        stderr: format!("{}\n", f.message).into_bytes(),
-                        code: f.code,
-                    };
-                }
-            }
-        }
-        let out = slot.as_ref().map_or_else(Output::default, f);
-        if out.code == ca_ssh::client::EXIT_SSH {
-            *slot = None;
-        }
-        out
-    }
-
-    /// `node_ssh <node> <command>`
-    fn exec(&self, command: &str, stdin: &[u8]) -> Output {
-        self.with_conn(|c| c.exec(command, stdin))
-    }
-
-    /// `node_scp <node> <data> <remote path>`
-    fn scp(&self, data: &[u8], mode: u32, remote: &str) -> Output {
-        self.with_conn(|c| c.scp_put(data, mode, remote))
-    }
-
-    /// `node_close`
-    fn close(&self) {
-        self.conn.borrow_mut().take();
-    }
-}
-
-/// An agent request's outcome: its reply, or the exit code (reason logged).
-struct Reply {
-    stdout: String,
-    code: i32,
-    /// what `agent_call` printed to stderr, in order (`err`/`warn`)
-    notes: Vec<(bool, String)>,
-}
-
-/// `agent_call` without printing: the reply and the notes it would print.
-fn agent_raw(link: &Link, words: &[&str], payload: &[u8]) -> Reply {
-    let line = match ca_proto::request(&link.env.epoch, words) {
-        Ok(l) => l,
-        Err(bad) => {
-            return Reply {
-                stdout: String::new(),
-                code: 64,
-                notes: vec![(true, format!("agent request: refusing argument '{bad}'"))],
-            };
-        }
-    };
-    let verb = words.first().copied().unwrap_or("");
-    let stdin = if ca_proto::takes_payload(verb) {
-        payload
-    } else {
-        b""
-    };
-    let o = link.exec(&line, stdin);
-    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&o.stderr);
-    let sshmsg = ca_proto::last_line(&stderr).to_owned();
-    let rc = o.code;
-    let node = &link.name;
-    let mut notes = Vec::new();
-    let code = if let Some(reason) = ca_proto::err_reason(&stdout) {
-        notes.push((true, format!("agent on {node}: {reason}")));
-        if rc != 0 { rc } else { 1 }
-    } else if rc != 0 {
-        let why = if sshmsg.is_empty() {
-            ca_proto::last_line(&stdout).to_owned()
-        } else {
-            sshmsg
-        };
-        notes.push((
-            true,
-            format!("agent on {node}: ssh failed (exit {rc}): {why}"),
-        ));
-        rc
-    } else {
-        if !sshmsg.is_empty() {
-            notes.push((false, format!("agent on {node}: {sshmsg}")));
-        }
-        0
-    };
-    Reply {
-        stdout,
-        code,
-        notes,
-    }
-}
+// ── Agent requests ──────────────────────────────────────────────────────────
 
 /// `agent_call <node> <words...>`: the reply, or the exit code.
 fn agent_call(log: &Log, link: &Link, words: &[&str], payload: &[u8]) -> Result<String, i32> {
@@ -978,7 +844,8 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
     let mut res = JobOut::default();
     for np in &job.nodes {
         let node = &np.node;
-        let link = Link::new(env, node);
+        let null = Value::Null;
+        let link = Link::node(node, env.node(node).unwrap_or(&null), &env.ssh, &env.epoch);
         let mut prepared = false;
         let (mut prep_rc, mut prep_err) = (0, String::new());
         for b in &np.batches {

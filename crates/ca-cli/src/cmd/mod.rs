@@ -8,6 +8,7 @@ mod certw;
 mod ha;
 mod init;
 mod inventory;
+mod nodeops;
 mod nodew;
 mod notify;
 mod pki;
@@ -70,6 +71,11 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "profile reset" => profilew::reset(ctx, p),
         "profile apply" => profilew::apply(ctx, p),
         "node rm" => nodew::rm(ctx, p),
+        "node add" => nodeops::add(ctx, p),
+        "node pin" => nodeops::pin(ctx, p),
+        "node set" => nodeops::set(ctx, spec, p),
+        "node bundle" => nodeops::bundle(ctx),
+        "node upgrade" => nodeops::upgrade(ctx, spec, p),
         "notify show" => notify::show(ctx),
         "renew" => crate::renew::renew(ctx, spec, p),
         _ => return None,

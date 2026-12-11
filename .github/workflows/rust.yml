@@ -28,6 +28,8 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: clippy (release features only)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
     runs-on: ubuntu-24.04
@@ -63,8 +65,8 @@ jobs:
       - name: cargo audit
         run: cargo audit --deny warnings
 
-  build:
-    # static musl binaries, built natively on each architecture
+  agents:
+    # the node agent, static, built natively on each architecture: every ca carries both
     strategy:
       fail-fast: false
       matrix:
@@ -79,15 +81,51 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
+      - name: release build (the release-agent profile, Cargo.toml)
+        run: cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ca-agent-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release-agent/ca-agent
+            target/${{ matrix.target }}/release-agent/ca-agent-priv
+          retention-days: 14
+
+  build:
+    # static musl binaries, built natively on each architecture, with the node agent for
+    # both architectures inside ca (CA_AGENT_EMBED, crates/ca-cli/build.rs)
+    needs: agents
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl,  arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain and musl
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ca-agent-*
+          path: agents
+      - name: the agents to embed, by architecture
+        run: |
+          for a in x86_64 aarch64; do
+            mkdir -p "embed/$a"
+            cp "agents/ca-agent-$a-unknown-linux-musl/ca-agent" "agents/ca-agent-$a-unknown-linux-musl/ca-agent-priv" "embed/$a/"
+          done
+          chmod 755 embed/*/*
       - name: release build
         run: |
-          cargo build --locked --release --target ${{ matrix.target }}
+          CA_AGENT_EMBED="$PWD/embed" cargo build --locked --release --target ${{ matrix.target }}
           cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
           cargo build --locked --release --target ${{ matrix.target }} -p ca-ssh --example sshtool
-          # the node binaries come from the release-agent profile (Cargo.toml)
-          cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
-          cp target/${{ matrix.target }}/release-agent/ca-agent target/${{ matrix.target }}/release-agent/ca-agent-priv \
-            target/${{ matrix.target }}/release/
+          cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv target/${{ matrix.target }}/release/
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
       - uses: actions/upload-artifact@v4
@@ -126,6 +164,10 @@ jobs:
         run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_BOOTSTRAP_EXPIRY=1 bash tests/rust/bootstrap-vs-bash.sh
       - name: the built-in SSH client against OpenSSH as lib/ssh.sh runs it (a throwaway sshd)
         run: sudo CA_SSHTOOL="$PWD/rust-bin/examples/sshtool" bash tests/rust/ssh-vs-openssh.sh
+      - name: enrollment (node add) side by side with the Bash ca, then the 2.0 agent for real
+        run: |
+          chmod +x rust-bin/ca
+          sudo CA_BIN="$PWD/rust-bin/ca" bash tests/rust/enroll-vs-bash.sh
       - name: the 1.2.x control plane's tests, with the Rust agent on their fake nodes
         run: |
           CA_AGENT_RUST="$PWD/rust-bin" bats tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats \
