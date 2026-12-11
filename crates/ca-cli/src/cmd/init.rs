@@ -208,7 +208,7 @@ fn write_replace(p: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     })
 }
 
-fn umask_mode(want: u32) -> u32 {
+pub(super) fn umask_mode(want: u32) -> u32 {
     // read the umask without changing it for good
     let old = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     rustix::process::umask(old);

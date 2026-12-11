@@ -161,7 +161,7 @@ sudo ca restore --input /root/ca.cabackup --verify-only             # check that
 sudo ca doctor                                                      # fix anything it reports
 ```
 
-The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: up to 1.1.2, one made after the root key is taken offline
+The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: in 1.x, one made after the root key is taken offline
 [cannot be restored](docs/troubleshooting.md#backups).
 
 Then work through the [hardening checklist](docs/security.md#hardening-checklist).

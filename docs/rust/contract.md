@@ -164,6 +164,32 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
 - **`--pass-file` in the audit log.** 1.2.2 re-executes itself to drop privileges and
   records the descriptor it passed (`/dev/fd/10`); 2.0 drops privileges in-process and
   records the path that was given.
+- **`ca backup --format v2|legacy`** (new flag, `crates/ca-cli/spec/additions.sh`;
+  recording `tests/golden/expected-2.0/005-help-backup.txt`). 2.0 writes backups in an
+  authenticated envelope by default (`SWCABAK2`: PBKDF2-SHA256 600k, AES-256-GCM over the
+  whole file, header included), so a changed byte is refused before anything is
+  unpacked. The archive inside is 1.2.x's tar.gz, unchanged. `--format legacy` writes
+  1.2.x's `openssl enc` envelope, which 1.2.x restores (for a rollback). `ca restore`
+  reads both; 1.2.x refuses a v2 backup with its usual "Cannot decrypt" message.
+- **`ca restore` is stricter and safer.** It unpacks in memory and writes nothing until
+  every check has passed (1.2.x unpacked into a temporary directory, passphrase
+  included). It refuses archives with anything but regular files and directories
+  (symlinks, hard links, devices), absolute paths or `..`, and files `SHA256SUMS` does not
+  list (each reported as `./<path>: not listed in SHA256SUMS`); 1.2.x extracted these.
+  Mismatched checksums are reported as `sha256sum -c` reports them.
+- **Backups of a CA whose root key is offline restore.** After `ca pki root export
+  --remove` there is no `CA_KEY_ENC`; 1.x stopped with `Backup has no CA key at`. 2.0
+  checks the intermediate key instead, so it restores those backups, including ones 1.x
+  made.
+- **`ca backup` leaves out what it can't archive faithfully.** A symlink or special file in
+  the data directory is reported (`Not backed up …`) instead of being archived as a link.
+- **`ca init` makes the PKI itself.** "Creating PKI with step..." is now "Creating the
+  PKI..."; the intermediate key is PKCS#8 PBES2 rather than step's MD5-derived PEM (1.2.x
+  opens both); step-ca's server files (`pki/config`, `pki/db`, `pki/templates`), which
+  StarWalk CA never used, are not written. With `--keep-plaintext-root` the kept key is
+  likewise PKCS#8 PBES2.
+- **`ca pki use-intermediate --revert` without `CA_KEY_ENC`** exits 3 with "The root key is
+  not on this host …"; 1.2.2 stopped on an unbound variable (exit 1).
 
 ## Phases
 
@@ -171,7 +197,7 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
 |---|---|---|
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
 | 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5), upgrading a schema-1 registry (2, it writes) |
-| 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | 2a done: the write path (registry and state writes under the same locks as 1.2.x, atomic, with `.bak`; the audit log; the standby guard; `--dry-run` diffs) and the commands that change only the registry and templates: `service add/set/rm`, `cert add/rm/enable/disable`, `route add/rm`, `route member add/rm`, `profile new/set/rm/reset/apply`, `node rm`; plus `service ls`, `notify show`, `route snippet`. Not yet: `--install`, `--renew` and `cert revoke` (they need the agent and renewal engine, phase 4); handing a change to the HA standby right away (phase 5; the HA timer still carries it). 2b done: key formats and signing (`crates/ca-pki`): reads 1.2.x's root key (`openssl enc` around step's PEM) and intermediate key (legacy encrypted PEM), writes PKCS#8 PBES2 (PBKDF2-SHA256 600k, AES-256-CBC) that 1.2.x's `openssl pkey` opens, generates ec-p256/p384, ed25519 and RSA keys, verifies CSRs (signature first; key type must match the profile; RSA < 2048, P-521, RSA-PSS refused), and issues leaf and CA certs whose TBSCertificate is byte-identical to step's for every key type, EKU and CN shape (`tests/rust/pki-vs-step.sh`, 116 checks, in the CI golden job). 2c: `init`, `pki use-intermediate`, `pki root export` done (`init` makes the PKI natively: EC P-256, ten years, root pathlen 1, intermediate pathlen 0; the intermediate key is written as PKCS#8 PBES2 instead of step's MD5-derived PEM; step-ca's unused server files `pki/config`, `pki/db`, `pki/templates` are no longer written; 1.2.x opens and signs with what it makes, `tests/rust/init-vs-bash.sh`; `pki use-intermediate --revert` without `CA_KEY_ENC` exits 3 with a message where 1.2.2 stopped on an unbound variable); `backup`/`restore` next |
+| 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | 2a done: the write path (registry and state writes under the same locks as 1.2.x, atomic, with `.bak`; the audit log; the standby guard; `--dry-run` diffs) and the commands that change only the registry and templates: `service add/set/rm`, `cert add/rm/enable/disable`, `route add/rm`, `route member add/rm`, `profile new/set/rm/reset/apply`, `node rm`; plus `service ls`, `notify show`, `route snippet`. Not yet: `--install`, `--renew` and `cert revoke` (they need the agent and renewal engine, phase 4); handing a change to the HA standby right away (phase 5; the HA timer still carries it). 2b done: key formats and signing (`crates/ca-pki`): reads 1.2.x's root key (`openssl enc` around step's PEM) and intermediate key (legacy encrypted PEM), writes PKCS#8 PBES2 (PBKDF2-SHA256 600k, AES-256-CBC) that 1.2.x's `openssl pkey` opens, generates ec-p256/p384, ed25519 and RSA keys, verifies CSRs (signature first; key type must match the profile; RSA < 2048, P-521, RSA-PSS refused), and issues leaf and CA certs whose TBSCertificate is byte-identical to step's for every key type, EKU and CN shape (`tests/rust/pki-vs-step.sh`, 116 checks, in the CI golden job). 2c done: `init`, `pki use-intermediate`, `pki root export`, `backup`, `restore` (see "Deliberate differences"). Checked side by side with 1.2.2 and across versions by `tests/rust/init-vs-bash.sh` (32), `tests/rust/backup-vs-bash.sh` (58) and 32 `pki` cases in `tests/golden/compare.sh`. Left for phase 4: upgrading a schema-1 registry |
 | 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
 | 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |
 | 5 | HA | |

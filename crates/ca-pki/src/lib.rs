@@ -10,6 +10,7 @@
 //! - `issue`: certificates with the layout step gives them
 //! - `x509`: reading certificates as `openssl x509` describes them
 
+pub mod backup;
 pub mod csr;
 pub mod der;
 pub mod issue;

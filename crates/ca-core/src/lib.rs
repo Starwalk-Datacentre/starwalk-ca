@@ -1,6 +1,7 @@
 //! Shared building blocks of StarWalk CA: paths, configuration, the registry
 //! and state files, templates, output, validation, time and exit codes.
 
+pub mod archive;
 pub mod audit;
 pub mod b64;
 pub mod conf;

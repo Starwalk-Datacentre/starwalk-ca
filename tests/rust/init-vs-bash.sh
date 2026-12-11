@@ -16,7 +16,6 @@
 # reads; 2.0 makes the PKI itself.
 
 set -uo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [[ -n "${CA_BIN:-}" ]] || { echo "set CA_BIN to the ca to compare" >&2; exit 64; }
 [[ $EUID -eq 0 ]] || { echo "run as root (in the lab's cp container)" >&2; exit 64; }
 command -v ca >/dev/null || { echo "the Bash ca is not installed" >&2; exit 3; }
