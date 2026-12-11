@@ -20,6 +20,9 @@ setup() {
   [[ "$(id -u)" == 0 ]] || { echo "run as root" >&2; return 1; }
   id ca >/dev/null || { echo "needs a 'ca' system user" >&2; return 1; }
   command -v systemd-creds >/dev/null || { echo "needs systemd-creds" >&2; return 1; }
+  # run through sudo, but the fake nodes' ca-agent-priv only uses its test root
+  # when no SUDO_USER says it was started by sudo on a real node
+  unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
 
   # a CA with two issued certs, made in the single-directory layout as the suites make it
   setup_ca_home
