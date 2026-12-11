@@ -22,6 +22,8 @@ rustix.workspace = true
 ca-proto.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+ratatui.workspace = true
+ansi-to-tui.workspace = true
 
 [features]
 # CA_SSH_TEST_BACKEND=<fake ssh>: lets the 1.2.x test suites drive this ca (never in releases)

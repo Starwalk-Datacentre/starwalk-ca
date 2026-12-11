@@ -40,6 +40,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-native-certs = "0.8"
 ca-proto = { path = "crates/ca-proto" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "thread", "fs", "rand", "termios", "stdio", "system", "pipe"] }
+# `ca tui`'s own terminal UI: no external program at all, not even gum (docs/rust/contract.md)
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# parses the same ANSI-colored text the dashboard/pager renderers already build, into ratatui's own styled Text
+ansi-to-tui = "9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
