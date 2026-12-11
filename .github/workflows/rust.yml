@@ -194,6 +194,10 @@ jobs:
           sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca
           sudo env CA_ROOT_TESTS=1 CA_BIN="$PWD/target/debug/ca" CA_AGENT_DIR="$PWD/target/debug" \
             bats tests/rust/sealed-as-root.bats
+      - name: migrate --layout, Bash and Rust side by side (no shared suite covers it)
+        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/migrate-layout-vs-bash.bats
+      - name: uninstall, Bash and Rust side by side (no shared suite covers it either)
+        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall-vs-bash.bats
       - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
         run: |
           CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \
