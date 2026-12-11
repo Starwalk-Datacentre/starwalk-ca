@@ -80,7 +80,9 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: release build
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }}
+          cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
       - uses: actions/upload-artifact@v4
@@ -90,6 +92,7 @@ jobs:
             target/${{ matrix.target }}/release/ca
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
+            target/${{ matrix.target }}/release/examples/pkitool
           retention-days: 14
 
   golden:
@@ -109,3 +112,7 @@ jobs:
           CA_BIN="$PWD/rust-bin/ca" ONLY="$only" KEEP_LAB=1 bash tests/golden/capture.sh --check
       - name: side by side with the Bash ca (edge cases and every ported change)
         run: CA_BIN="$PWD/rust-bin/ca" bash tests/golden/compare.sh
+      - name: the Rust PKI against step and openssl, with 1.2.2's keys
+        run: |
+          chmod +x rust-bin/examples/pkitool
+          PKITOOL="$PWD/rust-bin/examples/pkitool" bash tests/rust/pki-vs-step.sh
