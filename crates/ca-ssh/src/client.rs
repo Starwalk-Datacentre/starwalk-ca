@@ -827,6 +827,13 @@ async fn login(
                         remaining_methods, ..
                     } => return Err(denied(&remaining_methods)),
                     client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                        // `respond` takes `Vec<String>` by value (russh's own API, not
+                        // ours to change) and moves it onto an internal channel to the
+                        // connection task, which serializes it into the wire packet; we
+                        // never get the buffer back, so there is no point in this
+                        // process where we could zero it ourselves. The exposure this
+                        // leaves is the time until russh drops its own copy — reviewed,
+                        // accepted, and already as short as this API allows.
                         let answers = prompts.iter().map(|_| pass.to_string()).collect();
                         step = handle
                             .authenticate_keyboard_interactive_respond(answers)

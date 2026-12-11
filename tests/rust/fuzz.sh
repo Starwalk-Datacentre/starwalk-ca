@@ -63,6 +63,16 @@ seed() {   # <target> <dir>
         cat "$S/pki/$k-root.crt" > "$d/$k-root"
         cat "$S/pki/$k-int.crt" "$S/pki/$k-root.crt" > "$d/$k-int-root"
       done ;;
+    pki_csr)
+      for k in ec rsa ed25519; do
+        cp "$S/pki/$k-int.csr" "$d/$k-int-der" 2>/dev/null
+        cp "$S/pki/$k-leaf.csr" "$d/$k-leaf-der" 2>/dev/null
+      done ;;
+    archive_tar)
+      local t="$S/archive"; rm -rf "$t"; mkdir -p "$t/a/b"
+      echo hello > "$t/a/file.txt"; echo world > "$t/a/b/other.txt"
+      tar -C "$t" -czf "$d/small.tar.gz" a
+      ( cd "$t" && tar -czf "$d/single-file.tar.gz" a/file.txt ) ;;
   esac
 }
 

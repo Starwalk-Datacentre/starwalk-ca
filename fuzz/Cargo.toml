@@ -1,5 +1,6 @@
-# Fuzz targets for every parser of what a node is sent (docs/rust/contract.md).
-# Not part of the workspace: cargo-fuzz needs a nightly compiler.
+# Fuzz targets for every parser of a hostile input (docs/rust/contract.md: "Everything
+# from a node (and an HA peer, or a downloaded release) is hostile: strict parsers with
+# limits"). Not part of the workspace: cargo-fuzz needs a nightly compiler.
 #
 #   cargo +nightly fuzz run agent_request -- -max_total_time=60
 #   bash tests/rust/fuzz.sh 60        # every target, seeded, for 60 s each
@@ -17,6 +18,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 ca-agent = { path = "../crates/ca-agent" }
 ca-pki = { path = "../crates/ca-pki" }
+ca-core = { path = "../crates/ca-core" }
 
 [workspace]
 members = ["."]
@@ -41,6 +43,20 @@ bench = false
 [[bin]]
 name = "agent_trust"
 path = "fuzz_targets/agent_trust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_tar"
+path = "fuzz_targets/archive_tar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pki_csr"
+path = "fuzz_targets/pki_csr.rs"
 test = false
 doc = false
 bench = false
