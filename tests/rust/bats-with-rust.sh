@@ -30,6 +30,22 @@ KNOWN=(
   "update.bats|update of an .rpm install uses dnf; --force reinstalls the current release|same \$CUR-vs-own-VERSION mismatch"
   "update.bats|package installs: no rollback, no --file, and no going back to a release from before the rename|same \$CUR-vs-own-VERSION mismatch"
   "update.bats|upgrade without a version offers the newest release and installs it only after a yes|same \$CUR-vs-own-VERSION mismatch"
+  # 2.0's tui is a native ratatui UI, not a gum wrapper (docs/rust/contract.md: "ca tui
+  # without gum"), so these gum-protocol tests do not apply; tests/rust/tui.bats covers
+  # the same ground against the real thing (CA_TUI_KEYS instead of a fake gum).
+  "tui.bats|without gum there is an install hint and exit 3; without a terminal too|2.0 has no gum to need; it always needs a terminal (or --once)"
+  "tui.bats|the main menu lists every screen, and quit ends it|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|escape on the main menu leaves quietly; a timeout refreshes|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|adding a cert through the forms runs ca cert add (audited)|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|renew: preview, confirm, then a real run; declining changes nothing|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|removing a node asks first; yes removes it, no keeps it|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|route config, doctor and audit open in the pager|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|nodes, services, certs and routes list what ca lists|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|node add: the password goes through a 0600 pass file, not argv, and the file is removed|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|route add and pool changes: pools, port and confirmation|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|service add and set, cert disable: commands and --yes only after the TUI asked|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|HA screen: standalone has nothing to promote|gum-protocol test; see tests/rust/tui.bats"
+  "tui.bats|HA screen on a standby: promoting needs the word, then takes over|gum-protocol test; see tests/rust/tui.bats"
 )
 
 if (( $# )); then

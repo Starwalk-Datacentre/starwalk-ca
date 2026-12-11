@@ -1,30 +1,40 @@
-//! `ca tui` (lib/tui.sh): the interactive terminal UI, drawn with `gum`.
+//! `ca tui` (lib/tui.sh): the interactive terminal UI — drawn natively with
+//! `ratatui`/`crossterm`, no external program.
 //!
 //! The TUI is a client of the CLI and nothing else: it never reads
 //! registry.json, state.json or keys. Everything it shows comes from
 //! `ca <command> --json`, parsed natively; every change is an ordinary
 //! `ca ...` command run in the foreground (so its own prompts, such as the
-//! host key fingerprint check of `ca node add`, still reach the user) and
-//! recorded in the audit log like any other. `gum` and the `ca` binary this
-//! runs are both fixed external programs with fixed argv — no shell, no
-//! string interpolation into one.
+//! host key fingerprint check of `ca node add`, still reach the user, with
+//! the TUI's own screen stepping aside for it) and recorded in the audit
+//! log like any other. The `ca` binary this runs is a fixed external
+//! program with a fixed argv — no shell, no string interpolation into one.
 //!
-//! Test hooks: `CA_TUI_GUM` (the gum binary), `CA_TUI_CA` (the ca binary),
-//! `CA_TUI_NOTTY` (skip the terminal check).
+//! Test hooks: `CA_TUI_CA` (the ca binary), `CA_TUI_KEYS` (a scripted,
+//! pipe-separated key sequence that replaces the real terminal — see
+//! `term::parse_script` — which also bypasses the terminal check),
+//! `CA_TUI_SIZE` (the scripted terminal's `COLSxROWS`, default 100x40).
 
-use std::io::{IsTerminal, Read, Write};
+mod term;
+mod widgets;
+
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use ansi_to_tui::IntoText;
 use ca_core::json::{self, Value, get, json, truthy};
 use ca_core::out::Out;
 use ca_core::{Fail, VERSION, exit};
+use ratatui::text::Text;
 use zeroize::Zeroizing;
 
 use super::{die, flag};
 use crate::Ctx;
 use crate::spec::Parsed;
+use term::Tty;
 
 const ROWS: usize = 12;
 
@@ -33,62 +43,84 @@ pub(super) fn tui(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let once = flag(p, "ONCE");
     let refresh: u64 = p.get("REFRESH").parse().unwrap_or(30);
 
-    let gum_bin = std::env::var("CA_TUI_GUM")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "gum".to_owned());
     let ca_bin = std::env::var_os("CA_TUI_CA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| ctx.paths.code_dir.join("ca"));
-    let mut t = Tui {
-        out: ctx.out.clone(),
-        ca_bin,
-        gum_bin,
-        timeout: None,
-        back: "quit".to_owned(),
-        err: String::new(),
-        last_json: None,
-    };
 
     if once {
+        let mut t = Tui {
+            out: ctx.out.clone(),
+            ca_bin,
+            tty: Tty::scripted(std::collections::VecDeque::new(), 1, 1),
+            timeout: None,
+            back: "quit".to_owned(),
+            err: String::new(),
+            last_json: None,
+        };
         let (text, ok) = dashboard_text(&mut t);
         ctx.out.stdout(&text);
         return Ok(if ok { exit::OK } else { exit::PRECOND });
     }
 
-    if !ca_core::secret::have(&t.gum_bin) {
-        ctx.out
-            .err("ca tui needs gum, the terminal toolkit it is drawn with.");
-        ctx.out.stderr(&format!(
-            "\n    Linux            sudo bash {cd}/packaging/install-tools.sh gum\n                     (a pinned, checksum-verified release into /usr/local/bin;\n                      install.sh and the .deb/.rpm do this for you unless CA_SKIP_TOOLS=1 was set)\n    macOS            brew install gum\n    anywhere         a release binary from https://github.com/charmbracelet/gum/releases\n\n    Everything the TUI does is also a plain command (ca help); 'ca tui --once' needs no gum.\n",
-            cd = ctx.paths.code_dir.display(),
-        ));
-        return Ok(exit::PRECOND);
-    }
-
-    let notty_override = std::env::var("CA_TUI_NOTTY").is_ok_and(|v| !v.is_empty());
-    if !notty_override && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+    let scripted = std::env::var("CA_TUI_KEYS").ok();
+    if scripted.is_none()
+        && !(std::io::IsTerminal::is_terminal(&std::io::stdin())
+            && std::io::IsTerminal::is_terminal(&std::io::stdout()))
+    {
         return Err(die(
             exit::PRECOND,
             "ca tui needs a terminal (use 'ca tui --once' for plain text)",
         ));
     }
 
+    let tty = match scripted {
+        Some(keys) => {
+            let (cols, rows) = std::env::var("CA_TUI_SIZE")
+                .ok()
+                .and_then(|s| {
+                    let (c, r) = s.split_once('x')?;
+                    Some((c.parse().ok()?, r.parse().ok()?))
+                })
+                .unwrap_or((100, 40));
+            Tty::scripted(term::parse_script(&keys), cols, rows)
+        }
+        None => match Tty::real() {
+            Ok(t) => t,
+            Err(e) => {
+                return Err(die(
+                    exit::FAIL,
+                    format!("could not start the terminal: {e}"),
+                ));
+            }
+        },
+    };
+
+    let mut t = Tui {
+        out: ctx.out.clone(),
+        ca_bin,
+        tty,
+        timeout: None,
+        back: "quit".to_owned(),
+        err: String::new(),
+        last_json: None,
+    };
     main_loop(&mut t, refresh);
     Ok(exit::OK)
 }
 
-// ═══ Talking to gum and to ca ═══════════════════════════════════════════════
+// ═══ Talking to `ca`, and to the screen ═════════════════════════════════
 
 struct Tui {
     out: Out,
     ca_bin: PathBuf,
-    gum_bin: String,
-    /// Some(n): the main menu's `choose` is wrapped in `timeout --foreground n`
-    /// (a dashboard refresh); n == 0 or None: no timeout.
-    timeout: Option<u64>,
-    /// what a cancelled `choose`'s header hints at (ctrl-c: ...).
+    tty: Tty,
+    /// Some(d): the main menu's own screen times out after d (a dashboard
+    /// refresh); None: no timeout. Cleared by `sub()` for the duration of
+    /// every nested screen, so a screen's own menus never time out under
+    /// the user's hands.
+    timeout: Option<Duration>,
+    /// what a cancelled menu's status line hints at (esc/q: ...).
     back: String,
     /// the last lines `ca` wrote to stderr on the last `fetch` (`fail`).
     err: String,
@@ -97,28 +129,9 @@ struct Tui {
     last_json: Option<Value>,
 }
 
-/// Run a program with its stdout captured, stdin and stderr left attached to
-/// the real terminal (so an interactive `gum` can still draw and read keys).
-fn spawn_capture(prog: &str, args: &[String]) -> (i32, String) {
-    let mut cmd = Command::new(prog);
-    cmd.args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    let Ok(mut child) = cmd.spawn() else {
-        return (127, String::new());
-    };
-    let mut out = String::new();
-    if let Some(mut so) = child.stdout.take() {
-        let _ = so.read_to_string(&mut out);
-    }
-    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
-    (code, out)
-}
-
-/// `$ ca <args> 2>&1`, captured as one string (`tui_show`'s pager text): both
-/// streams joined into one pipe, since neither the fake `ca` recorder nor the
-/// real one can be told to interleave them any other way from here.
+/// `$ ca <args> 2>&1`, captured as one string (`tui_show`'s pager text):
+/// both streams joined into one pipe, since neither the fake `ca` recorder
+/// nor the real one can be told to interleave them any other way from here.
 fn run_capture_combined(ca_bin: &std::path::Path, args: &[&str]) -> (i32, String) {
     let Ok((r, w)) = rustix::pipe::pipe() else {
         return (1, String::new());
@@ -197,129 +210,71 @@ fn write_secret_tempfile(secret: &str) -> Option<PathBuf> {
     None
 }
 
+/// Print the message/`Out` state before a cooked (suspended-terminal)
+/// pause, used only inside `run()` while the real terminal is in cooked
+/// mode (`gum`'s old job, now ours since nothing else owns the tty then).
+fn cooked_pause(out: &Out) {
+    out.stdout(&format!(
+        "\n  {}press enter to go on{} ",
+        out.dim(),
+        out.reset()
+    ));
+    let mut l = String::new();
+    let _ = std::io::stdin().read_line(&mut l);
+}
+
 impl Tui {
     /// `tui_choose`: one item, picked from a plain-text menu.
     /// `Err(124)`: the refresh timeout ran out. `Err(_)`: cancelled (esc).
-    fn choose(&self, header: &str, items: &[String]) -> Result<String, i32> {
-        let header = format!("{header}   (ctrl-c: {})", self.back);
-        let mut gum_args: Vec<String> = vec![
-            "choose".into(),
-            "--header".into(),
+    fn choose(&mut self, header: &str, items: &[String]) -> Result<String, i32> {
+        widgets::menu(
+            &mut self.tty,
+            &Text::default(),
             header,
-            "--height".into(),
-            "16".into(),
-        ];
-        gum_args.extend(items.iter().cloned());
-        let (code, out) = match self.timeout {
-            Some(secs) if secs > 0 && ca_core::secret::have("timeout") => {
-                let mut a: Vec<String> = vec![
-                    "--foreground".into(),
-                    secs.to_string(),
-                    self.gum_bin.clone(),
-                ];
-                a.extend(gum_args);
-                spawn_capture("timeout", &a)
-            }
-            _ => spawn_capture(&self.gum_bin, &gum_args),
-        };
-        if code == 0 {
-            Ok(out.trim_end_matches('\n').to_owned())
-        } else {
-            Err(code)
-        }
+            items,
+            &self.back,
+            self.timeout,
+        )
     }
 
     /// `tui_choose_many`: at least one item from a multi-select menu.
-    fn choose_many(&self, header: &str, items: &[String]) -> Option<Vec<String>> {
-        let header = format!("{header} (space selects, enter confirms)");
-        let mut args: Vec<String> = vec![
-            "choose".into(),
-            "--no-limit".into(),
-            "--header".into(),
-            header,
-            "--height".into(),
-            "16".into(),
-        ];
-        args.extend(items.iter().cloned());
-        let (code, out) = spawn_capture(&self.gum_bin, &args);
-        if code != 0 || out.trim().is_empty() {
-            return None;
-        }
-        Some(out.lines().map(str::to_owned).collect())
+    fn choose_many(&mut self, header: &str, items: &[String]) -> Option<Vec<String>> {
+        widgets::menu_many(&mut self.tty, header, items)
     }
 
     /// `tui_ask_opt`: a line of text; empty is allowed.
-    fn ask_opt(&self, prompt: &str, default: &str, placeholder: &str) -> Option<String> {
-        let args: Vec<String> = vec![
-            "input".into(),
-            "--prompt".into(),
-            format!("{prompt}: "),
-            "--value".into(),
-            default.to_owned(),
-            "--placeholder".into(),
-            placeholder.to_owned(),
-            "--width".into(),
-            "60".into(),
-        ];
-        let (code, out) = spawn_capture(&self.gum_bin, &args);
-        (code == 0).then(|| out.trim_end_matches('\n').to_owned())
+    fn ask_opt(&mut self, prompt: &str, default: &str, placeholder: &str) -> Option<String> {
+        widgets::ask_opt(&mut self.tty, prompt, default, placeholder)
     }
 
     /// `tui_ask`: a required line of text.
-    fn ask(&self, prompt: &str, default: &str) -> Option<String> {
-        self.ask_opt(prompt, default, "").filter(|s| !s.is_empty())
+    fn ask(&mut self, prompt: &str, default: &str) -> Option<String> {
+        widgets::ask(&mut self.tty, prompt, default)
     }
 
     /// `tui_ask_secret`.
-    fn ask_secret(&self, prompt: &str) -> Option<Zeroizing<String>> {
-        let args: Vec<String> = vec![
-            "input".into(),
-            "--password".into(),
-            "--prompt".into(),
-            format!("{prompt}: "),
-            "--width".into(),
-            "60".into(),
-        ];
-        let (code, out) = spawn_capture(&self.gum_bin, &args);
-        (code == 0).then(|| Zeroizing::new(out.trim_end_matches('\n').to_owned()))
+    fn ask_secret(&mut self, prompt: &str) -> Option<Zeroizing<String>> {
+        widgets::ask_secret(&mut self.tty, prompt)
     }
 
     /// `tui_confirm`.
-    fn confirm(&self, question: &str) -> bool {
-        let args: Vec<String> = vec!["confirm".into(), question.to_owned()];
-        spawn_capture(&self.gum_bin, &args).0 == 0
+    fn confirm(&mut self, question: &str) -> bool {
+        widgets::confirm(&mut self.tty, question)
     }
 
     /// `tui_page`: show text in a scrollable pager.
-    fn page(&self, content: &str) {
-        let mut cmd = Command::new(&self.gum_bin);
-        cmd.arg("pager")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(mut si) = child.stdin.take() {
-                let _ = si.write_all(content.as_bytes());
-            }
-            let _ = child.wait();
-        }
+    fn page(&mut self, content: &str) {
+        widgets::pager(&mut self.tty, content);
     }
 
-    fn pause(&self) {
-        self.out.stdout(&format!(
-            "\n  {}press enter to go on{} ",
-            self.out.dim(),
-            self.out.reset()
-        ));
-        let mut l = String::new();
-        let _ = std::io::stdin().read_line(&mut l);
+    /// A one-line notice the user dismisses with any key (`tui_pause` after
+    /// a plain informational message, such as "No nodes enrolled yet.").
+    fn notice(&mut self, text: &str) {
+        widgets::pager(&mut self.tty, text);
     }
 
-    fn clear(&self) {
-        if std::io::stdout().is_terminal() {
-            self.out.stdout("\x1b[H\x1b[2J");
-        }
-    }
+    /// Drawing is always a full redraw; nothing to do.
+    fn clear(&self) {}
 
     /// `tui_fetch`: `ca <args> --json`, parsed. Sets `self.err`/`self.last_json`.
     fn fetch(&mut self, args: &[&str]) -> Result<Value, ()> {
@@ -346,22 +301,18 @@ impl Tui {
     }
 
     /// `tui_fail`.
-    fn fail(&self, what: &str) {
-        self.out.stdout(&format!(
-            "\n  {}✗ {what}{}\n",
-            self.out.red(),
-            self.out.reset()
-        ));
-        if !self.err.is_empty() {
-            for line in self.err.lines() {
-                self.out.stdout(&format!("    {line}\n"));
-            }
+    fn fail(&mut self, what: &str) {
+        let mut msg = format!("✗ {what}\n");
+        for line in self.err.lines() {
+            msg.push_str(&format!("  {line}\n"));
         }
-        self.pause();
+        self.notice(&msg);
     }
 
-    /// `tui_run`: `ca <args>` in the foreground, its own prompts intact.
-    fn run(&self, args: &[&str]) -> i32 {
+    /// `tui_run`: `ca <args>` in the foreground, its own prompts intact —
+    /// the screen steps aside (cooked terminal) for as long as it runs.
+    fn run(&mut self, args: &[&str]) -> i32 {
+        self.tty.suspend();
         self.out.stdout(&format!(
             "\n  {}$ ca {}{}\n\n",
             self.out.dim(),
@@ -387,12 +338,17 @@ impl Tui {
                 self.out.reset()
             ));
         }
-        self.pause();
+        // scripted runs have no real tty to pause on; `dump`/assertions on
+        // $CA_CALLS cover what the pause would otherwise let a test see.
+        if self.tty.is_real() {
+            cooked_pause(&self.out);
+        }
+        self.tty.resume();
         code
     }
 
     /// `tui_act`: confirm, then run with `--yes` (the TUI has asked already).
-    fn act(&self, question: &str, args: &[&str]) {
+    fn act(&mut self, question: &str, args: &[&str]) {
         if !self.confirm(question) {
             return;
         }
@@ -402,7 +358,7 @@ impl Tui {
     }
 
     /// `tui_show`: a command's own text output in the pager.
-    fn show(&self, title: &str, args: &[&str]) {
+    fn show(&mut self, title: &str, args: &[&str]) {
         let (code, text) = run_capture_combined(&self.ca_bin, args);
         let mut content = format!(
             "  {}{title}{}  ($ ca {})\n{text}\n",
@@ -438,8 +394,7 @@ impl Tui {
             })
             .unwrap_or_default();
         if items.is_empty() {
-            self.out.stdout("\n  No nodes enrolled yet.\n");
-            self.pause();
+            self.notice("No nodes enrolled yet.");
             return None;
         }
         match self.choose(header, &items) {
@@ -462,8 +417,7 @@ impl Tui {
             .map(|a| a.iter().map(|n| get_str(n, "name")).collect())
             .unwrap_or_default();
         if items.is_empty() {
-            self.out.stdout("\n  No nodes enrolled yet.\n");
-            self.pause();
+            self.notice("No nodes enrolled yet.");
             return None;
         }
         self.choose_many(header, &items)
@@ -480,7 +434,7 @@ fn sub(t: &mut Tui, f: fn(&mut Tui)) {
     t.back = saved_back;
 }
 
-// ═══ Renderers (pure: JSON in, text out) ════════════════════════════════════
+// ═══ Renderers (pure: JSON in, text out) ════════════════════════════════
 
 fn get_str(v: &Value, k: &str) -> String {
     get(v, k).map_or_else(String::new, json::tostring)
@@ -983,9 +937,6 @@ fn dashboard_text(t: &mut Tui) -> (String, bool) {
 
 fn main_loop(t: &mut Tui, refresh: u64) {
     t.back = "quit".to_owned();
-    if refresh != 0 {
-        t.timeout = Some(refresh);
-    }
     let items: Vec<String> = [
         "Nodes",
         "Services",
@@ -1002,11 +953,15 @@ fn main_loop(t: &mut Tui, refresh: u64) {
     .map(|s| (*s).to_owned())
     .collect();
     loop {
-        t.clear();
-        let (text, _ok) = dashboard_text(t);
-        t.out.stdout(&text);
-        t.out.stdout("\n");
-        match t.choose("Go to", &items) {
+        if refresh != 0 {
+            t.timeout = Some(Duration::from_secs(refresh));
+        }
+        let (dashboard, _ok) = dashboard_text(t);
+        let header: Text<'static> = dashboard
+            .into_text()
+            .unwrap_or_else(|_| Text::from("(could not render the dashboard)"));
+        let pick = widgets::menu(&mut t.tty, &header, "Go to", &items, &t.back, t.timeout);
+        match pick {
             Ok(pick) => match pick.as_str() {
                 "Nodes" => nodes(t),
                 "Services" => services(t),
@@ -1023,11 +978,16 @@ fn main_loop(t: &mut Tui, refresh: u64) {
             Err(_) => break,
         }
     }
-    t.clear();
+    t.tty.shutdown();
 }
 
 fn live(t: &mut Tui) {
-    t.out.stdout("\n  Asking the nodes …\n");
+    t.tty.draw_once(|f| {
+        f.render_widget(
+            ratatui::widgets::Paragraph::new("\n  Asking the nodes …\n"),
+            f.area(),
+        );
+    });
     match t.fetch(&["status", "--live"]) {
         Ok(st) => {
             let mut content = fmt_header(&t.out, None, true);
@@ -1109,10 +1069,10 @@ fn nodes_inner(t: &mut Tui) {
 }
 
 fn node_add(t: &mut Tui) {
-    t.out.stdout(
-        "\n  Run the node installer on the machine first; it prints the bootstrap port, user and password.\n\n",
-    );
-    let Some(name) = t.ask("Node name (e.g. web-01)", "") else {
+    let Some(name) = t.ask(
+        "Run the node installer on the machine first; it prints the bootstrap port, user and password.\nNode name (e.g. web-01)",
+        "",
+    ) else {
         return;
     };
     let Some(ip) = t.ask("IP address or hostname", "") else {
@@ -1157,11 +1117,6 @@ fn node_add(t: &mut Tui) {
 fn node_menu(t: &mut Tui, n: &str) {
     loop {
         t.clear();
-        t.out.stdout(&format!(
-            "\n  Node {}{n}{}\n\n",
-            t.out.bold(),
-            t.out.reset()
-        ));
         let items: Vec<String> = [
             "Show details",
             "Renew its certs",
@@ -1463,10 +1418,9 @@ fn cert_add(t: &mut Tui) {
         .map(|a| a.iter().map(|s| get_str(s, "name")).collect())
         .unwrap_or_default();
     if svcs.is_empty() {
-        t.out.stdout(&format!(
-            "\n  {node} has no services yet — add one under Services first.\n"
+        t.notice(&format!(
+            "{node} has no services yet — add one under Services first."
         ));
-        t.pause();
         return;
     }
     let Ok(svc) = t.choose("Used by which service?", &svcs) else {
@@ -1632,11 +1586,6 @@ fn route_add(t: &mut Tui) {
 fn route_menu(t: &mut Tui, r: &str) {
     loop {
         t.clear();
-        t.out.stdout(&format!(
-            "\n  Route {}{r}{}\n\n",
-            t.out.bold(),
-            t.out.reset()
-        ));
         let items: Vec<String> = [
             "Show",
             "Renew its certs",
@@ -1738,8 +1687,6 @@ fn renew_screen(t: &mut Tui) {
 fn renew_screen_inner(t: &mut Tui) {
     loop {
         t.clear();
-        t.out
-            .stdout("\n  Renewing shows what it would do first, then asks.\n\n");
         let items: Vec<String> = [
             "What is due now (what the timer does)",
             "Everything",
@@ -1775,8 +1722,7 @@ fn renew_screen_inner(t: &mut Tui) {
                     })
                     .unwrap_or_default();
                 if items.is_empty() {
-                    t.out.stdout("\n  No routes.\n");
-                    t.pause();
+                    t.notice("No routes.");
                     continue;
                 }
                 if let Ok(route) = t.choose("Which route?", &items) {
@@ -1806,8 +1752,7 @@ fn renew_screen_inner(t: &mut Tui) {
                     })
                     .unwrap_or_default();
                 if items.is_empty() {
-                    t.out.stdout("\n  No certs.\n");
-                    t.pause();
+                    t.notice("No certs.");
                     continue;
                 }
                 if let Ok(id) = t.choose("Which cert?", &items) {
@@ -1837,25 +1782,22 @@ fn renew_go(t: &mut Tui, sel: &[&str]) {
         .unwrap_or_default();
     let n = certs.len();
     if n == 0 {
-        t.out
-            .stdout("\n  Nothing to renew: no cert is inside its renewal window.\n");
-        t.pause();
+        t.notice("Nothing to renew: no cert is inside its renewal window.");
         return;
     }
-    t.out.stdout(&format!("\n  Would renew {n} cert(s):\n"));
+    let mut body = format!("Would renew {n} cert(s):\n");
     for c in &certs {
         let reason = get_str_opt(c, "due_reason")
             .map(|r| format!("  — {r}"))
             .unwrap_or_default();
-        t.out.stdout(&format!(
-            "    {}  ({}/{}){reason}\n",
+        body.push_str(&format!(
+            "  {}  ({}/{}){reason}\n",
             get_str(c, "id"),
             get_str(c, "node"),
             get_str(c, "service"),
         ));
     }
-    t.out.stdout("\n");
-    if !t.confirm(&format!("Renew {n} cert(s) now?")) {
+    if !widgets::confirm_with_body(&mut t.tty, Some(&body), &format!("Renew {n} cert(s) now?")) {
         return;
     }
     let mut run: Vec<&str> = vec!["renew"];
@@ -1878,8 +1820,6 @@ fn ha_screen_inner(t: &mut Tui) {
                 return;
             }
         };
-        t.out.stdout(&fmt_ha(&t.out, &json).join("\n"));
-        t.out.stdout("\n");
         let role = get_str(&json, "role");
         let mut acts: Vec<String> = vec!["Refresh".to_owned()];
         if role == "primary" {
@@ -1890,8 +1830,18 @@ fn ha_screen_inner(t: &mut Tui) {
             acts.push("Promote this control plane".to_owned());
         }
         acts.push("← Back".to_owned());
-        t.out.stdout("\n");
-        let Ok(reply) = t.choose("High availability", &acts) else {
+        let header: Text<'static> = fmt_ha(&t.out, &json)
+            .join("\n")
+            .into_text()
+            .unwrap_or_default();
+        let Ok(reply) = widgets::menu(
+            &mut t.tty,
+            &header,
+            "High availability",
+            &acts,
+            &t.back,
+            None,
+        ) else {
             return;
         };
         match reply.as_str() {
@@ -1907,17 +1857,14 @@ fn ha_screen_inner(t: &mut Tui) {
 }
 
 fn ha_promote(t: &mut Tui) {
-    t.out
-        .stdout("\n  Promoting raises the epoch: the nodes then refuse the old primary.\n");
-    t.out.stdout(
-        "  Only do this when the primary is really gone (ca refuses while it is alive).\n\n",
-    );
-    let Some(reply) = t.ask("Type promote to continue", "") else {
+    let Some(reply) = t.ask(
+        "Promoting raises the epoch: the nodes then refuse the old primary.\nOnly do this when the primary is really gone (ca refuses while it is alive).\nType promote to continue",
+        "",
+    ) else {
         return;
     };
     if reply != "promote" {
-        t.out.stdout("\n  Not promoted.\n");
-        t.pause();
+        t.notice("Not promoted.");
         return;
     }
     t.run(&["ha", "promote", "--yes"]);
@@ -1926,8 +1873,14 @@ fn ha_promote(t: &mut Tui) {
 // ── Doctor and audit ──
 
 fn doctor_screen(t: &mut Tui) {
-    t.out
-        .stdout("\n  Checking tools, config, PKI, registry, nodes, scheduling ...\n");
+    t.tty.draw_once(|f| {
+        f.render_widget(
+            ratatui::widgets::Paragraph::new(
+                "\n  Checking tools, config, PKI, registry, nodes, scheduling ...\n",
+            ),
+            f.area(),
+        );
+    });
     let result = t.fetch(&["doctor"]);
     let has_checks = t
         .last_json
