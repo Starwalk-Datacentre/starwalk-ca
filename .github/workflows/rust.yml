@@ -38,6 +38,14 @@ jobs:
       - name: unit tests
         run: cargo test --locked --workspace --all-features
 
+  spec:
+    # the Rust command table is generated from the Bash declarations; it must be current
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: spec_data.rs matches commands/*.sh
+        run: bash crates/ca-cli/spec/extract.sh --check
+
   supply-chain:
     runs-on: ubuntu-24.04
     steps:
@@ -79,3 +87,19 @@ jobs:
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
           retention-days: 14
+
+  golden:
+    # the Rust ca against the 1.2.2 recordings it covers so far (tests/golden/rust-covered)
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: starwalk-ca-x86_64-unknown-linux-musl
+          path: rust-bin
+      - name: compare with the recordings
+        run: |
+          chmod +x rust-bin/ca
+          only="$(grep -v '^#' tests/golden/rust-covered | grep . | paste -sd'|' -)"
+          CA_BIN="$PWD/rust-bin/ca" ONLY="$only" bash tests/golden/capture.sh --check

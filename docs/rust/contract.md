@@ -28,6 +28,10 @@ anything below is a bug in the rewrite, unless this document is changed first.
    | 3 | precondition failed (config, CA key, lock, unknown target) |
    | 64 | usage error |
 
+   The command table is generated from those declarations
+   (`crates/ca-cli/spec/extract.sh`, checked in CI). `ca ha recv`, the standby's
+   forced command, has no declaration and is added by hand in phase 5.
+
 2. **Output.** `--json` output is identical after normalization (same keys, same order,
    same values). Human-readable output is identical too, including alignment. Both are
    recorded in `tests/golden/expected/` (see "How it is checked").
@@ -126,6 +130,8 @@ Checked in CI by `tests/rust/budgets.sh`:
   `tests/golden/expected/` holds the 1.2.2 recordings.
 - `CA_BIN=<rust ca> bash tests/golden/capture.sh --check` replays the captures through
   another binary and fails on any difference.
+- `tests/golden/rust-covered` lists the recordings the Rust `ca` must already match; CI
+  (`rust.yml`, job `golden`) enforces it, and the list grows each phase.
 - Later phases add:
   - the integration lab against both implementations;
   - mixed-version runs (Rust control plane with Bash agents and the reverse, mixed HA
@@ -138,7 +144,7 @@ Checked in CI by `tests/rust/budgets.sh`:
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
-| 1 | Config, registry, state, templates; read-only commands | |
+| 1 | Config, registry, state, templates; read-only commands | 1a done: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`); 1b: the rest |
 | 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | |
 | 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
 | 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |

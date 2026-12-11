@@ -1,0 +1,11 @@
+# Recordings in tests/golden/expected/ the Rust `ca` must match exactly (CI: rust.yml,
+# job golden). One regex per line, matched against the file name; grows each phase.
+-help
+-version\.txt$
+-no-args\.txt$
+-completion-
+-err-unknown-command\.
+-err-unknown-verb\.
+-err-unknown-flag\.
+-err-missing-arg\.
+-err-removed-verb\.
