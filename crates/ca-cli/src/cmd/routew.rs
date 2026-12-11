@@ -1,17 +1,21 @@
-//! `ca route add|rm|member add|rm|snippet` (commands/route.sh). Installing
-//! snippets on the nodes (`--install`) needs the SSH client (phase 4).
+//! `ca route add|rm|member add|rm|snippet` (commands/route.sh), and
+//! `route snippet --install`, which writes ca's part of the config on the nodes.
+
+use std::collections::BTreeMap;
 
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, json, tostring};
 use ca_core::registry::{Registry, route_materialize, with};
 use ca_core::{Fail, exit, valid};
+use ca_ssh::client::HostKeys;
 
 use super::service::{add_plain, exists as service_exists};
 use super::{
-    confirm, die, flag, not_ported, print_json, require_locked, state_write, templates, usage,
-    valid_cert_id, wopts,
+    confirm, die, flag, print_json, require_locked, state_write, templates, usage, valid_cert_id,
+    wopts,
 };
 use crate::Ctx;
+use crate::remote::{self, Link, agent_raw};
 use crate::spec::{CommandSpec, Parsed};
 
 fn node_ip(reg: &Registry, n: &str) -> String {
@@ -606,7 +610,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     Ok(exit::OK)
 }
 
-/// `route_snippet` (rendering; `--install` comes with the SSH client)
+/// `route_snippet`
 pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
     let (name, role, only) = (p.get("NAME"), p.get("ROLE"), p.get("NODE"));
     if !role.is_empty() && role != "outreach" && role != "app" {
@@ -679,7 +683,10 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
         "app_count": apps.len(), "outreach_members": outs, "app_members": apps, "app_target": app_target,
     });
     if flag(p, "INSTALL") {
-        return Err(not_ported("route snippet --install"));
+        let pools = [("outreach", &outs), ("app", &apps)];
+        return install(
+            ctx, &reg, &route, base, &service, only, &roles, &pools, p.dry_run,
+        );
     }
     let tpl = templates(ctx);
     let mut out = Vec::new();
@@ -726,4 +733,254 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
         .collect();
     ctx.out.data(&text.join("\n"));
     Ok(exit::OK)
+}
+
+/// `IFS='|' read -r _ _ state target` on the last `CONFIG|` line of a reply.
+fn config_line(reply: &str) -> (String, String) {
+    let Some(line) = reply.lines().rev().find(|l| l.starts_with("CONFIG|")) else {
+        return (String::new(), String::new());
+    };
+    let mut it = line.splitn(4, '|');
+    let (_, _) = (it.next(), it.next());
+    let state = it.next().unwrap_or("").to_owned();
+    let mut target = it.next().unwrap_or("");
+    // read drops one trailing delimiter from the last field when no other is left in it
+    if let Some(t) = target.strip_suffix('|')
+        && !t.contains('|')
+    {
+        target = t;
+    }
+    (state, target.to_owned())
+}
+
+/// `sed -E 's/^#[^:]*: //'` on a file's first line: where it is included.
+fn include_hint(rendered: &str) -> String {
+    let first = rendered.split('\n').next().unwrap_or("");
+    if first.starts_with('#')
+        && let Some(i) = first.find(':')
+        && let Some(rest) = first[i + 1..].strip_prefix(' ')
+    {
+        return rest.to_owned();
+    }
+    first.to_owned()
+}
+
+/// `_route_snippet_install`: write ca's part of a route's config (the TLS
+/// settings, the app pool) as include files on its member nodes, through the
+/// agent's `config` verb, which the node must allow (`allow_config = yes`).
+#[allow(clippy::too_many_arguments)]
+fn install(
+    ctx: &mut Ctx,
+    reg: &Registry,
+    route: &Value,
+    base: Value,
+    service: &str,
+    only: &str,
+    roles: &[&str],
+    pools: &[(&str, &Vec<Value>)],
+    dry_run: bool,
+) -> Result<u8, Fail> {
+    let name = json::get_or(route, "name", "");
+    let tpl = templates(ctx);
+    let inc = tpl
+        .service(service)
+        .ok()
+        .and_then(|j| {
+            get(&j, "include_dir")
+                .filter(|v| !v.is_null())
+                .map(tostring)
+        })
+        .unwrap_or_default();
+    if inc.is_empty() {
+        return Err(die(
+            exit::PRECOND,
+            format!(
+                "The '{service}' template has no include_dir, so its config cannot be installed — paste it instead: ca route snippet {name}"
+            ),
+        ));
+    }
+    let base = json::merge_values(&base, &json!({"include_dir": inc}));
+    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let epoch = remote::epoch(&reg.doc);
+    let mut prepared = false;
+    let mut results = Vec::new();
+    let mut hints: BTreeMap<String, String> = BTreeMap::new();
+    let (mut fails, mut n_files) = (0usize, 0usize);
+    for r in roles {
+        let parts = tpl.snippet_parts(service, r);
+        if parts.is_empty() {
+            return Err(die(
+                exit::PRECOND,
+                format!(
+                    "No install templates for '{service}' ({r}): add {}/snippets/{service}/{r}.<part>.inc.tmpl, or paste: ca route snippet {name}",
+                    ctx.paths.template_dir.display()
+                ),
+            ));
+        }
+        let pool = pools
+            .iter()
+            .find(|(k, _)| k == r)
+            .map(|(_, v)| v.as_slice())
+            .unwrap_or_default();
+        for member in pool {
+            let m = tostring(get(member, "node").unwrap_or(&Value::Null));
+            if !only.is_empty() && only != m {
+                continue;
+            }
+            let g = |k: &str| get(member, k).cloned().unwrap_or(Value::Null);
+            let extra = if *r == "outreach" {
+                json!({"outreach_node": g("node"), "outreach_cert": g("cert")})
+            } else {
+                json!({"app_node": g("node"), "app_cert_file": g("cert"), "app_ip": g("ip")})
+            };
+            let vars = json::merge_values(&base, &extra);
+            // first(.nodes[] | select(.name == $n) | .services[]? | select(.name == $s)) | .template // .name
+            let svc_tpl = reg
+                .nodes()
+                .iter()
+                .filter(|n| get(n, "name").and_then(Value::as_str) == Some(m.as_str()))
+                .flat_map(|n| {
+                    get(n, "services")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .find(|s| get(s, "name").and_then(Value::as_str) == Some(service))
+                .map(|s| {
+                    let t = get(&s, "template").filter(|v| json::truthy(Some(v)));
+                    tostring(t.or_else(|| get(&s, "name")).unwrap_or(&Value::Null))
+                })
+                .unwrap_or_default();
+            let entry = reg.node(&m);
+            let mut link: Option<Link> = None;
+            for part in &parts {
+                let Some(f) = tpl.find("snippets", &format!("{service}/{r}.{part}.inc")) else {
+                    continue;
+                };
+                let rendered =
+                    ca_core::templates::render(&f, &vars).map_err(|e| die(exit::PRECOND, e))?;
+                let rendered = rendered.trim_end_matches('\n').to_owned();
+                let file = format!("{name}.{part}.conf");
+                let path = format!("{inc}/{file}");
+                n_files += 1;
+                if dry_run {
+                    ctx.out.say(&format!("── {m}: {path}"));
+                    ctx.out.say(&rendered);
+                    ctx.out.say("");
+                    results.push(
+                        json!({"node": m, "file": path, "dry_run": true, "content": rendered}),
+                    );
+                    continue;
+                }
+                let Some(entry) = entry.filter(|e| super::trust::is_agent(e)) else {
+                    ctx.out.err(&format!(
+                        "{m}: no agent — install it first (ca node upgrade {m})"
+                    ));
+                    fails += 1;
+                    results
+                        .push(json!({"node": m, "file": path, "ok": false, "error": "no agent"}));
+                    continue;
+                };
+                if !prepared {
+                    remote::prepare(&ctx.paths);
+                    prepared = true;
+                }
+                let l = link.get_or_insert_with(|| Link::node(&m, entry, &opts, &epoch));
+                // reply="$(agent_call ... 2>&1)": the reply, then agent_call's messages
+                let mut payload = rendered.clone().into_bytes();
+                payload.push(b'\n');
+                let rep = agent_raw(l, &["config", service, &svc_tpl, &file], &payload);
+                let mut reply = rep.stdout.clone();
+                if !reply.is_empty() && !reply.ends_with('\n') {
+                    reply.push('\n');
+                }
+                for (is_err, msg) in &rep.notes {
+                    reply.push_str(&format!("[{}] {msg}\n", if *is_err { "✗" } else { "!" }));
+                }
+                if rep.code == 0 {
+                    let (state, target) = config_line(&reply);
+                    let target = if target.is_empty() {
+                        path.clone()
+                    } else {
+                        target
+                    };
+                    ctx.out.ok(&format!("{m}: {target} ({state})"));
+                    hints.insert(
+                        format!("{r}.{part}"),
+                        format!("{r}: {}", include_hint(&rendered)),
+                    );
+                    results.push(json!({"node": m, "file": target, "ok": true, "state": state}));
+                } else {
+                    let why = super::live::last_nonblank(&reply);
+                    let why = why.strip_prefix("[✗] ").unwrap_or(why);
+                    ctx.out.err(&format!("{m}: {file}: {why}"));
+                    fails += 1;
+                    let last = reply
+                        .trim_end_matches('\n')
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or("");
+                    results.push(json!({"node": m, "file": path, "ok": false, "error": last}));
+                }
+            }
+            if let Some(l) = link {
+                l.close();
+            }
+        }
+    }
+    if n_files == 0 {
+        return Err(die(exit::PRECOND, "Nothing to install (no member matches)"));
+    }
+    if ctx.out.json {
+        print_json(
+            ctx,
+            &json!({"route": name, "service": service, "include_dir": inc, "files": results}),
+        );
+    } else if dry_run {
+        ctx.out.say("[dry-run] nothing installed");
+    } else if !hints.is_empty() {
+        ctx.out.say("");
+        ctx.out.say(
+            "  The files only take effect where your config includes them (once; ca keeps them current):",
+        );
+        let mut lines: Vec<String> = hints.values().map(|h| format!("    {h}")).collect();
+        lines.sort();
+        for l in lines {
+            ctx.out.say(&l);
+        }
+    }
+    Ok(if fails == 0 { exit::OK } else { exit::FAIL })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{config_line, include_hint};
+
+    #[test]
+    fn config_line_splits_like_bash_read() {
+        let s = |r: &str| config_line(r);
+        assert_eq!(s("x\nCONFIG|n|new|/a/b\n"), ("new".into(), "/a/b".into()));
+        assert_eq!(
+            s("CONFIG|n|old|/a\nCONFIG|n|new|/b"),
+            ("new".into(), "/b".into())
+        );
+        assert_eq!(s("CONFIG|n|new|/a|"), ("new".into(), "/a".into()));
+        assert_eq!(s("CONFIG|n|new|/a||"), ("new".into(), "/a||".into()));
+        assert_eq!(s("CONFIG|n|new|c|d|"), ("new".into(), "c|d|".into()));
+        assert_eq!(s("CONFIG|n|new|"), ("new".into(), String::new()));
+        assert_eq!(s("CONFIG|n"), (String::new(), String::new()));
+        assert_eq!(s("no reply"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn include_hint_strips_the_comment_head() {
+        assert_eq!(
+            include_hint("# managed by ca: put it here\nx"),
+            "put it here"
+        );
+        assert_eq!(include_hint("# a:b: c"), "# a:b: c");
+        assert_eq!(include_hint("#a:no space"), "#a:no space");
+        assert_eq!(include_hint("plain: line"), "plain: line");
+        assert_eq!(include_hint(""), "");
+    }
 }

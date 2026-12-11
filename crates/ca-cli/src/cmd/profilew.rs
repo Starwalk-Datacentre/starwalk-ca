@@ -6,7 +6,7 @@ use ca_core::store::{self, Lock};
 use ca_core::templates::Templates;
 use ca_core::{Fail, exit};
 
-use super::{cert_get, confirm, die, flag, not_ported, print_json, templates, wopts};
+use super::{cert_get, confirm, die, flag, print_json, templates, wopts};
 use crate::Ctx;
 use crate::spec::Parsed;
 
@@ -337,7 +337,7 @@ pub(super) fn reset(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     drop(ctx, p, "reset")
 }
 
-/// `profile_apply` (without `--renew`, which re-issues through the renewal engine)
+/// `profile_apply`
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
@@ -345,9 +345,6 @@ pub(super) fn apply(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let routes_sel: Vec<String> = p.list("ROUTES").to_vec();
     let all = flag(p, "ALL");
     let renew = flag(p, "RENEW");
-    if renew {
-        return Err(not_ported("profile apply --renew"));
-    }
     let selectors = usize::from(!certs_sel.join(" ").is_empty())
         + usize::from(!routes_sel.join(" ").is_empty())
         + usize::from(all);
@@ -496,19 +493,53 @@ pub(super) fn apply(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if p.dry_run {
         return Ok(exit::OK);
     }
+    let (mut n_renewed, mut n_failed, mut n_skipped) = (0usize, 0usize, 0usize);
+    if renew {
+        for c in &affected {
+            if get(c, "enabled") == Some(&Value::Bool(false)) {
+                n_skipped += 1;
+                continue;
+            }
+            let id = tostring(get(c, "id").unwrap_or(&Value::Null));
+            if super::renew_child(ctx, &id) == 0 {
+                n_renewed += 1;
+            } else {
+                n_failed += 1;
+            }
+        }
+    }
+    let code = if n_failed == 0 { exit::OK } else { exit::FAIL };
     if ctx.out.json {
         print_json(
             ctx,
-            &json!({"ok": true, "profile": name, "re_pointed": affected.len(), "renewed": 0, "failed": 0, "skipped_disabled": 0}),
+            &json!({"ok": n_failed == 0, "profile": name, "re_pointed": affected.len(),
+                    "renewed": n_renewed, "failed": n_failed, "skipped_disabled": n_skipped}),
         );
-        return Ok(exit::OK);
+        return Ok(code);
     }
     ctx.out.ok(&format!(
         "Re-pointed {} cert(s) to profile '{name}'",
         affected.len()
     ));
-    ctx.out.say(&format!(
-        "    They are re-issued at their next renewal, or now: ca profile apply {name} --all --renew"
-    ));
-    Ok(exit::OK)
+    if renew {
+        if n_renewed > 0 {
+            ctx.out
+                .ok(&format!("{n_renewed} re-issued under the new profile"));
+        }
+        if n_failed > 0 {
+            ctx.out.err(&format!(
+                "{n_failed} could not be re-issued — see above; they keep their old cert until the next renewal"
+            ));
+        }
+        if n_skipped > 0 {
+            ctx.out.say(&format!(
+                "  {n_skipped} disabled cert(s) skipped — ca cert enable <id> to renew them"
+            ));
+        }
+    } else {
+        ctx.out.say(&format!(
+            "    They are re-issued at their next renewal, or now: ca profile apply {name} --all --renew"
+        ));
+    }
+    Ok(code)
 }

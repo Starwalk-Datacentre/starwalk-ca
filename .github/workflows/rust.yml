@@ -189,6 +189,11 @@ jobs:
         run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
       - name: every suite, Bash agent on the fake nodes
         run: CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
+      - name: root with a sealed passphrase (the in-process privilege drop hands it down)
+        run: |
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca
+          sudo env CA_ROOT_TESTS=1 CA_BIN="$PWD/target/debug/ca" CA_AGENT_DIR="$PWD/target/debug" \
+            bats tests/rust/sealed-as-root.bats
       - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
         run: |
           CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \

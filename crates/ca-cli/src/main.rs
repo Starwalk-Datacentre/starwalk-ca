@@ -89,7 +89,9 @@ fn main() -> ExitCode {
         not_ported: false,
         audit: None,
     };
-    ExitCode::from(run(&mut ctx, &args))
+    let code = run(&mut ctx, &args);
+    ca_core::secret::forget();
+    ExitCode::from(code)
 }
 
 fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
