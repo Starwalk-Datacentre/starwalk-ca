@@ -22,6 +22,7 @@ use crate::Ctx;
 use crate::spec::{CommandSpec, Parsed};
 
 const RENAMED_IN: &str = "1.2.0"; // the first release called Starwalk CA
+const RUST_FROM: &str = "2.0.0"; // the first release built from this workspace, not Bash
 
 fn env_path(key: &str, default: &str) -> PathBuf {
     std::env::var(key)
@@ -150,6 +151,19 @@ fn newer(a: &str, b: &str) -> bool {
 /// `_upgrade_before_rename`: released while the project was still CA-Control-Plane.
 fn before_rename(v: &str) -> bool {
     v != RENAMED_IN && version_cmp(v, RENAMED_IN) == std::cmp::Ordering::Less
+}
+
+/// Is `v` a Rust build (2.0.0 or later)? Bash releases ship one
+/// architecture-independent tarball; a Rust release's `ca` is a compiled
+/// static binary, so its tarball is one per architecture.
+fn is_rust_release(v: &str) -> bool {
+    v == RUST_FROM || version_cmp(v, RUST_FROM) != std::cmp::Ordering::Less
+}
+
+/// `uname -m`'s own spelling of the architecture this binary was built for
+/// (matches the embedded agent's and the release workflow's own naming).
+fn arch() -> &'static str {
+    std::env::consts::ARCH
 }
 
 // ── curl ─────────────────────────────────────────────────────────────────────
@@ -1136,6 +1150,8 @@ fn upgrade_core(
                 "(Starwalk-Datacentre/starwalk-ca|Starwalk-Datacentre/CA-Control-Plane)".to_owned()
             });
             (format!("ca-control-plane-{v}.tar.gz"), signer)
+        } else if is_rust_release(v) {
+            (format!("starwalk-ca-{v}-{}.tar.gz", arch()), None)
         } else {
             (format!("starwalk-ca-{v}.tar.gz"), None)
         };
@@ -1331,4 +1347,20 @@ fn update_with_force(
     // --yes, --dry-run and --json are global and carry over
     let _ = spec;
     upgrade_core(ctx, p, &latest_v, "", "", "", false, false, force)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_rust_release;
+
+    #[test]
+    fn is_rust_release_gates_on_2_0_0() {
+        assert!(!is_rust_release("1.2.2"));
+        assert!(!is_rust_release("1.9.9"));
+        assert!(is_rust_release("2.0.0"));
+        // a pre-release still fetches the per-architecture asset: it is a Rust build
+        assert!(is_rust_release("2.0.0-beta.1"));
+        assert!(is_rust_release("2.0.1"));
+        assert!(is_rust_release("3.0.0"));
+    }
 }

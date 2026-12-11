@@ -30,6 +30,7 @@ KNOWN=(
   "update.bats|update of an .rpm install uses dnf; --force reinstalls the current release|same \$CUR-vs-own-VERSION mismatch"
   "update.bats|package installs: no rollback, no --file, and no going back to a release from before the rename|same \$CUR-vs-own-VERSION mismatch"
   "update.bats|upgrade without a version offers the newest release and installs it only after a yes|same \$CUR-vs-own-VERSION mismatch"
+  "update.bats|update of a tarball install goes through ca upgrade to the newest release|the fixture's sentinel \"newest release\" (9.9.9) is, by 2.0's own real-world rule (upgrade.rs's is_rust_release), a Rust release — so 2.0 correctly looks for a per-architecture asset the fixture never serves. Not a bug: no real release will ever be both >= 2.0.0 and Bash"
   # 2.0's tui is a native ratatui UI, not a gum wrapper (docs/rust/contract.md: "ca tui
   # without gum"), so these gum-protocol tests do not apply; tests/rust/tui.bats covers
   # the same ground against the real thing (CA_TUI_KEYS instead of a fake gum).

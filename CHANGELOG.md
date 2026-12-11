@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.0-beta.1 — the Rust rewrite (beta)
+
+- **`ca` is now a single static binary (Rust), not Bash + jq/ssh/openssl/step.** Same command
+  line, files, node protocol, `--json` and exit codes (`docs/rust/contract.md`); `ca upgrade`
+  takes a 1.2.x install to 2.0 in place, and `ca upgrade --rollback` goes back to 1.2.x. The node
+  agent is native too, carried inside `ca` for both x86_64 and aarch64, so a node needs no
+  openssl either.
+- `ca tui` is drawn natively (`ratatui`/`crossterm`); it no longer shells out to `gum`.
+- Backups get a new authenticated envelope by default (`--format legacy` still writes and reads
+  what 1.2.x does). The HA payload is the same tar.gz format as a backup.
+- This is a beta: the control plane enrolling and renewing through the Rust agent, and a mixed
+  2.0/1.2.x HA pair, on real nodes outside CI are still being verified. Report anything that
+  prints, fails or behaves differently from 1.2.2 — that is a bug in the rewrite by definition
+  (`docs/rust/contract.md`).
+
 ## 1.2.2 — security: hardening against a compromised node
 
 - **Hardening: a compromised node has less to work with.** Every ssh connection now refuses agent,
