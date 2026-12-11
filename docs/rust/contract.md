@@ -349,6 +349,12 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
   command's own prompts — `ca node add`'s host key fingerprint question — still reach
   the user directly. `doctor.rs`'s claim that 2.0 needs none of 1.2.x's external tools,
   gum included, now holds without exception.
+- **`ca metrics`'s node-keyed series are sorted by node name.** `status --live` probes
+  nodes concurrently (eight at a time here; 1.2.x's own background subshells), so which
+  node's result lands in `state.json` first is a race in both implementations; a metric's
+  label set carries no order by the Prometheus text format's own definition, so nothing
+  reads this as meaningful. 1.2.x's own order is whatever that race happens to produce, run
+  to run; 2.0's is always the same for the same nodes.
 
 ## Phases
 
