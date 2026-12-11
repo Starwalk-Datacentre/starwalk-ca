@@ -132,6 +132,28 @@ jobs:
             tests/unit/hostile.bats tests/unit/ha.bats tests/unit/nodeset.bats tests/unit/pools.bats \
             tests/unit/observe.bats tests/unit/pki.bats tests/unit/profile.bats
 
+  bats:
+    # the 1.2.x control plane's own suites (tests/unit) against the Rust ca: a test build
+    # calls their fake ssh and curl and hands what it has not ported yet to the Bash ca;
+    # anything but the listed, documented differences fails (tests/rust/bats-with-rust.sh)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: test tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh
+      - name: test build (feature test-backend) and the agent
+        run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
+      - name: every suite, Bash agent on the fake nodes
+        run: CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
+      - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
+        run: |
+          CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \
+            tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats tests/unit/hostile.bats \
+            tests/unit/ha.bats tests/unit/nodeset.bats tests/unit/pools.bats tests/unit/observe.bats \
+            tests/unit/pki.bats tests/unit/profile.bats tests/unit/migrate.bats
+
   fuzz:
     # every parser of what a node is sent, seeded, for a minute each (tests/rust/fuzz.sh)
     runs-on: ubuntu-24.04

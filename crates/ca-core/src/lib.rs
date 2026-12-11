@@ -19,6 +19,7 @@ pub mod store;
 pub mod table;
 pub mod templates;
 pub mod time;
+pub mod upgrade;
 pub mod valid;
 
 /// The version every StarWalk CA binary reports (`ca version`, the agent's `hello`).

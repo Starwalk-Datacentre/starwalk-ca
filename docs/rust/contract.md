@@ -143,6 +143,13 @@ Checked in CI by `tests/rust/budgets.sh`:
   without `--dry-run` and `--json`. Output, exit code, the files afterwards (registry and
   its `.bak`, state, `known_hosts`, templates, keys) and the audit entry must match. The
   only differences allowed are the version number, the clock and `mktemp` names.
+- The control plane under the 1.2.x suites (CI, job `bats`): `tests/rust/bats-with-rust.sh`
+  runs every `tests/unit` suite against a test build of the Rust `ca` (feature
+  `test-backend`: it calls the suites' fake ssh and fake curl as lib/ssh.sh and
+  lib/notify.sh call the real ones, and hands commands not ported yet to the Bash `ca`).
+  Every test must pass except the listed, explained differences; a listed one that starts
+  passing fails too. It runs again with the Rust agent on the fake nodes. Release builds
+  have no test backend.
 - `tests/rust/diff-vs-gnu.py` (CI, job `test`) holds the `--dry-run` registry diff to GNU
   `diff -u` (see "Deliberate differences").
 - The node agent (CI, job `agent`):
@@ -252,16 +259,31 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
     the accounts were made.
   - The sudo rule is checked by `visudo -cf` before it is put in `/etc/sudoers.d`; 1.2.x
     wrote it there first and removed it if the check failed.
+- **`ca renew`** does what 1.2.x does, step by step and line by line, except:
+  - The node's CSR is parsed strictly and its signature checked, and its key type must be
+    the profile's, before only its public key is signed (step signed any valid CSR).
+    Refusals read `failed to sign <id>: …`, 1.2.x's step failures `step failed to sign <id>: …`.
+  - Nothing is written for the signing key: it is decrypted into memory for the run and
+    zeroed after it (1.2.x wrote a 0600 plaintext copy to `CA_RUN_DIR` and shredded it).
+  - A legacy (non-agent) node's key is PKCS#8 (`PRIVATE KEY`), like the agent's; step
+    wrote SEC1/PKCS#1 for EC and RSA. Every service reads both.
+  - SIGINT/SIGTERM end the run without an audit entry (1.2.x trapped them and recorded
+    exit 130); the key never was on disk, and the renew lock goes with the process.
+  - Webhooks are sent by the binary (HTTP/1.1, TLS on AWS-LC, the system trust store,
+    `https_proxy`/`no_proxy` as curl reads them); 1.2.x ran curl. Mail still goes to
+    `mail`, `mailx` or `sendmail -t`.
+  - Handing the new state to an HA standby right after the run comes with phase 5; until
+    then the HA timer carries it.
 
 ## Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
-| 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5), upgrading a schema-1 registry (2, it writes) |
+| 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5). Upgrading a schema-1 registry came with phase 4 |
 | 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | 2a done: the write path (registry and state writes under the same locks as 1.2.x, atomic, with `.bak`; the audit log; the standby guard; `--dry-run` diffs) and the commands that change only the registry and templates: `service add/set/rm`, `cert add/rm/enable/disable`, `route add/rm`, `route member add/rm`, `profile new/set/rm/reset/apply`, `node rm`; plus `service ls`, `notify show`, `route snippet`. Not yet: `--install`, `--renew` and `cert revoke` (they need the agent and renewal engine, phase 4); handing a change to the HA standby right away (phase 5; the HA timer still carries it). 2b done: key formats and signing (`crates/ca-pki`): reads 1.2.x's root key (`openssl enc` around step's PEM) and intermediate key (legacy encrypted PEM), writes PKCS#8 PBES2 (PBKDF2-SHA256 600k, AES-256-CBC) that 1.2.x's `openssl pkey` opens, generates ec-p256/p384, ed25519 and RSA keys, verifies CSRs (signature first; key type must match the profile; RSA < 2048, P-521, RSA-PSS refused), and issues leaf and CA certs whose TBSCertificate is byte-identical to step's for every key type, EKU and CN shape (`tests/rust/pki-vs-step.sh`, 116 checks, in the CI golden job). 2c done: `init`, `pki use-intermediate`, `pki root export`, `backup`, `restore` (see "Deliberate differences"). Checked side by side with 1.2.2 and across versions by `tests/rust/init-vs-bash.sh` (32), `tests/rust/backup-vs-bash.sh` (58) and 32 `pki` cases in `tests/golden/compare.sh`. Left for phase 4: upgrading a schema-1 registry |
 | 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | 3a done: `ca-agent` and `ca-agent-priv` (`crates/ca-agent`): every verb of docs/agent-protocol.md, `activate.sh` folded into the agent, keys and CSRs made natively, chains checked like `openssl verify -untrusted`, template commands run without a shell. Static, 1.8 MB and 0.5 MB. Checked request by request against the Bash agent, installed for real, and under the 1.2.x control plane's tests (see "How it is checked"). 3b done: `ca-agent bootstrap`, the enrollment window of `node/install.sh` (`tests/rust/bootstrap-vs-bash.sh`); key files checked against openssl's for every key type; fuzz targets for the request line, `stage` and `trust` (`tests/rust/fuzz.sh`). Left for the lab: the 1.2.2 control plane enrolling and renewing through the Rust agent on the Debian and Arch VMs. Left for phase 4: the bundle a 2.0 control plane sends at enrollment |
-| 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | 4a done: the SSH client (`crates/ca-ssh`, russh with AWS-LC): exec channels only, never forwarding, an agent, a pty or a server-opened channel; host keys checked against the managed known_hosts (`yes` and `accept-new`, pinned types asked for first, first pins written as OpenSSH writes them); keys and passwords; `_ssh_guard`'s limits and cleaning; scp uploads with the classic protocol; key scans. Algorithms: mlkem768x25519, curve25519 and NIST ECDH; chacha20-poly1305 and AES-GCM; ed25519, ECDSA and RSA-SHA2 (no SHA-1, CBC or DH groups). Matches OpenSSH case by case (`tests/rust/ssh-vs-openssh.sh`). Next: the renewal engine on top of it |
+| 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | 4a done: the SSH client (`crates/ca-ssh`, russh with AWS-LC): exec channels only, never forwarding, an agent, a pty or a server-opened channel; host keys checked against the managed known_hosts (`yes` and `accept-new`, pinned types asked for first, first pins written as OpenSSH writes them); keys and passwords; `_ssh_guard`'s limits and cleaning; scp uploads with the classic protocol; key scans. Algorithms: mlkem768x25519, curve25519 and NIST ECDH; chacha20-poly1305 and AES-GCM; ed25519, ECDSA and RSA-SHA2 (no SHA-1, CBC or DH groups). Matches OpenSSH case by case (`tests/rust/ssh-vs-openssh.sh`). 4b done: `ca renew` (lib/renew.sh: selection, due, jobs and rolling groups, `--parallel`, the lock, the signer, hello and trust, stage and activate, halted groups, retries, results, state, the report, exit codes), notifications (webhooks with a built-in HTTPS client, mail; report once, repeat, recover), metrics after a run, the renew audit entry, and the schema 1 → 2 registry upgrade on first use (byte-identical to 1.2.x's). Checked by the 1.2.x suites themselves: a test build (feature `test-backend`) drives their fake nodes and hands what it lacks to the Bash ca; 268 of 273 pass and the other five are listed with their reasons (`tests/rust/bats-with-rust.sh`, CI job `bats`), with the Bash agent and with the Rust agent on the nodes. Next: enrollment (`node add`), `status --live`, `doctor` |
 | 5 | HA | |
 | 6 | `upgrade`/`update`/rollback, `migrate`, `uninstall`, packages | |
 | 7 | `ca tui` without gum | |

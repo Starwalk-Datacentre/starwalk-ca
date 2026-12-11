@@ -105,15 +105,13 @@ pub fn require(paths: &Paths) -> Result<Registry, Fail> {
     let schema = tostring(alt(get(&doc, "schema"), &one));
     match schema.as_str() {
         "2" => Ok(Registry { doc }),
-        // the upgrade writes the registry and state: it moves over with the
-        // commands that write (phase 2); 1.2.x does it on any command
-        "1" => Err(Fail::new(
-            exit::PRECOND,
-            "Registry is schema 1: run any command with ca 1.2 once to upgrade it, then use this ca".into(),
-        )),
+        // upgraded on first use, by any command (as 1.2.x does)
+        "1" => crate::upgrade::upgrade(paths, doc),
         s => Err(Fail::new(
             exit::PRECOND,
-            format!("Registry schema {s} is newer than this ca ({VERSION}) understands — upgrade ca"),
+            format!(
+                "Registry schema {s} is newer than this ca ({VERSION}) understands — upgrade ca"
+            ),
         )),
     }
 }

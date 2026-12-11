@@ -273,6 +273,8 @@ fn run_command(ctx: &mut Ctx, path: &str, rest: &[String]) -> u8 {
         Ok(p) => p,
         Err(spec::Stop::Exit(code)) => return code,
     };
+    // a schema-1 registry is upgraded by the first command that loads it
+    ca_core::upgrade::set_context(&ctx.out, parsed.dry_run);
     if path == "completion" {
         return completion(ctx, spec, &parsed);
     }
