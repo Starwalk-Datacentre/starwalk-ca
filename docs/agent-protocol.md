@@ -16,6 +16,10 @@ known_hosts file of its own; a changed key is refused until an operator re-pins 
 new address keeps its pin: `ca node set <name> --ip <new>` checks the new address presents
 the pinned key.
 
+2.0's agent speaks this protocol unchanged, so a 1.2.x control plane drives a 2.0 agent
+(and 2.0's control plane keeps driving 1.2.x agents). It is a static binary that makes
+keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
+
 ## Files on a node
 
 | Path | |

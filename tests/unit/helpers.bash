@@ -75,6 +75,16 @@ make_pki() {
   } > "$CA_HOME/config/ca.conf"
 }
 
+# install_test_agent <lib dir> — the agent under test into a relocated node: node/agent
+# (Bash), or with CA_AGENT_RUST=<dir> the Rust ca-agent and ca-agent-priv from that directory
+# (e.g. target/release): the same tests then check the 2.0 agent against this control plane.
+install_test_agent() {
+  cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$1/"
+  if [[ -n "${CA_AGENT_RUST:-}" ]]; then
+    cp "$CA_AGENT_RUST/ca-agent" "$CA_AGENT_RUST/ca-agent-priv" "$1/"
+  fi
+}
+
 # ── fake nodes for engine tests: the real agent behind a fake ssh, and a fake step ──
 # setup_fake_nodes <ip>... — one relocated agent root per node ip, ssh/step stubs first in PATH
 setup_fake_nodes() {
@@ -83,7 +93,7 @@ setup_fake_nodes() {
   for ip in "$@"; do
     lib="$FAKE/nodes/$ip/usr/local/lib/ca-agent"
     mkdir -p "$lib/templates/services" "$FAKE/nodes/$ip/etc/ca-agent/services" "$FAKE/nodes/$ip/var/lib/ca-agent" "$FAKE/nodes/$ip/etc/certs"
-    cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$lib/"
+    install_test_agent "$lib"
     cp "$REPO_ROOT"/templates/services/*.conf "$lib/templates/services/"
     echo 9.9.9 > "$lib/VERSION"
     printf 'cert_dir = /etc/certs\n' > "$FAKE/nodes/$ip/etc/ca-agent/agent.conf"
@@ -126,11 +136,11 @@ export CA_AGENT_TEST_ROOT="$FAKE/nodes/$target"
 if [[ -f "$FAKE/skew.$target" ]]; then
   # a node whose clock is off by N seconds
   skew="$(cat "$FAKE/skew.$target")"
-  bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd" \
+  "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd" \
     | awk -F'|' -v s="$skew" 'BEGIN{OFS="|"} ($1 == "AGENT" && $2 == "time") || $1 == "TIME" { $NF = $NF + s } { print }'
   exit "${PIPESTATUS[0]}"
 fi
-exec bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
+exec "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
 SSH
   cat > "$FAKE/bin/step" <<'STEP'
 #!/bin/bash

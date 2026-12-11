@@ -7,8 +7,25 @@
 use aws_lc_rs::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 
 use crate::der::{self, Reader, tag};
-use crate::keys::{KeyType, OID_EC_PUBLIC_KEY, OID_ED25519, OID_P256, OID_P384, OID_RSA};
+use crate::keys::PrivateKey;
+use crate::keys::{KeyError, KeyType, OID_EC_PUBLIC_KEY, OID_ED25519, OID_P256, OID_P384, OID_RSA};
 use crate::pem;
+
+/// A PKCS#10 request for `key`, subject `CN=<cn>` (UTF8String), no attributes:
+/// what `openssl req -new -key <key> -subj /CN=<cn>` makes, for the node
+/// agent's `csr`. Signed with SHA-256 (SHA-384 for P-384), PKCS#1 v1.5 for RSA.
+pub fn build_pem(key: &PrivateKey, cn: &str) -> Result<String, KeyError> {
+    let atv = der::seq(&[
+        &der::oid("2.5.4.3"),
+        &der::tlv(tag::UTF8_STRING, cn.as_bytes()),
+    ]);
+    let name = der::seq(&[&der::tlv(tag::SET, &atv)]);
+    let attributes = der::tlv(0xa0, &[]);
+    let info = der::seq(&[&der::small_uint(0), &name, &key.spki_der(), &attributes]);
+    let sig = key.sign(&info)?;
+    let req = der::seq(&[&info, &key.signature_algorithm(), &der::bit_string(&sig)]);
+    Ok(pem::encode("CERTIFICATE REQUEST", &req))
+}
 
 /// A verified request: the requester's public key, canonical.
 #[derive(Debug, Clone)]
@@ -236,5 +253,23 @@ mod tests {
             assert!(parse_der(input).is_err());
         }
         assert!(parse_pem("nothing here").is_err());
+    }
+
+    #[test]
+    fn built_requests_verify_for_every_key_type() {
+        for kt in [
+            KeyType::EcP256,
+            KeyType::EcP384,
+            KeyType::Ed25519,
+            KeyType::Rsa(2048),
+        ] {
+            let key = PrivateKey::generate(kt).unwrap();
+            let pem = build_pem(&key, "web-01.example.test").unwrap();
+            assert!(pem.starts_with("-----BEGIN CERTIFICATE REQUEST-----\n"));
+            let csr = parse_pem(&pem).unwrap();
+            assert_eq!(csr.key_type, kt);
+            assert_eq!(csr.spki, key.spki_der(), "{kt:?}");
+            csr.check_type(kt).unwrap();
+        }
     }
 }
