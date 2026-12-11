@@ -594,10 +594,15 @@ fn render_metrics(
             .unwrap_or_default(),
     );
     let snodes = st.nodes();
-    let entries: Vec<(String, Value)> = snodes
+    // sorted by name: `status --live` probes nodes concurrently (both here and in
+    // 1.2.x's own background subshells), so the order they land in state.json is a race;
+    // a metric's label set carries no order by the format's own definition, so nothing
+    // reads this as meaningful, and a stable order is easier to diff than a coin flip.
+    let mut entries: Vec<(String, Value)> = snodes
         .as_object()
         .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
     let nl = |k: &String| labels(&[("node", &json!(k))]);
     metric(
         "ca_node_reachable",
