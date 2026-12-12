@@ -252,3 +252,33 @@ jobs:
           docker compose -p cagolden -f tests/lab/docker-compose.yml cp rust-bin/ca cp:/root/ca-rust
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/backup-vs-bash.sh
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh
+
+  docker:
+    # packaging/docker/Dockerfile and docker-compose.yml, built and actually run —
+    # not just reviewed, since neither can be tested where this PR was written
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the image
+        run: docker build -t starwalk-ca -f packaging/docker/Dockerfile .
+      - name: ca --help (the default command) and ca version
+        run: |
+          docker run --rm starwalk-ca | grep -q 'Starwalk CA'
+          docker run --rm starwalk-ca version | grep -q '^ca v'
+      - name: runs as a fixed non-root user
+        run: |
+          uid="$(docker run --rm --entrypoint id starwalk-ca -u)"
+          [ "$uid" = 1000 ]
+      - name: a volume persists init across two separate `docker run`s
+        run: |
+          docker volume create ca-docker-smoke-test >/dev/null
+          echo "correct horse battery staple" > /tmp/pass
+          printf 'name = Docker smoke test CA\npassphrase-file = /tmp/pass\npassphrase-store = file\nno-timer = yes\n' > /tmp/answers
+          docker run --rm -v ca-docker-smoke-test:/data -v /tmp/pass:/tmp/pass:ro -v /tmp/answers:/tmp/answers:ro \
+            starwalk-ca init --answers /tmp/answers --yes
+          docker run --rm -v ca-docker-smoke-test:/data starwalk-ca doctor --json | grep -q '"status"'
+          docker volume rm ca-docker-smoke-test >/dev/null
+      - name: docker-compose.yml is valid and builds the same image
+        run: |
+          docker compose config >/dev/null
+          docker compose build

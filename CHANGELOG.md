@@ -8,6 +8,8 @@
   agent is native too, carried inside `ca` for both x86_64 and aarch64, so a node needs no
   openssl either.
 - `ca tui` is drawn natively (`ratatui`/`crossterm`); it no longer shells out to `gum`.
+- New: a Docker image (`packaging/docker/Dockerfile`, `docker-compose.yml`) for running `ca`
+  as a container — one data volume (`CA_HOME=/data`), no privilege separation to set up.
 - Backups get a new authenticated envelope by default (`--format legacy` still writes and reads
   what 1.2.x does). The HA payload is the same tar.gz format as a backup.
 - This is a beta: the control plane enrolling and renewing through the Rust agent, and a mixed
