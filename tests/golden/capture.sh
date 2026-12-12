@@ -132,16 +132,17 @@ capture err-removed-verb add-node
 # ── write or compare ──────────────────────────────────────────────────────────
 if $CHECK; then
   rm -f "$OUT"/raw.*
+  # another ca is held to 1.2.2's recordings, except where 2.0 changes on purpose
+  # (expected-2.0/, each file listed in docs/rust/contract.md)
+  mkdir -p "$OUT/expected"
+  cp "$EXPECTED"/*.txt "$OUT/expected/"
+  [[ "$CA_BIN" == ca ]] || cp "$HERE"/expected-2.0/*.txt "$OUT/expected/"
   if [[ -n "${ONLY:-}" ]]; then
-    for f in "$EXPECTED"/*.txt "$OUT"/*.txt; do
-      [[ "$(basename "$f")" =~ ${ONLY} ]] || rm -f "$OUT/$(basename "$f")"
+    for f in "$OUT"/expected/*.txt "$OUT"/*.txt; do
+      [[ "$(basename "$f")" =~ ${ONLY} ]] || rm -f "$OUT/$(basename "$f")" "$OUT/expected/$(basename "$f")"
     done
-    mkdir -p "$OUT/expected"
-    for f in "$EXPECTED"/*.txt; do if [[ "$(basename "$f")" =~ ${ONLY} ]]; then cp "$f" "$OUT/expected/"; fi; done
-    compare_from="$OUT/expected"
-  else
-    compare_from="$EXPECTED"
   fi
+  compare_from="$OUT/expected"
   if diff -ru "$compare_from" "$OUT" --exclude expected > "$OUT/../golden.diff"; then
     echo "[✓] $(find "$compare_from" -name '*.txt' | wc -l) captures match tests/golden/expected/${ONLY:+ (only: $ONLY)}"
   else

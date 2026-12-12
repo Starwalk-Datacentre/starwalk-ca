@@ -70,13 +70,16 @@ pub struct Registry {
     pub doc: Value,
 }
 
-static EMPTY: Vec<Value> = Vec::new();
+static EMPTY_LIST: Vec<Value> = Vec::new();
+
+/// An empty registry as `ca init` writes it (`REGISTRY_EMPTY`).
+pub const EMPTY: &str = r#"{"schema":2,"nodes":[],"routes":[],"certs":[]}"#;
 
 /// `.key[]?` of an array field (nothing for a missing or non-array value).
 fn items<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     get(v, key)
         .and_then(Value::as_array)
-        .map_or(&EMPTY, Vec::as_slice)
+        .map_or(&EMPTY_LIST, Vec::as_slice)
 }
 
 /// `registry_require`: the file exists, is a JSON object and has schema 2.
@@ -102,15 +105,13 @@ pub fn require(paths: &Paths) -> Result<Registry, Fail> {
     let schema = tostring(alt(get(&doc, "schema"), &one));
     match schema.as_str() {
         "2" => Ok(Registry { doc }),
-        // the upgrade writes the registry and state: it moves over with the
-        // commands that write (phase 2); 1.2.x does it on any command
-        "1" => Err(Fail::new(
-            exit::PRECOND,
-            "Registry is schema 1: run any command with ca 1.2 once to upgrade it, then use this ca".into(),
-        )),
+        // upgraded on first use, by any command (as 1.2.x does)
+        "1" => crate::upgrade::upgrade(paths, doc),
         s => Err(Fail::new(
             exit::PRECOND,
-            format!("Registry schema {s} is newer than this ca ({VERSION}) understands — upgrade ca"),
+            format!(
+                "Registry schema {s} is newer than this ca ({VERSION}) understands — upgrade ca"
+            ),
         )),
     }
 }
@@ -131,6 +132,18 @@ impl Registry {
                 return Err(ha_refuse(w.paths, &role));
             }
         }
+        self.write_unchecked(w, held, new)
+    }
+
+    /// Like [`Registry::write`], but never refused for a standby or fenced
+    /// role: HA's own takeover (`CA_HA_BYPASS=1 registry_write` in
+    /// lib/ha.sh), which is exactly how a standby stops being one.
+    pub fn write_unchecked(
+        &mut self,
+        w: &WriteOpts<'_>,
+        held: Option<&RegLock>,
+        new: Value,
+    ) -> Result<(), Fail> {
         let _own = match held {
             Some(_) => None,
             None => Some(lock(w.paths)?),

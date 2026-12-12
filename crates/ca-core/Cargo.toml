@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+zeroize.workspace = true
+miniz_oxide.workspace = true
 rustix.workspace = true
 
 [lints]

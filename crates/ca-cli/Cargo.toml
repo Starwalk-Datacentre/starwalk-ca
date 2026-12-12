@@ -17,7 +17,17 @@ ca-pki.workspace = true
 ca-ssh.workspace = true
 serde_json.workspace = true
 ca-core.workspace = true
+zeroize.workspace = true
 rustix.workspace = true
+ca-proto.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+ratatui.workspace = true
+ansi-to-tui.workspace = true
+
+[features]
+# CA_SSH_TEST_BACKEND=<fake ssh>: lets the 1.2.x test suites drive this ca (never in releases)
+test-backend = ["ca-ssh/test-backend"]
 
 [lints]
 workspace = true

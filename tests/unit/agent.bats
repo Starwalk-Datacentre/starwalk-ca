@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # node/agent — request parsing, epoch fencing, CSR → stage → activate, rollback.
 # Runs the agent locally under a relocated root (CA_AGENT_TEST_ROOT), no SSH or sudo.
+# CA_AGENT_RUST=<dir with ca-agent, ca-agent-priv> runs the same tests against the Rust agent.
 
 load helpers
 
@@ -10,7 +11,7 @@ setup() {
   export CA_AGENT_TEST_ROOT="$R"
   local lib="$R/usr/local/lib/ca-agent"
   mkdir -p "$lib/templates/services" "$R/etc/ca-agent/services" "$R/var/lib/ca-agent" "$R/etc/certs"
-  cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$lib/"
+  install_test_agent "$lib"
   cp "$REPO_ROOT"/templates/services/*.conf "$lib/templates/services/"
   echo 9.9.9 > "$lib/VERSION"
   printf 'cert_dir = /etc/certs\nallow_self_update = no\n' > "$R/etc/ca-agent/agent.conf"
@@ -24,7 +25,7 @@ setup() {
     -subj "/CN=Test CA" -days 2 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign >/dev/null 2>&1
 }
 
-agent() { bash "$R/usr/local/lib/ca-agent/ca-agent" "$@"; }
+agent() { "$R/usr/local/lib/ca-agent/ca-agent" "$@"; }
 
 # issue <id> <cn> — csr via the agent, signed by the test CA, staged
 issue() {

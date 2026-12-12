@@ -1,14 +1,17 @@
 #!/bin/bash
-# tests/rust/budgets.sh <dir with the release binaries> — fail when a binary grows
+# tests/rust/budgets.sh <dir with ca> [<dir with the agents>] — fail when a binary grows
 # past its budget or starts slowly (docs/rust/contract.md, "Lightness targets").
 # The binaries must also be fully static: no interpreter, no shared libraries.
 
 set -euo pipefail
-dir="${1:?usage: budgets.sh <dir with ca, ca-agent, ca-agent-priv>}"
+dir="${1:?usage: budgets.sh <dir with ca> [<dir with ca-agent, ca-agent-priv>]}"
+# the agents are built with the release-agent profile (Cargo.toml)
+agents="${2:-$dir}"
 fail=0
 
-check_size() {   # <binary> <budget in bytes>
-  local f="$dir/$1" size
+check_size() {   # <dir> <binary> <budget in bytes>
+  local f="$1/$2" size
+  shift
   size="$(stat -c %s "$f")"
   if (( size > $2 )); then
     echo "[✗] $1: $size bytes, budget $2"; fail=1
@@ -20,9 +23,9 @@ check_size() {   # <binary> <budget in bytes>
   fi
 }
 
-check_size ca            $((15 * 1024 * 1024))
-check_size ca-agent      $((3 * 1024 * 1024))
-check_size ca-agent-priv $((3 * 1024 * 1024))
+check_size "$dir"    ca            $((15 * 1024 * 1024))
+check_size "$agents" ca-agent      $((3 * 1024 * 1024))
+check_size "$agents" ca-agent-priv $((3 * 1024 * 1024))
 
 # start-up: best of 20 runs of `ca version`, in milliseconds
 best=999999

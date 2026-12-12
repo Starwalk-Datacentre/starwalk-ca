@@ -16,6 +16,10 @@ known_hosts file of its own; a changed key is refused until an operator re-pins 
 new address keeps its pin: `ca node set <name> --ip <new>` checks the new address presents
 the pinned key.
 
+2.0's agent speaks this protocol unchanged, so a 1.2.x control plane drives a 2.0 agent
+(and 2.0's control plane keeps driving 1.2.x agents). It is a static binary that makes
+keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
+
 ## Files on a node
 
 | Path | |
@@ -65,7 +69,7 @@ Line-oriented, `|`-separated fields, then a terminator:
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
 | `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
-| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node |
+| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node. A 1.x agent reads at most 256 KiB here, the 2.0 agent 64 MiB (a 2.0 bundle carries the native agent): a 1.x node takes the step to 2.0 by hand, once |
 
 ## What runs as root
 
@@ -89,7 +93,7 @@ reload the services you registered, and nothing else, on the nodes.
 
 ## Enrollment
 
-1. `node/install.sh` on the node creates the cert user and `/etc/certs`, and opens a
+1. `node/install.sh` (2.0: `sudo ca-agent bootstrap`, the same window) on the node creates the cert user and `/etc/certs`, and opens a
    **bootstrap window**: a second, temporary sshd on port 2222 (its own config under
    `/run/ca-bootstrap`; the node's own sshd, its config and its ports are never touched) for
    one random user with a random password, closed automatically after 15 minutes.

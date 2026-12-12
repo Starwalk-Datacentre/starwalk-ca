@@ -3,15 +3,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ca_core::conf::Config;
+use ca_core::conf::{self, Config};
 use ca_core::json::{Value, get, json, tostring, truthy};
 use ca_core::state::State;
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, exit};
 use ca_pki::x509::Cert;
 
-use super::print_json;
+use super::{confirm, die, flag, print_json, usage};
 use crate::Ctx;
+use crate::spec::{CommandSpec, Parsed};
 
 /// `_pki_cert_info`: what openssl says about the first certificate of a file
 /// (empty strings if it says nothing).
@@ -199,4 +200,303 @@ pub(super) fn trust_show(ctx: &mut Ctx) -> Result<u8, Fail> {
     }
     ctx.out.data(&t);
     Ok(exit::OK)
+}
+
+/// An absolute path of `[A-Za-z0-9._/-]` only (`^/[A-Za-z0-9._/-]+$`).
+fn plain_abs_path(p: &str) -> bool {
+    p.len() > 1
+        && p.starts_with('/')
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+}
+
+/// `pki_use_intermediate`
+pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    ca_core::registry::require(&ctx.paths)?;
+    let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
+    let o = &ctx.out;
+    if flag(p, "REVERT") {
+        if conf.get("CA_INTERMEDIATE_CERT").is_empty() {
+            return Err(die(exit::PRECOND, "Already signing with the root"));
+        }
+        let key_enc = conf.get("CA_KEY_ENC");
+        if key_enc.is_empty() || !Path::new(key_enc).is_file() {
+            return Err(die(
+                exit::PRECOND,
+                format!(
+                    "The root key is not on this host ({key_enc} missing) — put it back first (see docs: ca pki root export)"
+                ),
+            ));
+        }
+        if p.dry_run {
+            o.say(&format!(
+                "[dry-run] would remove CA_INTERMEDIATE_CERT/_KEY from {}",
+                ctx.paths.conf.display()
+            ));
+            return Ok(exit::OK);
+        }
+        conf::conf_unset(&ctx.paths.conf, "CA_INTERMEDIATE_CERT")?;
+        conf::conf_unset(&ctx.paths.conf, "CA_INTERMEDIATE_KEY")?;
+        o.ok("Signing with the root key again (certs issued meanwhile stay valid)");
+        return Ok(exit::OK);
+    }
+
+    let pki = ctx.paths.data_dir.join("pki");
+    let def_cert = pki.join("certs/intermediate_ca.crt");
+    let def_key = pki.join("secrets/intermediate_ca_key");
+    let cert = match p.get("CERT") {
+        "" => def_cert.to_string_lossy().into_owned(),
+        c => c.to_owned(),
+    };
+    let key = match p.get("KEY") {
+        "" => def_key.to_string_lossy().into_owned(),
+        k => k.to_owned(),
+    };
+    if !Path::new(&cert).is_file() {
+        return Err(die(
+            exit::PRECOND,
+            format!("Intermediate certificate not found: {cert}"),
+        ));
+    }
+    if !Path::new(&key).is_file() {
+        return Err(die(
+            exit::PRECOND,
+            format!("Intermediate key not found: {key}"),
+        ));
+    }
+    if !plain_abs_path(&cert) || !plain_abs_path(&key) {
+        return Err(die(
+            exit::USAGE,
+            "Give absolute paths without special characters",
+        ));
+    }
+    let c = Cert::load(Path::new(&cert));
+    let Some(c) = c.filter(Cert::is_ca) else {
+        return Err(die(
+            exit::PRECOND,
+            format!("{cert} is not a CA certificate"),
+        ));
+    };
+    if c.not_after() < now() {
+        return Err(die(exit::PRECOND, format!("{cert} has expired")));
+    }
+    let chain = conf.get("CA_CHAIN");
+    let bundle: Vec<Cert> = std::fs::read(chain)
+        .map(|b| {
+            ca_pki::x509::pem_blocks(&String::from_utf8_lossy(&b))
+                .into_iter()
+                .filter_map(Cert::from_der)
+                .collect()
+        })
+        .unwrap_or_default();
+    if ca_pki::x509::verify_chain(&c, &bundle, now()).is_err() {
+        return Err(die(
+            exit::PRECOND,
+            format!(
+                "{cert} does not chain to the trust bundle {chain} — nodes would reject its certs"
+            ),
+        ));
+    }
+    let Some(pass) = ca_core::secret::ca_passphrase(&ctx.paths, &conf, o) else {
+        return Err(die(
+            exit::PRECOND,
+            "CA passphrase unavailable — cannot check the intermediate key",
+        ));
+    };
+    let belongs = std::fs::read(&key).ok().is_some_and(|b| {
+        let b = zeroize::Zeroizing::new(b);
+        ca_pki::keys::load_pem(&String::from_utf8_lossy(&b), pass.as_bytes())
+            .is_ok_and(|k| Some(k.spki_der()) == c.spki_der())
+    });
+    drop(pass);
+    if !belongs {
+        return Err(die(
+            exit::PRECOND,
+            format!(
+                "The key {key} does not decrypt with the CA passphrase or does not belong to {cert}"
+            ),
+        ));
+    }
+
+    o.say("");
+    o.say(&format!("  Intermediate:  {}", c.subject()));
+    o.say(&format!(
+        "                 notAfter={}",
+        Utc::from_unix(c.not_after()).openssl()
+    ));
+    o.say("");
+    o.say("  From the next renewal, certs are signed by the intermediate and sent to the nodes as");
+    o.say("  leaf + intermediate, so the peers must accept a chain with one intermediate:");
+    o.say("    nginx:  its default (ssl_verify_depth 1, proxy_ssl_verify_depth 1) already does; the route");
+    o.say("            snippets set 2 for headroom. Services with a stricter limit need it raised first.");
+    o.say("  Certs already issued keep working until they are renewed.");
+    o.say("");
+    if p.dry_run {
+        o.say(&format!(
+            "[dry-run] would set CA_INTERMEDIATE_CERT/_KEY in {}",
+            ctx.paths.conf.display()
+        ));
+        return Ok(exit::OK);
+    }
+    if !confirm(ctx, p, "Sign with the intermediate from now on?")? {
+        ctx.out.say("Aborted.");
+        return Ok(exit::OK);
+    }
+    conf::conf_set(&ctx.paths.conf, "CA_INTERMEDIATE_CERT", &cert)?;
+    conf::conf_set(&ctx.paths.conf, "CA_INTERMEDIATE_KEY", &key)?;
+    let o = &ctx.out;
+    o.ok("Signing with the intermediate CA");
+    o.say("    Reissue now:  ca renew --all        Then take the root key offline:  sudo ca pki root export --output <file> --remove");
+    Ok(exit::OK)
+}
+
+/// `shred -u`: overwrite a file's bytes, flush, then unlink it. (On journalling
+/// and copy-on-write file systems no overwrite is guaranteed to reach the old
+/// blocks; shred has the same limit.)
+pub(crate) fn shred(path: &Path) {
+    use std::io::Write as _;
+    if let Ok(len) = std::fs::metadata(path).map(|m| m.len())
+        && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path)
+    {
+        let mut buf = vec![0u8; 4096];
+        for pass in 0..3 {
+            let mut left = len;
+            let _ = std::io::Seek::rewind(&mut f);
+            while left > 0 {
+                if pass < 2 {
+                    let _ =
+                        rustix::rand::getrandom(&mut buf, rustix::rand::GetRandomFlags::empty());
+                } else {
+                    buf.fill(0);
+                }
+                let n = usize::try_from(left.min(4096)).unwrap_or(4096);
+                if f.write_all(buf.get(..n).unwrap_or(&[])).is_err() {
+                    break;
+                }
+                left -= n as u64;
+            }
+            let _ = f.sync_all();
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// sha256 of a file, hex (`sha256sum < file | cut -d' ' -f1`).
+fn file_sha256(path: &Path) -> Option<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|b| ca_pki::keys::sha256_hex(&b).to_ascii_lowercase())
+}
+
+/// `pki_root` export
+pub(super) fn root_export(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
+    let output = p.get("OUTPUT").to_owned();
+    if output.is_empty() {
+        return Err(usage(ctx, spec, "--output is required"));
+    }
+    if !plain_abs_path(&output) {
+        return Err(usage(
+            ctx,
+            spec,
+            "--output must be an absolute path without special characters",
+        ));
+    }
+    ca_core::registry::require(&ctx.paths)?;
+    let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
+    let key_enc = conf.get("CA_KEY_ENC").to_owned();
+    if key_enc.is_empty() || !Path::new(&key_enc).is_file() {
+        return Err(die(
+            exit::PRECOND,
+            "The root key is not on this host (CA_KEY_ENC unset or missing)",
+        ));
+    }
+    let out_p = Path::new(&output);
+    if out_p.exists() {
+        return Err(die(
+            exit::PRECOND,
+            format!("{output} already exists — refusing to overwrite it"),
+        ));
+    }
+    let dir = dirname(&output);
+    if !Path::new(&dir).is_dir() {
+        return Err(die(exit::PRECOND, format!("{dir} does not exist")));
+    }
+    let real = std::fs::canonicalize(&dir)
+        .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned());
+    let inside = |base: &Path| format!("{real}/").starts_with(&format!("{}/", base.display()));
+    if inside(&ctx.paths.data_dir) || inside(&ctx.paths.config_dir) {
+        return Err(die(
+            exit::PRECOND,
+            "--output is inside the CA's own directories — that is not offline",
+        ));
+    }
+    let remove = flag(p, "REMOVE");
+    if remove && conf.get("CA_INTERMEDIATE_CERT").is_empty() {
+        return Err(die(
+            exit::PRECOND,
+            "The root key still signs. Switch first: sudo ca pki use-intermediate",
+        ));
+    }
+    if p.dry_run {
+        let and = if remove {
+            " and delete it from this host"
+        } else {
+            ""
+        };
+        ctx.out
+            .say(&format!("[dry-run] would copy {key_enc} to {output}{and}"));
+        return Ok(exit::OK);
+    }
+    let copied = std::fs::read(&key_enc).is_ok_and(|b| {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(out_p)
+            .and_then(|mut f| f.write_all(&b).and_then(|()| f.sync_all()))
+            .is_ok()
+    });
+    let sum = file_sha256(Path::new(&key_enc));
+    if !copied || sum.is_none() || sum != file_sha256(out_p) {
+        let _ = std::fs::remove_file(out_p);
+        return Err(die(
+            exit::FAIL,
+            "The copy does not match the original — nothing was removed",
+        ));
+    }
+    let o = &ctx.out;
+    o.ok(&format!(
+        "Root key copied to {output} (sha256 {})",
+        sum.unwrap_or_default()
+    ));
+    if !remove {
+        o.say("    Still on this host. Remove it:  sudo ca pki root export --output <new file> --remove");
+        return Ok(exit::OK);
+    }
+    o.say("");
+    o.say("  The root key is needed only to issue a new intermediate or to rotate the root.");
+    o.say(&format!(
+        "  Older backups (ca backup) still contain it. Keep {output} with the passphrase, offline."
+    ));
+    if !confirm(ctx, p, "Delete the root key from this host?")? {
+        ctx.out.say(&format!("Kept. The copy at {output} stays."));
+        return Ok(exit::OK);
+    }
+    shred(Path::new(&key_enc));
+    conf::conf_unset(&ctx.paths.conf, "CA_KEY_ENC")?;
+    ctx.out
+        .ok("Root key removed from this host; renewals sign with the intermediate");
+    Ok(exit::OK)
+}
+
+/// `dirname`
+fn dirname(p: &str) -> String {
+    let t = p.trim_end_matches('/');
+    match t.rfind('/') {
+        Some(0) => "/".into(),
+        Some(i) => t.get(..i).unwrap_or("/").trim_end_matches('/').to_owned(),
+        None => ".".into(),
+    }
 }

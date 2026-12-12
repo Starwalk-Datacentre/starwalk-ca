@@ -221,6 +221,21 @@ pub fn log(paths: &Paths, out: &Out, rc: u8, args: &[String], detail: Option<Val
         "verb": verb, "args": redact(rest), "exit": rc,
         "result": if rc == 0 { "ok" } else { "fail" }, "version": crate::VERSION,
     });
+    // a renew run records what the run did (its last_run in state.json)
+    let detail = detail.or_else(|| {
+        if cmd != "renew" {
+            return None;
+        }
+        let lr = crate::state::State::load(paths).get("last_run");
+        crate::json::truthy(Some(&lr)).then(|| {
+            let g = |k: &str| crate::json::get(&lr, k).cloned().unwrap_or(Value::Null);
+            let halted = crate::json::get(&lr, "halted")
+                .filter(|v| crate::json::truthy(Some(v)))
+                .cloned()
+                .unwrap_or_else(|| json!(0));
+            json!({"renewed": g("renewed"), "failed": g("failed"), "halted": halted})
+        })
+    });
     if let (Some(d), Some(o)) = (detail, entry.as_object_mut()) {
         o.insert("detail".into(), d);
     }

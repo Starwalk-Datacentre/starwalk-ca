@@ -167,6 +167,19 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
         }
     }
 
+    // the commands that sign: renew, doctor (checks the key), cert revoke and profile apply
+    // (which re-issue via 'ca renew') get the sealed passphrase decrypted for the ca user
+    let sub = args.get(1).map_or("", String::as_str);
+    if (matches!(cmd, "renew" | "doctor")
+        || (cmd, sub) == ("cert", "revoke")
+        || (cmd, sub) == ("profile", "apply"))
+        && ctx.paths.credstore.is_file()
+        && let Some(s) = ca_core::secret::creds_decrypt(&ctx.paths.credstore)
+        && !s.is_empty()
+    {
+        ca_core::secret::hand_down(s);
+    }
+
     drop_to(ctx, &ca_user, &account)
 }
 
@@ -222,4 +235,17 @@ fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8
         ("CA_PRIV_DROPPED".into(), "1".into()),
     ];
     Ok(())
+}
+
+/// `chown <user>:<user>`: the account's uid and the gid of the group of that
+/// name (its primary group if there is none). None if the account is missing.
+pub(crate) fn user_group_ids(user: &str) -> Option<(u32, u32)> {
+    let (_, a) = passwd_lookup(&|n, _| n == user)?;
+    let (named, _) = groups(user, user);
+    Some((a.uid, named.unwrap_or(a.gid)))
+}
+
+/// The gid of a group by name (`chown root:<group>`).
+pub(crate) fn group_id(group: &str) -> Option<u32> {
+    groups(group, "").0
 }

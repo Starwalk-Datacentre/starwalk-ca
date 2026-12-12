@@ -12,6 +12,8 @@ publish.workspace = true
 ca-core.workspace = true
 x509-cert.workspace = true
 aws-lc-rs.workspace = true
+zeroize.workspace = true
+md-5.workspace = true
 
 [lints]
 workspace = true

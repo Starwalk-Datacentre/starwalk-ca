@@ -1,0 +1,9 @@
+# Keeps the build context (packaging/docker/Dockerfile's `COPY . .`) to source only.
+target/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+.git/
+*.tar.gz
+*.deb
+*.rpm
