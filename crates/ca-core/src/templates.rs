@@ -219,6 +219,296 @@ impl Templates {
     }
 }
 
+impl Templates {
+    /// `tpl_shipped`: the shipped template's display path, if there is one.
+    pub fn shipped_path(&self, kind: &str, name: &str) -> Option<String> {
+        let rel = format!("{kind}/{name}{}", ext(kind));
+        SHIPPED
+            .iter()
+            .any(|(p, _)| *p == rel)
+            .then(|| self.shipped_dir().join(&rel).to_string_lossy().into_owned())
+    }
+
+    /// `tpl_override`: the local override's path, if there is one.
+    pub fn override_path(&self, kind: &str, name: &str) -> Option<PathBuf> {
+        let p = self
+            .override_dir
+            .join(format!("{kind}/{name}{}", ext(kind)));
+        p.is_file().then_some(p)
+    }
+
+    /// `tpl_lock` path (`CA_TEMPLATE_LOCK`, default `<run dir>/templates.lock`).
+    pub fn lock_path(paths: &Paths) -> PathBuf {
+        std::env::var("CA_TEMPLATE_LOCK")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| paths.run_dir.join("templates.lock"), PathBuf::from)
+    }
+}
+
+fn ip4_int(s: &str) -> Option<i64> {
+    let mut v: i64 = 0;
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    for (i, p) in parts.iter().enumerate() {
+        let o: i64 = p.parse().ok()?;
+        v += o << (24 - 8 * i);
+    }
+    Some(v)
+}
+
+fn ipv4_shaped(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `tpl_name_allowed`: may this profile sign `name`?
+pub fn name_allowed(profile: &Value, name: &str) -> bool {
+    let name = name.to_lowercase();
+    let pats: Vec<String> = profile
+        .get("san_patterns")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(crate::json::tostring).collect())
+        .unwrap_or_default();
+    if pats.is_empty() {
+        return true;
+    }
+    for p in &pats {
+        if let Some(rest) = p.strip_prefix('*') {
+            // ?*".example.com": at least one character, then the domain
+            if name.len() > rest.len() && name.ends_with(rest) {
+                return true;
+            }
+        } else if let Some((net, bits)) = p.split_once('/') {
+            if !ipv4_shaped(&name) {
+                continue;
+            }
+            let bits: i64 = bits.parse().unwrap_or(0);
+            if bits == 0 {
+                return true;
+            }
+            let mask = (0xFFFF_FFFF_i64 << (32 - bits)) & 0xFFFF_FFFF;
+            if let (Some(a), Some(b)) = (ip4_int(&name), ip4_int(net))
+                && a & mask == b & mask
+            {
+                return true;
+            }
+        } else if &name == p {
+            return true;
+        }
+    }
+    false
+}
+
+/// `tpl_names_check`: the profile may sign every (non-empty) name, or the reason not.
+pub fn names_check(profile: &Value, names: &[String]) -> Result<(), String> {
+    for n in names.iter().filter(|n| !n.is_empty()) {
+        if !name_allowed(profile, n) {
+            let pats: Vec<String> = profile
+                .get("san_patterns")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(crate::json::tostring).collect())
+                .unwrap_or_default();
+            return Err(format!(
+                "'{n}' is not allowed by profile '{}' (san_patterns: {})",
+                profile
+                    .get("name")
+                    .map_or(String::new(), crate::json::tostring),
+                pats.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `tpl_render`: fill `{{var}}` placeholders and expand `{{#app}}`, `{{#outreach}}`
+/// and `{{#pool}}` blocks. Every value must be a plain word, so registry data
+/// cannot inject configuration. Errors are the Bash messages.
+pub fn render(f: &TplFile, vars: &Value) -> Result<String, String> {
+    fn scalars_ok(v: &Value) -> bool {
+        match v {
+            Value::Array(a) => a.iter().all(scalars_ok),
+            Value::Object(o) => o.values().all(scalars_ok),
+            other => crate::json::tostring(other)
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._:/@*,-".contains(c)),
+        }
+    }
+    if !scalars_ok(vars) {
+        return Err(format!(
+            "Refusing to render {}: a value contains unsafe characters",
+            f.path
+        ));
+    }
+    let lines: Vec<&str> = lines(&f.text).collect();
+    let mut out = Vec::new();
+    block(f, &lines, vars, 0, lines.len(), &mut out)?;
+    Ok(out.join("\n"))
+}
+
+/// `^[[:space:]]*\{\{<mark>([a-z_]+)\}\}[[:space:]]*$`: the block name of a tag line.
+fn tag(line: &str, mark: char) -> Option<&str> {
+    let t = line.trim_matches(is_space);
+    let inner = t
+        .strip_prefix("{{")?
+        .strip_suffix("}}")?
+        .strip_prefix(mark)?;
+    (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        .then_some(inner)
+}
+
+fn block(
+    f: &TplFile,
+    lines: &[&str],
+    vars: &Value,
+    mut i: usize,
+    end: usize,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    while i < end {
+        let line = lines.get(i).copied().unwrap_or("");
+        if let Some(name) = tag(line, '#') {
+            let mut depth = 1;
+            let mut j = i + 1;
+            while j < end {
+                let l = lines.get(j).copied().unwrap_or("");
+                if tag(l, '#') == Some(name) {
+                    depth += 1;
+                }
+                if tag(l, '/') == Some(name) {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if j >= end {
+                return Err(format!("{}: {{{{#{name}}}}} is never closed", f.path));
+            }
+            match name {
+                "app" | "outreach" => {
+                    let members = vars
+                        .get(format!("{name}_members"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    for m in &members {
+                        block(f, lines, &crate::json::merge_values(vars, m), i + 1, j, out)?;
+                    }
+                }
+                "pool" => {
+                    let count = match vars.get("app_count") {
+                        Some(v) if crate::json::truthy(Some(v)) => v.as_f64().unwrap_or(0.0),
+                        _ => 1.0,
+                    };
+                    if count > 1.0 {
+                        block(f, lines, vars, i + 1, j, out)?;
+                    }
+                }
+                _ => return Err(format!("{}: unknown block {{{{#{name}}}}}", f.path)),
+            }
+            i = j + 1;
+            continue;
+        }
+        out.push(fill_line(f, line, vars)?);
+        i += 1;
+    }
+    Ok(())
+}
+
+/// One line: every `{{name}}` must have a value.
+fn fill_line(f: &TplFile, line: &str, vars: &Value) -> Result<String, String> {
+    // placeholders as `grep -o '{{[a-z_]*}}'` finds them (an empty name counts)
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = line;
+    while let Some(p) = rest.find("{{") {
+        let after = &rest[p + 2..];
+        let n: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+            .collect();
+        if after[n.len()..].starts_with("}}") {
+            names.push(n.clone());
+            rest = &after[n.len() + 2..];
+        } else {
+            rest = &rest[p + 1..];
+        }
+    }
+    names.sort();
+    names.dedup();
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|n| vars.get(n.as_str()).is_none_or(Value::is_null))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{}: no value for placeholder(s): {}",
+            f.path,
+            missing.join(",")
+        ));
+    }
+    let mut s = String::new();
+    let mut rest = line;
+    while let Some(p) = rest.find("{{") {
+        let after = &rest[p + 2..];
+        let n: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+            .collect();
+        if !n.is_empty() && after[n.len()..].starts_with("}}") {
+            s.push_str(&rest[..p]);
+            s.push_str(
+                &vars
+                    .get(n.as_str())
+                    .map_or(String::new(), crate::json::tostring),
+            );
+            rest = &after[n.len() + 2..];
+        } else {
+            s.push_str(&rest[..p + 1]);
+            rest = &rest[p + 1..];
+        }
+    }
+    s.push_str(rest);
+    Ok(s)
+}
+
+/// The profile file `ca profile new|set` writes (`tpl_profile_write`).
+pub fn profile_file_text(name: &str, v: &Value) -> String {
+    let g = |k: &str| v.get(k).map_or(String::new(), crate::json::tostring);
+    let mut t = format!("# cert profile: {name} — managed with ca profile\n");
+    let d = g("description");
+    if d.is_empty() {
+        t.push_str("# (no description)\n");
+    } else {
+        t.push_str(&format!("description  = {d}\n"));
+    }
+    t.push_str(&format!("lifetime     = {}\n", g("lifetime")));
+    t.push_str(&format!("renew_before = {}\n", g("renew_before")));
+    t.push_str(&format!("key_type     = {}\n", g("key_type")));
+    t.push_str(&format!("eku          = {}\n", g("eku")));
+    let sp = g("san_patterns");
+    if !sp.is_empty() {
+        t.push_str(&format!("san_patterns  = {sp}\n"));
+    }
+    t
+}
+
+/// `_tpl_profile_check` on text that is not installed yet (the staged file).
+pub fn profile_check_text(path: &str, text: &str) -> Result<Value, String> {
+    profile_check(&TplFile {
+        path: path.to_owned(),
+        text: text.to_owned(),
+        is_override: true,
+    })
+}
+
 fn octal_mode(s: &str) -> bool {
     let d = s.strip_prefix('0').filter(|r| r.len() == 3).unwrap_or(s);
     d.len() == 3 && d.chars().all(|c| ('0'..='7').contains(&c))

@@ -19,6 +19,29 @@ pub fn pretty(v: &Value) -> String {
     s
 }
 
+/// `jq -S .`: like `pretty`, with every object's keys sorted (by code point).
+pub fn pretty_sorted(v: &Value) -> String {
+    pretty(&sort_keys(v))
+}
+
+fn sort_keys(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            let mut m = Map::new();
+            for k in keys {
+                if let Some(x) = o.get(k) {
+                    m.insert(k.clone(), sort_keys(x));
+                }
+            }
+            Value::Object(m)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sort_keys).collect()),
+        other => other.clone(),
+    }
+}
+
 /// `jq -c .` without the newline.
 pub fn compact(v: &Value) -> String {
     let mut s = String::new();
