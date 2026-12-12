@@ -1,0 +1,239 @@
+//! `ca.conf` and `ca.local.conf`: parsed, never sourced (`core_load_config`).
+//!
+//! Only `KEY="value"` and `KEY=value` lines with known keys are accepted; quotes,
+//! `$`, backticks and backslashes are not allowed in values, so a tampered
+//! config cannot smuggle anything into a command. As in Bash, a key that the
+//! files do not set keeps the value it has in the environment.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::paths::Paths;
+use crate::{Fail, exit};
+
+/// The keys ca.conf may set (`CA_CONFIG_KEYS`).
+pub const KEYS: &[&str] = &[
+    "CA_NAME",
+    "CA_DNS",
+    "CA_PORT",
+    "CA_PROVISIONER",
+    "CA_CERT",
+    "CA_CHAIN",
+    "CA_KEY_ENC",
+    "CA_PASS_FILE",
+    "CA_PASS_STORE",
+    "CA_INTERMEDIATE_CERT",
+    "CA_INTERMEDIATE_KEY",
+    "CA_METRICS_FILE",
+    "NOTIFY_WEBHOOKS",
+    "NOTIFY_MAIL",
+    "NOTIFY_EVENTS",
+    "NOTIFY_REPEAT_HOURS",
+    "HA_AUTO_PROMOTE",
+    "HA_STALE_MINUTES",
+    "HA_PROMOTE_AFTER_MINUTES",
+    "LOCAL_CERT_DIR",
+    "REMOTE_CERT_DIR",
+];
+
+/// Configuration values by key. Unset keys read as "".
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    vals: HashMap<String, String>,
+}
+
+impl Config {
+    /// What the environment says before any file is read.
+    pub fn from_env() -> Self {
+        let mut vals = HashMap::new();
+        for k in KEYS {
+            if let Ok(v) = std::env::var(k) {
+                vals.insert((*k).to_owned(), v);
+            }
+        }
+        Self { vals }
+    }
+
+    /// The value of a key, "" if unset.
+    pub fn get(&self, key: &str) -> &str {
+        self.vals.get(key).map_or("", String::as_str)
+    }
+
+    /// Set a key (tests, and the defaults below).
+    pub fn set(&mut self, key: &str, val: &str) {
+        self.vals.insert(key.to_owned(), val.to_owned());
+    }
+
+    /// `core_load_config`: ca.conf, then ca.local.conf, then the defaults.
+    pub fn load(paths: &Paths, warn: &dyn Fn(&str)) -> Result<Self, Fail> {
+        let mut c = Self::from_env();
+        if !paths.conf.is_file() {
+            return Err(Fail::new(
+                exit::PRECOND,
+                format!(
+                    "CA config not found: {} — has install.sh been run?",
+                    paths.conf.display()
+                ),
+            ));
+        }
+        c.parse_file(&paths.conf, warn)?;
+        if paths.local_conf.is_file() {
+            c.parse_file(&paths.local_conf, warn)?;
+        }
+        // installs before v0.1.1 never wrote CA_CHAIN: nodes get the signing cert
+        if c.get("CA_CHAIN").is_empty() {
+            let cert = c.get("CA_CERT").to_owned();
+            c.set("CA_CHAIN", &cert);
+        }
+        if c.get("LOCAL_CERT_DIR").is_empty() {
+            c.set(
+                "LOCAL_CERT_DIR",
+                &paths.data_dir.join("issued").to_string_lossy(),
+            );
+        }
+        if c.get("REMOTE_CERT_DIR").is_empty() {
+            c.set("REMOTE_CERT_DIR", "/etc/certs");
+        }
+        Ok(c)
+    }
+
+    fn parse_file(&mut self, file: &Path, warn: &dyn Fn(&str)) -> Result<(), Fail> {
+        let bytes = std::fs::read(file).map_err(|_| {
+            Fail::new(
+                exit::PRECOND,
+                format!(
+                    "CA config not found: {} — has install.sh been run?",
+                    file.display()
+                ),
+            )
+        })?;
+        let text = String::from_utf8_lossy(&bytes);
+        let name = file.display();
+        for (i, line) in lines(&text).enumerate() {
+            let n = i + 1;
+            match parse_line(line) {
+                Line::Skip => {}
+                Line::Pair(k, v) => {
+                    if KEYS.contains(&k) {
+                        self.set(k, v);
+                    } else {
+                        warn(&format!("{name}:{n}: unknown key '{k}' ignored"));
+                    }
+                }
+                Line::Bad => {
+                    return Err(Fail::new(
+                        exit::PRECOND,
+                        format!(
+                            "{name}:{n}: not a KEY=\"value\" line (quotes, $, ` and \\ are not allowed in values)"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Lines as `while read -r line || [[ -n $line ]]` sees them: split on \n, the
+/// last line counts even without a newline, NUL bytes vanish.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let empty = text.is_empty();
+    body.split('\n').filter(move |_| !empty)
+}
+
+/// `[[:space:]]` in the POSIX locale.
+pub fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+enum Line<'a> {
+    Skip,
+    Pair(&'a str, &'a str),
+    Bad,
+}
+
+fn parse_line(line: &str) -> Line<'_> {
+    let line = line.trim_start_matches('\0');
+    let rest = line.trim_start_matches(is_space);
+    if rest.is_empty() || rest.starts_with('#') {
+        return Line::Skip;
+    }
+    // KEY: [A-Z_][A-Z0-9_]*
+    let key_len = rest
+        .char_indices()
+        .take_while(|&(i, c)| c == '_' || c.is_ascii_uppercase() || (i > 0 && c.is_ascii_digit()))
+        .count();
+    let (key, after) = rest.split_at(key_len);
+    let Some(val) = after.strip_prefix('=').filter(|_| !key.is_empty()) else {
+        return Line::Bad;
+    };
+    let tail_ok = |t: &str| t.chars().all(is_space);
+    if let Some(q) = val.strip_prefix('"') {
+        // "([^"$`\\]*)"[[:space:]]*
+        if let Some(end) = q.find(['"', '$', '`', '\\']) {
+            let (inner, tail) = q.split_at(end);
+            if let Some(tail) = tail.strip_prefix('"')
+                && tail_ok(tail)
+            {
+                return Line::Pair(key, inner);
+            }
+        }
+        return Line::Bad;
+    }
+    // ([^"'$`\\[:space:]]*)[[:space:]]*
+    let end = val
+        .find(|c: char| matches!(c, '"' | '\'' | '$' | '`' | '\\') || is_space(c))
+        .unwrap_or(val.len());
+    let (word, tail) = val.split_at(end);
+    if tail_ok(tail) {
+        Line::Pair(key, word)
+    } else {
+        Line::Bad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(l: &str) -> Option<(String, String)> {
+        match parse_line(l) {
+            Line::Pair(k, v) => Some((k.into(), v.into())),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn lines_as_bash_reads_them() {
+        assert_eq!(
+            pair(r#"CA_NAME="Golden CA""#),
+            Some(("CA_NAME".into(), "Golden CA".into()))
+        );
+        assert_eq!(
+            pair("  CA_PORT=9000  \r"),
+            Some(("CA_PORT".into(), "9000".into()))
+        );
+        assert_eq!(pair("CA_CERT="), Some(("CA_CERT".into(), String::new())));
+        assert_eq!(pair(r#"X1="a" "#), Some(("X1".into(), "a".into())));
+        assert!(matches!(parse_line("   # comment"), Line::Skip));
+        assert!(matches!(parse_line(""), Line::Skip));
+        for bad in [
+            r#"CA_NAME="$(id)""#,
+            "CA_NAME=a b",
+            "CA_NAME='x'",
+            "ca_name=x",
+            "1A=x",
+            r#"CA_NAME="a"b"#,
+            "CA_NAME=`id`",
+            r"CA_NAME=a\b",
+            "export CA_NAME=x",
+        ] {
+            assert!(matches!(parse_line(bad), Line::Bad), "{bad}");
+        }
+        let v: Vec<&str> = lines("a\nb").collect();
+        assert_eq!(v, ["a", "b"]);
+        assert_eq!(lines("a\n").count(), 1);
+        assert_eq!(lines("").count(), 0);
+    }
+}

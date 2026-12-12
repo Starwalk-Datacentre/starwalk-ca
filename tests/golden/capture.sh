@@ -66,8 +66,11 @@ echo "[✓] Scenario ready"
 fi
 
 if [[ "$CA_BIN" != ca ]]; then
-  docker cp "$CA_BIN" "$(dc ps -q cp)":/usr/local/bin/ca-under-test
-  CA_BIN=/usr/local/bin/ca-under-test
+  # next to the installed release, so paths under it (shipped templates) read the same
+  # shellcheck disable=SC2016  # expanded in the container
+  code_dir="$(on cp 'dirname "$(readlink -f "$(command -v ca)")"')"
+  docker cp "$CA_BIN" "$(dc ps -q cp)":"$code_dir/ca-under-test"
+  CA_BIN="$code_dir/ca-under-test"
 fi
 
 # ── the captures ──────────────────────────────────────────────────────────────

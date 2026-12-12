@@ -16,6 +16,14 @@ publish = false
 
 [workspace.dependencies]
 ca-core = { path = "crates/ca-core" }
+ca-pki = { path = "crates/ca-pki" }
+ca-ssh = { path = "crates/ca-ssh" }
+# JSON with jq's key order: objects keep insertion order
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "preserve_order"] }
+# X.509 parsing (RustCrypto, pure Rust; strict DER)
+x509-cert = { version = "0.3.1", default-features = false }
+# all hashing, MACs and later signing: AWS-LC (docs/rust/contract.md)
+aws-lc-rs = { version = "1.19.0" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "thread"] }
 
 [workspace.lints.rust]
