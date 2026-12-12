@@ -8,9 +8,11 @@
 
 [Quick start](#quick-start) · [Docker](#try-it-with-docker-compose) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
-</div>
+<br>
 
----
+<img src=".github/assets/logo-icon.png" width="28" height="28" alt="">
+
+</div>
 
 **StarWalk CA** is a private certificate authority for your own network. You run one command, `ca`,
 on one machine. It issues short-lived TLS certificates, installs them on your servers over SSH,
