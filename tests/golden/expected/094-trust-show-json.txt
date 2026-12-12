@@ -1,0 +1,15 @@
+$ ca trust show --json
+[exit 0]
+── stdout
+{
+  "bundle": "/var/lib/ca/pki/certs/root_ca.crt",
+  "certs": [
+    {
+      "subject": "O=Golden CA, CN=Golden CA Root CA",
+      "sha256": "<FP-HEX>",
+      "not_after": "<DATE>",
+      "ca": true
+    }
+  ]
+}
+── stderr

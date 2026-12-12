@@ -1,0 +1,51 @@
+$ ca doctor
+[exit 0]
+── stdout
+
+  Tools
+    [✓] bash 5.2.37(1)-release
+    [✓] jq, ssh, openssl, flock, step and friends are installed
+    [✓] jq 1.7
+    [·] Smallstep CLI/0.28.7 (linux/amd64)
+    [·] gum v2.0.2 (for ca tui)
+  Config
+    [✓] /etc/ca/ca.conf (fhs layout)
+    [✓] /var/lib/ca is private (mode 700)
+  PKI
+    [✓] root CA valid for <N> days
+    [✓] intermediate CA valid for <N> days
+    [✓] trust bundle /var/lib/ca/pki/certs/root_ca.crt (1 certificate(s))
+    [✓] certs are signed by the intermediate CA
+    [!] the root key is still on this host (/var/lib/ca/keys/root_ca_key.enc)
+        → sudo ca pki root export --output <offline media> --remove
+    [!] passphrase kept in a plain file (/var/lib/ca/secrets/ca-pass), not sealed
+        → re-seal it with systemd-creds, or accept the risk for this host
+    [✓] the signing key decrypts and matches its certificate
+  Registry
+    [✓] registry schema 2: 2 node(s), 1 route(s), 3 cert(s)
+    [✓] all routes and certs point at enrolled nodes, registered services and usable profiles
+  State
+    [✓] /var/lib/ca/state.json readable
+    [✓] last renew run <N> minute(s) ago
+  Certs
+    [✓] 3 cert(s), all current
+  Nodes
+    [✓] node1: agent <AGENT> answers (epoch 1)
+    [✓] node1: clock within <SKEW>s
+    [✓] node2: agent <AGENT> answers (epoch 1)
+    [✓] node2: clock within <SKEW>s
+  Scheduling
+    [·] systemd is not running here — schedule 'ca renew --due' every 15 minutes yourself
+  HA
+    [·] no standby: if this host is down, nothing renews until it is back (certs last through their renewal window)
+        → sudo ca ha standby add --host <standby>
+  Host
+    [✓] <N> MB free on /var/lib/ca
+    [✓] /var/lib/ca is writable by ca
+  Notifications
+    [!] no notification destination — failures are only in the journal
+        → set NOTIFY_WEBHOOKS in /etc/ca/ca.conf (Slack, Discord, ntfy…)
+
+21 ok, 3 warning(s), 0 failed, 4 note(s)
+
+── stderr

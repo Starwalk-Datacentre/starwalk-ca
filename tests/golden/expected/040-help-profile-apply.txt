@@ -1,0 +1,29 @@
+$ ca profile apply --help
+[exit 0]
+── stdout
+
+Usage:
+  ca profile apply [name] [flags]
+
+  Point certs or routes at a cert profile, and optionally re-issue them under it. Without a selector it only lists what would change.
+
+Flags:
+  --profile <name>  (required)       Profile to apply
+  --cert <list…>                   Standalone cert to re-point (repeatable)
+  --route <list…>                  Route to re-point (both of its certs follow; repeatable)
+  --all                              Re-point every cert and route
+  --renew                            Also re-issue the re-pointed certs now (via ca renew)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca profile apply long --all --dry-run
+  ca profile apply long --all --renew
+  ca profile apply mtls-short --cert api-gateway --renew
+
+── stderr

@@ -1,0 +1,23 @@
+$ ca service set --help
+[exit 0]
+── stdout
+
+Usage:
+  ca service set [service] [flags]
+
+  Change a service's template or reload override.
+
+Flags:
+  --service <name>  (required)       Service name
+  --node <name>  (required)          Node the service runs on
+  --template <name>                  New service template
+  --reload <str>                     New reload override
+  --clear-reload                     Drop the reload override (use the template's)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

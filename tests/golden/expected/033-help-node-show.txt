@@ -1,0 +1,18 @@
+$ ca node show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node show [name] [flags]
+
+  Show a node: services, certs, routes and pinned host key.
+
+Flags:
+  --name <name>  (required)          Node name
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

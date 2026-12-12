@@ -1,0 +1,20 @@
+$ ca status
+[exit 0]
+── stdout
+
+  CA status — <DATETIME>   (stored state; --live asks the nodes)
+
+  CERTS
+    ID                        NODE/SERVICE  STATUS  LEFT  EXPIRES               RENEWED
+    outreach_web.golden.test  node1/nginx   ✓ ok    <N>h  <TS>  <TS>
+    app_web                   node2/nginx   ✓ ok    <N>h  <TS>  <TS>
+    api-tls                   node2/nginx   ✓ ok    <N>h  <TS>  <TS>
+
+  NODES
+    NAME   ADDRESS         AGENT           STATE        NOTE
+    node1  172.30.0.11:22  <AGENT>  ✓ reachable  seen <TS>
+    node2  172.30.0.12:22  <AGENT>  ✓ reachable  seen <TS>
+
+  3 cert(s): 3 ok   ·   2 node(s): 2 reachable, 0 unreachable, 0 unchecked
+
+── stderr

@@ -1,0 +1,20 @@
+$ ca completion --help
+[exit 0]
+── stdout
+
+Usage:
+  ca completion [shell_name] [flags]
+
+  Print the shell completion script for bash or zsh.
+
+Flags:
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  source <(ca completion bash)
+  ca completion zsh > "${fpath[1]}/_ca"
+
+── stderr

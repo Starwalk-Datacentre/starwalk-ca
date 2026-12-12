@@ -1,0 +1,6 @@
+$ ca route ls
+[exit 0]
+── stdout
+NAME  DOMAIN           OUTREACH  APP            SERVICE  PROFILE  LAST RENEWED
+web   web.golden.test  node1     node2 (:8443)  nginx    default  <TS>
+── stderr

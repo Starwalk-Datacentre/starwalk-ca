@@ -1,0 +1,39 @@
+$ ca route ls --json
+[exit 0]
+── stdout
+[
+  {
+    "name": "web",
+    "domain": "web.golden.test",
+    "outreach_node": "node1",
+    "app_node": "node2",
+    "app_ip": "172.30.0.12",
+    "app_port": 8443,
+    "app_cert_name": "app_web",
+    "outreach_cert": "outreach_web.golden.test",
+    "outreach_members": [
+      {
+        "node": "node1",
+        "cert": "outreach_web.golden.test"
+      }
+    ],
+    "app_members": [
+      {
+        "node": "node2",
+        "cert": "app_web",
+        "ip": "172.30.0.12"
+      }
+    ],
+    "service": "nginx",
+    "profile": "default",
+    "created_at": "<TS>",
+    "outreach_nodes": [
+      "node1"
+    ],
+    "app_nodes": [
+      "node2"
+    ],
+    "last_renewed": "<TS>"
+  }
+]
+── stderr

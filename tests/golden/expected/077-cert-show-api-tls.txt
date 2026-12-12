@@ -1,0 +1,27 @@
+$ ca cert show api-tls
+[exit 0]
+── stdout
+  api-tls
+  node/service: node2 → nginx
+  type:         server    cn: api.golden.test
+  sans:         api.golden.test, 172.30.0.12
+  route:        -
+  group:        -
+  profile:      default  (7d lifetime, renew at <N>h left, ec-p256)
+
+  last success: <TS>
+  last attempt: <TS>
+  serial:       <SERIAL>
+  valid:        <TS> → <TS>
+
+  issued file (/var/lib/ca/issued/api-tls.crt):
+      subject=CN=api.golden.test
+      issuer=O=Golden CA, CN=Golden CA Intermediate CA
+      serial=<SERIAL>
+      notBefore=<DATE>
+      notAfter=<DATE>
+      X509v3 Extended Key Usage: 
+      TLS Web Server Authentication
+      X509v3 Subject Alternative Name: 
+      DNS:api.golden.test, IP Address:172.30.0.12
+── stderr

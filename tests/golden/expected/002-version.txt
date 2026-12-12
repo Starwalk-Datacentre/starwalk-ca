@@ -1,0 +1,5 @@
+$ ca version
+[exit 0]
+── stdout
+ca v<VERSION>
+── stderr

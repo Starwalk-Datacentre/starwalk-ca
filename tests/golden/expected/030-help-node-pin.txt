@@ -1,0 +1,26 @@
+$ ca node pin --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node pin [name] [flags]
+
+  Pin a node's SSH host key, or re-pin after a legitimate rebuild.
+
+Flags:
+  --name <name>                      Node name
+  --all                              Pin every node that is not pinned yet
+  --reset                            Forget the current pin first (after a verified rebuild)
+  --host-key-fp <str>                Expected fingerprint (SHA256:...) — skips the prompt
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node pin web-01 --reset --host-key-fp SHA256:AbC...
+  ca node pin --all --yes      # trust-on-first-use for every unpinned node
+
+── stderr

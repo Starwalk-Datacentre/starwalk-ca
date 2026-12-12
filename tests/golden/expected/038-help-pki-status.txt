@@ -1,0 +1,17 @@
+$ ca pki status --help
+[exit 0]
+── stdout
+
+Usage:
+  ca pki status [flags]
+
+  Show which CA signs certs and what is still signed by the root.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

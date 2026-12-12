@@ -1,0 +1,25 @@
+$ ca node rm --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node rm [name] [flags]
+
+  Remove a node from the registry. The node itself is not touched.
+
+Flags:
+  --name <name>  (required)          Node to remove
+  --purge                            Also shred the node's SSH keypair on this machine
+  --with-routes                      Also remove the routes and certs that use this node (otherwise refused)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node rm web-01 --purge --yes
+
+── stderr

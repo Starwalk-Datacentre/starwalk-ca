@@ -1,0 +1,16 @@
+$ ca ha run --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha run [flags]
+
+  The timer's job: a primary syncs, a standby checks, anything else does nothing.
+
+Flags:
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

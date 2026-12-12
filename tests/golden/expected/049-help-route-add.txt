@@ -1,0 +1,32 @@
+$ ca route add --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route add [name] [flags]
+
+  Register an mTLS route; 'ca renew --route <name>' issues its certs.
+
+Flags:
+  --name <name>  (required)          Short name for the route (e.g. entertainment)
+  --domain <name>  (required)        Public domain or internal hostname
+  --outreach <list…>  (required)   Outreach node (repeatable: a pool)
+  --app <list…>  (required)        App node, optionally name:ip (repeatable: a pool)
+  --app-ip <host>                    IP of the first app node when it differs from the node's own address
+  --app-port <port>                  Port the app listens on for mTLS
+  --app-cert-name <name>             CN/SAN shared by the app certs; must match proxy_ssl_name (default: app_<name>)
+  --service <name>                   Service on all nodes that terminates mTLS
+  --profile <name>                   Cert profile for all certs
+  --group <name>                     Rolling group shared with other routes/certs: renewed one node at a time, halted at the first failure
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca route add entertainment --domain entertainment.example.com --outreach outreach-01 --app app-01 --app-ip 192.168.1.50
+  ca route add web --domain web.example.com --outreach edge-1 --outreach edge-2 --app app-1 --app app-2:10.0.0.7
+
+── stderr

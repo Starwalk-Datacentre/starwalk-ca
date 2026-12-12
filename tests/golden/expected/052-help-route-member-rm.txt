@@ -1,0 +1,22 @@
+$ ca route member rm --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route member rm [name] [flags]
+
+  Take a node out of a route's pool (its certs stay on the node until removed by hand).
+
+Flags:
+  --name <name>  (required)          Route name
+  --outreach <str>                   Outreach node
+  --app <str>                        App node
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

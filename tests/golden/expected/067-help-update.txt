@@ -1,0 +1,26 @@
+$ ca update --help
+[exit 0]
+── stdout
+
+Usage:
+  ca update [flags]
+
+  Install the newest release from GitHub, verified first: a tarball install or a .deb/.rpm package (run as root). --check only looks.
+
+Flags:
+  --check                            Only say whether a newer release exists; change nothing
+  --force                            Reinstall the newest release even if it is installed already
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca update --check
+  sudo ca update
+  sudo ca update --yes     # unattended
+
+── stderr

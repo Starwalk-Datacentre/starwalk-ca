@@ -1,0 +1,23 @@
+$ ca doctor --help
+[exit 0]
+── stdout
+
+Usage:
+  ca doctor [flags]
+
+  Check tools, config, PKI, registry, nodes, scheduling and notifications.
+
+Flags:
+  --offline                          Do not contact the nodes
+  --strict                           Exit 1 on warnings too
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca doctor
+  ca doctor --offline --json | jq '.checks[] | select(.status != "ok")'
+
+── stderr

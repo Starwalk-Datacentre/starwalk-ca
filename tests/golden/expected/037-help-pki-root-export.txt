@@ -1,0 +1,23 @@
+$ ca pki root export --help
+[exit 0]
+── stdout
+
+Usage:
+  ca pki root export [flags]
+
+  Copy the encrypted root key out of this host; --remove then deletes the local copy.
+
+Flags:
+  --output <str>                     Where to write the key (must not exist; put it on offline media)
+  --remove                           Delete the root key from this host after a verified copy (needs the intermediate in use)
+
+Global flags:
+  --dry-run                          Show what would change, change nothing
+  --yes, -y                          Do not ask for confirmation
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca pki root export --output /mnt/usb/root_ca_key.enc --remove
+
+── stderr

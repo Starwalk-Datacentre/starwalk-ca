@@ -1,0 +1,19 @@
+$ ca node bundle --help
+[exit 0]
+── stdout
+
+Usage:
+  ca node bundle [flags]
+
+  Print the node agent as a self-installing script (for nodes that refuse self-update).
+
+Flags:
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca node bundle > agent.sh && scp agent.sh web-01: && ssh web-01 sudo bash agent.sh
+
+── stderr
