@@ -1,19 +1,36 @@
-# StarWalk CA, as a container: a static binary and nothing else at run time.
+# StarWalk CA, as a container: a static binary on a small Alpine base.
+#
+# Official images are published for every release (linux/amd64 and linux/arm64):
+#
+#   ghcr.io/starwalk-datacentre/starwalk-ca:<version>
+#
+# They are built by .github/workflows/image.yml from the same signed release
+# tarballs that get.sh installs (CA_BINARY=release, below), so the `ca` inside
+# an image is byte for byte the `ca` in that release. To build one yourself
+# from a checkout instead (CA_BINARY=source, the default):
 #
 #   docker build -t starwalk-ca -f packaging/docker/Dockerfile .
 #   docker run --rm -it -v ca-data:/data starwalk-ca init
 #   docker run --rm -v ca-data:/data starwalk-ca status
 #
-# See docker-compose.yml at the repo root for running `ca renew`/`ca ha run` on
-# a schedule (there is no systemd inside a container to run their timers).
+# With no arguments the container runs the renewal loop (what ca-renew.timer and
+# ca-ha.timer do on a systemd host); with arguments it runs that `ca` command.
+# See docker-compose.yml at the repo root.
 #
-# Runs as a fixed non-root user throughout, with CA_HOME=/data (the "single"
-# layout, paths.rs): one user, one data directory, no privilege separation —
-# the container itself is the isolation boundary, so none of the root/ca-user
-# split the native install uses (gate.rs) applies or is needed here.
+# Runs as a fixed non-root user (uid and gid 1000) throughout, with
+# CA_HOME=/data (the "single" layout, paths.rs): one user, one data directory,
+# no privilege separation. The container itself is the isolation boundary, so
+# none of the root/ca-user split the native install uses (gate.rs) applies here.
 
-# ---- build the node agent (embedded in ca; this image's own architecture only —
-#      a node of another architecture still works via `ca node bundle`) ----
+# Where the files in /opt/starwalk-ca/current come from: "source" builds them
+# from this checkout, "release" takes them from release tarballs passed in as
+# the named build context "release-dist" (one directory per architecture,
+# release-dist/amd64/ and release-dist/arm64/, laid out by image.yml).
+ARG CA_BINARY=source
+
+# ---- source: build the node agent (embedded in ca; this image's own
+#      architecture only, a node of another architecture still works via
+#      `ca node bundle`) ----
 FROM debian:trixie-slim AS agent-builder
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
       ca-certificates curl build-essential musl-tools cmake perl pkg-config \
@@ -44,34 +61,68 @@ RUN set -eu; \
     mkdir -p "/embed/$(cat /rust_arch)"; \
     cp "target/$target/release-agent/ca-agent" "target/$target/release-agent/ca-agent-priv" "/embed/$(cat /rust_arch)/"
 
-# ---- build ca, the agent above embedded ----
-FROM agent-builder AS builder
+# ---- source: build ca with the agent above embedded, and lay out what the
+#      runtime needs the same way a release tarball has it ----
+FROM agent-builder AS source-builder
 ENV CA_AGENT_EMBED=/embed
 RUN set -eu; \
     target="$(cat /rust_arch)-unknown-linux-musl"; \
     cargo build --locked --release --target "$target"; \
-    cp "target/$target/release/ca" /ca
+    mkdir -p /out; \
+    cp "target/$target/release/ca" /out/ca; \
+    cp -R templates node LICENSE /out/
 
-# ---- runtime: the binary, its templates, nothing else ----
-FROM debian:trixie-slim
-RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-      ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-ARG CA_UID=1000
-ARG CA_GID=1000
-RUN groupadd -g "$CA_GID" ca && useradd -l -u "$CA_UID" -g "$CA_GID" -M -s /usr/sbin/nologin ca
-COPY --from=builder /ca /opt/starwalk-ca/current/ca
-COPY templates /opt/starwalk-ca/current/templates
+FROM scratch AS source
+COPY --from=source-builder /out/ /
+
+# ---- release: the files of a published release tarball, for this platform ----
+FROM scratch AS release
+ARG TARGETARCH
+COPY --from=release-dist ${TARGETARCH}/ /
+
+FROM ${CA_BINARY} AS dist
+
+# ---- runtime ----
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+
+# ca-certificates for HTTPS, and curl, which ca uses to send webhook
+# notifications (NOTIFY_*). Nothing else: ca itself is a static binary.
+RUN apk add --no-cache ca-certificates curl \
+ && addgroup -S -g 1000 ca \
+ && adduser -S -D -H -u 1000 -G ca -h /data -s /sbin/nologin ca \
+ && mkdir -p /data \
+ && chown ca:ca /data
+
+COPY --from=dist / /opt/starwalk-ca/current/
+COPY --chmod=0755 packaging/docker/entrypoint.sh /usr/local/bin/starwalk-ca-entrypoint
+COPY --chmod=0755 packaging/docker/healthcheck.sh /usr/local/bin/starwalk-ca-healthcheck
 RUN ln -s /opt/starwalk-ca/current/ca /usr/local/bin/ca
 
-# CA_HOME: everything (config, keys, state, audit log) under one directory —
-# mount it as a volume, back it up as a whole. CA_CODE_DIR: where `templates/`
-# is found; set explicitly rather than relying on resolving the /usr/local/bin
-# symlink, though that would also work.
-ENV CA_HOME=/data CA_CODE_DIR=/opt/starwalk-ca/current
-RUN mkdir -p /data && chown ca:ca /data
+# Static labels, so a local build carries them too. The release workflow adds
+# version, revision and created.
+LABEL org.opencontainers.image.title="StarWalk CA" \
+      org.opencontainers.image.description="Private certificate authority for internal Linux servers. Issues short-lived TLS certificates and installs and renews them over SSH." \
+      org.opencontainers.image.vendor="StarWalk Datacentre" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.url="https://github.com/Starwalk-Datacentre/starwalk-ca" \
+      org.opencontainers.image.source="https://github.com/Starwalk-Datacentre/starwalk-ca" \
+      org.opencontainers.image.documentation="https://github.com/Starwalk-Datacentre/starwalk-ca#try-it-with-docker-compose"
+
+# CA_HOME: everything (config, keys, state, audit log) under one directory.
+# Mount it as a volume and back it up as a whole. CA_CODE_DIR: where
+# `templates/` and `node/` are found. CA_TICK_INTERVAL: seconds between passes
+# of the renewal loop.
+ENV CA_HOME=/data \
+    CA_CODE_DIR=/opt/starwalk-ca/current \
+    CA_TICK_INTERVAL=120
 VOLUME /data
 USER ca
 WORKDIR /data
-ENTRYPOINT ["ca"]
-CMD ["--help"]
+
+# Healthy while the renewal loop runs and has finished a pass recently.
+# One-off commands (`docker run ... status`) are never marked unhealthy.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=5m --retries=3 \
+  CMD ["starwalk-ca-healthcheck"]
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["starwalk-ca-entrypoint"]

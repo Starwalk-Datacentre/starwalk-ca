@@ -1,59 +1,38 @@
-# Runs StarWalk CA as a long-lived service: what ca-renew.timer and ca-ha.timer
-# do on a systemd host (packaging/systemd/), as one loop — there is no systemd
-# inside a container to run them as separate units.
+# StarWalk CA with Docker Compose, from the official image. For trying it out:
+# run production natively (the README says why).
 #
-#   docker compose build
-#   docker compose run --rm ca init          # once, interactively: makes the CA
-#   docker compose up -d                     # starts the renew/HA loop
-#   docker compose exec ca ca status         # any other command, any time
+#   docker compose run --rm ca init --name "Example CA"   # once: makes the CA
+#   docker compose up -d                                   # starts the renewal loop
+#   docker compose run --rm ca status                      # any other command
 #   docker compose logs -f ca
 #
-# Env vars (all optional):
-#   CA_TICK_INTERVAL   seconds between ticks (default 120, ca-ha.timer's own
-#                      cadence — `ca renew --due` only acts on certs actually
-#                      inside their renewal window, so a short interval here
-#                      costs nothing on a tick with nothing to do)
-#   CA_CONF_*          anything ca itself reads (CA_RELEASE_REPO, NOTIFY_*,
-#                      CA_METRICS_FILE, ...) — add under `environment:` below
+# The image runs `ca renew --due` and `ca ha run` in a loop, which is what the
+# systemd timers do on a native install. Its health status shows whether that
+# loop is running (`docker compose ps`).
 #
 # The data volume holds everything: the registry, keys, state, audit log and,
-# without systemd-creds (no systemd in a container), the CA passphrase itself
-# in a 0600 file (`ca doctor` says so plainly) — back it up and restrict access
-# to it with the same care as the CA key.
+# since a container has no systemd-creds, the CA passphrase itself in a 0600
+# file (`ca doctor` says so plainly). Back it up, and restrict access to it with
+# the same care as the CA key.
+#
+# To build the image from this checkout instead of pulling it, add
+# docker-compose.build.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml build
 
 services:
   ca:
-    build:
-      context: .
-      dockerfile: packaging/docker/Dockerfile
-    image: starwalk-ca
+    # Pinned to a release. The same image is also tagged 2.0 (newest 2.0.x),
+    # 2 (newest 2.x) and latest.
+    image: ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0
     init: true
     volumes:
       - ca-data:/data
     environment:
+      # Seconds between passes of the renewal loop.
       CA_TICK_INTERVAL: "120"
-    # With no command (`docker compose up -d`) this runs the renew/HA loop.
-    # With one (`docker compose run --rm ca init ...`) it runs that ca command
-    # instead, so every `ca` verb works through `docker compose run`. The last
-    # item, "ca", is the script's $0; the command's own words arrive as "$@".
-    entrypoint:
-      - /bin/sh
-      - -c
-      # $$ throughout: compose interpolates a bare $VAR itself when it reads this
-      # file, before the container ever starts — $$ survives that pass as a
-      # literal $, for the container's own shell to expand at run time.
-      - |
-        set -eu
-        if [ "$$#" -gt 0 ]; then exec ca "$$@"; fi
-        echo "$$(ca version 2>&1): renew/HA loop every $${CA_TICK_INTERVAL}s"
-        while true; do
-          ca renew --due || true
-          ca ha run || true
-          sleep "$${CA_TICK_INTERVAL}"
-        done
-      - ca
-    command: []
-    stop_signal: SIGTERM
+      # Anything else ca reads can go here too (NOTIFY_*, CA_METRICS_FILE, ...).
+    # A pass that is running when the container stops is allowed to finish.
+    stop_grace_period: 2m
     restart: unless-stopped
 
 volumes:

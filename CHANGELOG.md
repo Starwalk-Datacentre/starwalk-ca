@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
+  `ghcr.io/starwalk-datacentre/starwalk-ca` (and Docker Hub once it is set up). They are built from
+  the signed release tarballs, so the `ca` inside is the released binary, and each one is signed
+  with cosign and carries an SBOM and build provenance (`.github/workflows/image.yml`).
+- `docker-compose.yml` now pulls the published image (pinned to `2.0.0`) instead of building from
+  source, so trying StarWalk CA in Docker needs no clone. `docker-compose.build.yml` builds from a
+  checkout.
+- The image is now based on Alpine (under 40 MB) and includes `curl`, which webhook notifications
+  need and the old image lacked. With no arguments it runs the renewal loop, with arguments the
+  `ca` command given, and it has a health check that shows whether the loop is running.
+
 ## 2.0.0 — the Rust rewrite is the stable release
 
 2.0.0 is 2.0.0-beta.1 promoted to stable, after running it on our own infrastructure. Everything in

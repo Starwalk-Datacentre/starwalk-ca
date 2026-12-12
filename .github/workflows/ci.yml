@@ -16,7 +16,7 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
-          shellcheck -x -S warning ca install.sh node/install.sh node/agent/* lib/*.sh lib/remote/*.sh commands/*.sh packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/golden/*.sh tests/rust/*.sh crates/ca-cli/spec/*.sh
+          shellcheck -x -S warning ca install.sh node/install.sh node/agent/* lib/*.sh lib/remote/*.sh commands/*.sh packaging/*.sh packaging/docker/*.sh packaging/scripts/*.sh tests/package/*.sh tests/golden/*.sh tests/rust/*.sh crates/ca-cli/spec/*.sh
 
   unit:
     # 22.04 has jq 1.6 and bash 5.1, the oldest this supports (RHEL 9 / Rocky 9 ship jq 1.6 too)
