@@ -105,19 +105,26 @@ A unit test fails while they are out of date.
 
 ## Releases
 
-1. Set `CA_VERSION` in `lib/core.sh` and move the changelog section under the new version.
-2. Merge to `main`, then push a tag `v<version>` that matches `CA_VERSION`.
-3. `.github/workflows/release.yml` builds the tarball, `.deb` and `.rpm`, writes
-   `SHA256SUMS`, signs it with sigstore (keyless, tied to that workflow and tag) and
-   publishes the GitHub release.
+1. Set the workspace `version` in `Cargo.toml` (and `Cargo.lock`), move the changelog
+   section under the new version, and point the `image:` tag in `docker-compose.yml`
+   at the new version.
+2. Merge to `main`, then push a tag `v<version>` that matches it. Sign the tag
+   (`git tag -s v<version>`), so the tag itself shows as verified on GitHub.
+3. `.github/workflows/release.yml` builds `ca` for x86_64 and aarch64, packs the
+   tarballs, writes `SHA256SUMS`, signs it with sigstore (keyless, tied to that
+   workflow and tag) and publishes the GitHub release.
 
    For 2.0.0 and later (the Rust build), `release.yml` calls `.github/workflows/release-build.yml`,
    which builds the tarballs and their SBOMs and signs SLSA provenance for them in a job that runs
    no project code. `release.yml` then signs `SHA256SUMS` and each tarball, runs every check in
    `docs/verifying-releases.md` against the result, and only then publishes. Keep `SHA256SUMS`
-   signed in `release.yml`: `get.sh` and `ca upgrade` check that workflow's identity.
-
-   Sign release tags (`git tag -s v<version>`), so the tag itself shows as verified on GitHub.
+   signed in `release.yml`: `get.sh`, `ca upgrade` and `image.yml` check that workflow's identity.
+4. It then runs `.github/workflows/image.yml`, which builds the container image from
+   those tarballs (after verifying them), and pushes it, signed, with an SBOM and
+   provenance, to `ghcr.io/starwalk-datacentre/starwalk-ca` (and to Docker Hub too, if
+   the optional Docker Hub settings in `image.yml` are ever added). To rebuild the
+   image for a release that is already out, run the `image` workflow by hand on
+   `main` with that tag.
 
 By contributing you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).

@@ -1,0 +1,13 @@
+# Builds the StarWalk CA image from this checkout instead of pulling the
+# published one. For contributors and for testing local changes:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml build
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml run --rm ca init
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
+
+services:
+  ca:
+    image: starwalk-ca:dev
+    build:
+      context: .
+      dockerfile: packaging/docker/Dockerfile

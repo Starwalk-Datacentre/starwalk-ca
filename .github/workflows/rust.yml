@@ -254,21 +254,23 @@ jobs:
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh
 
   docker:
-    # packaging/docker/Dockerfile and docker-compose.yml, built and actually run —
-    # not just reviewed, since neither can be tested where this PR was written
+    # packaging/docker/Dockerfile (built from source here; image.yml builds the
+    # published image from release tarballs) and the compose files, built and
+    # actually run
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: build the image
         run: docker build -t starwalk-ca -f packaging/docker/Dockerfile .
-      - name: ca --help (the default command) and ca version
+      - name: ca --help and ca version
         run: |
-          docker run --rm starwalk-ca | grep -q 'Starwalk CA'
+          docker run --rm starwalk-ca --help | grep -q 'Starwalk CA'
           docker run --rm starwalk-ca version | grep -q '^ca v'
-      - name: runs as a fixed non-root user
+      - name: runs as a fixed non-root user, with curl for webhook notifications
         run: |
           uid="$(docker run --rm --entrypoint id starwalk-ca -u)"
           [ "$uid" = 1000 ]
+          docker run --rm --entrypoint curl starwalk-ca --version >/dev/null
       - name: a volume persists init across two separate `docker run`s
         run: |
           docker volume create ca-docker-smoke-test >/dev/null
@@ -277,8 +279,22 @@ jobs:
           docker run --rm -v ca-docker-smoke-test:/data -v /tmp/pass:/tmp/pass:ro -v /tmp/answers:/tmp/answers:ro \
             starwalk-ca init --answers /tmp/answers --yes
           docker run --rm -v ca-docker-smoke-test:/data starwalk-ca doctor --json | grep -q '"status"'
+      - name: the renewal loop (no arguments) turns healthy and stops cleanly
+        run: |
+          docker run -d --name ca-loop -v ca-docker-smoke-test:/data -e CA_TICK_INTERVAL=5 \
+            --health-interval 3s --health-start-period 1s starwalk-ca
+          for _ in $(seq 1 40); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' ca-loop)" = healthy ] && break
+            sleep 1
+          done
+          docker logs ca-loop
+          [ "$(docker inspect -f '{{.State.Health.Status}}' ca-loop)" = healthy ]
+          docker stop ca-loop >/dev/null
+          docker logs --tail 1 ca-loop | grep -q 'renewal loop stopped'
+          docker rm ca-loop >/dev/null
           docker volume rm ca-docker-smoke-test >/dev/null
-      - name: docker-compose.yml is valid and builds the same image
+      - name: docker-compose.yml is valid, and docker-compose.build.yml builds the same image
         run: |
           docker compose config >/dev/null
-          docker compose build
+          docker compose -f docker-compose.yml -f docker-compose.build.yml config >/dev/null
+          docker compose -f docker-compose.yml -f docker-compose.build.yml build

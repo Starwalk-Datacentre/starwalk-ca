@@ -147,6 +147,23 @@ build, install cosign and run it with `CA_REQUIRE_SIGNATURE=1`:
 sudo CA_REQUIRE_SIGNATURE=1 bash get.sh
 ```
 
+## Container images
+
+The images at `ghcr.io/starwalk-datacentre/starwalk-ca` are built from the release tarballs
+above, after the image workflow has checked `SHA256SUMS` and its signature the same way
+`get.sh` does. Each image is signed by its own workflow, so its identity differs from the
+tarballs':
+
+```sh
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 \
+  --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The image also carries an SBOM and build provenance, which you can read with
+`docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 --format '{{ json .SBOM }}'`
+(or `.Provenance`).
+
 ## What this does and does not prove
 
 - **It does prove** that a file was built by this repository's release workflow on GitHub
@@ -155,5 +172,5 @@ sudo CA_REQUIRE_SIGNATURE=1 bash get.sh
   as GitHub defines it for artifact attestations made from a reusable workflow.
 - **It does not prove** that the source code is free of bugs. Starwalk CA has not had an
   external security audit yet. How we handle reports is in [SECURITY.md](../SECURITY.md).
-- **Container images** and **.deb/.rpm packages** for 2.0 are not covered here yet. Each
-  will get its own signatures and provenance when it ships.
+- **.deb/.rpm packages** for 2.0 are not covered here yet. They will get their own signatures
+  and provenance when they ship.
