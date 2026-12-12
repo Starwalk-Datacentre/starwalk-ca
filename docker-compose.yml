@@ -32,19 +32,27 @@ services:
       - ca-data:/data
     environment:
       CA_TICK_INTERVAL: "120"
-    entrypoint: ["/bin/sh", "-c"]
-    command:
+    # With no command (`docker compose up -d`) this runs the renew/HA loop.
+    # With one (`docker compose run --rm ca init ...`) it runs that ca command
+    # instead, so every `ca` verb works through `docker compose run`. The last
+    # item, "ca", is the script's $0; the command's own words arrive as "$@".
+    entrypoint:
+      - /bin/sh
+      - -c
       # $$ throughout: compose interpolates a bare $VAR itself when it reads this
       # file, before the container ever starts — $$ survives that pass as a
       # literal $, for the container's own shell to expand at run time.
       - |
         set -eu
-        echo "ca $$(ca version 2>&1): renew/HA loop every $${CA_TICK_INTERVAL}s"
+        if [ "$$#" -gt 0 ]; then exec ca "$$@"; fi
+        echo "$$(ca version 2>&1): renew/HA loop every $${CA_TICK_INTERVAL}s"
         while true; do
           ca renew --due || true
           ca ha run || true
           sleep "$${CA_TICK_INTERVAL}"
         done
+      - ca
+    command: []
     stop_signal: SIGTERM
     restart: unless-stopped
 
