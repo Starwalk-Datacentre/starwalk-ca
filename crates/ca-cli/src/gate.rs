@@ -1,0 +1,225 @@
+//! Who may run what, and the drop to the unprivileged `ca` user
+//! (`core_privilege_gate` in lib/core.sh).
+//!
+//! In the FHS layout the CA's state belongs to the `ca` account. Root runs
+//! the root-only commands as root; every other command drops to `ca` here,
+//! in-process, after opening what only root may read (`--pass-file` files),
+//! instead of re-executing itself through `setpriv` like the Bash version.
+//!
+//! The drop changes the calling thread's credentials (raw Linux system calls),
+//! so it must happen while the process has one thread: before anything else
+//! starts. `main` calls it first.
+
+use std::fs::File;
+
+use ca_core::exit;
+use ca_core::paths::Layout;
+use rustix::process::{Gid, Uid};
+
+/// Commands that stay root (`CA_ROOT_COMMANDS`).
+const ROOT_COMMANDS: &str = " init upgrade update migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset ";
+
+/// Files root opened for a command that runs as `ca` afterwards: `--pass-file`.
+#[derive(Debug, Default)]
+pub(crate) struct Opened {
+    pub files: Vec<(String, File)>,
+}
+
+/// An account from /etc/passwd.
+#[derive(Debug)]
+struct Account {
+    uid: u32,
+    gid: u32,
+}
+
+fn passwd_lookup(pred: &dyn Fn(&str, u32) -> bool) -> Option<(String, Account)> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    text.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        let (name, uid, gid) = (f.first()?, f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
+        pred(name, uid).then(|| ((*name).to_owned(), Account { uid, gid }))
+    })
+}
+
+fn user_name(uid: u32) -> Option<String> {
+    passwd_lookup(&|_, u| u == uid).map(|(n, _)| n)
+}
+
+/// The gid of the group with this name, and every group listing `user` as a member.
+fn groups(group: &str, user: &str) -> (Option<u32>, Vec<u32>) {
+    let Ok(text) = std::fs::read_to_string("/etc/group") else {
+        return (None, Vec::new());
+    };
+    let mut named = None;
+    let mut member_of = Vec::new();
+    for l in text.lines() {
+        let f: Vec<&str> = l.split(':').collect();
+        let (Some(name), Some(Ok(gid))) = (f.first(), f.get(2).map(|g| g.parse::<u32>())) else {
+            continue;
+        };
+        if *name == group {
+            named = Some(gid);
+        }
+        if f.get(3).is_some_and(|m| m.split(',').any(|u| u == user)) {
+            member_of.push(gid);
+        }
+    }
+    (named, member_of)
+}
+
+/// Make this process harder to inspect, for every command: not dumpable (no
+/// core files, no ptrace by the same user) and a core size limit of 0. The CA
+/// key is decrypted in this process's memory.
+pub(crate) fn harden_process() {
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+    let zero = rustix::process::Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    let _ = rustix::process::setrlimit(rustix::process::Resource::Core, zero);
+}
+
+/// Decide whether this command may run as this user, and drop root to the
+/// `ca` user where the command does not need root. `Err` carries the exit code
+/// (the message has been printed).
+pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
+    if ctx.paths.layout != Layout::Fhs
+        || std::env::var_os("CA_PRIV_DROPPED").is_some_and(|v| !v.is_empty())
+    {
+        return Ok(());
+    }
+    let cmd = args.first().map_or("", String::as_str);
+    let euid = rustix::process::geteuid().as_raw();
+    let ca_user = ctx.paths.ca_user.clone();
+    let is_ca_user = || user_name(euid).is_some_and(|n| n == ca_user);
+    let die = |ctx: &crate::Ctx, msg: &str| {
+        ctx.out.err(msg);
+        Err(exit::PRECOND)
+    };
+
+    // the TUI only starts other ca commands, and each of those passes this gate itself
+    if cmd == "tui" {
+        if euid == 0 || is_ca_user() {
+            return Ok(());
+        }
+        return die(
+            ctx,
+            &format!("Run the TUI as root (sudo ca tui) or as the '{ca_user}' user"),
+        );
+    }
+    let key = if matches!(cmd, "pki" | "ha" | "profile") {
+        format!("{cmd}:{}", args.get(1).map_or("", String::as_str))
+    } else {
+        cmd.to_owned()
+    };
+    if ROOT_COMMANDS.contains(&format!(" {key} ")) {
+        if euid != 0 {
+            let all = args.join(" ");
+            return die(ctx, &format!("'ca {all}' must run as root: sudo ca {all}"));
+        }
+        return Ok(());
+    }
+    if matches!(
+        cmd,
+        "" | "help" | "--help" | "-h" | "version" | "--version" | "-v"
+    ) || is_ca_user()
+    {
+        return Ok(());
+    }
+    if euid != 0 {
+        return die(
+            ctx,
+            &format!("Run ca as root (sudo ca {cmd} ...) or as the '{ca_user}' user"),
+        );
+    }
+    let Some((_, account)) = passwd_lookup(&|n, _| n == ca_user) else {
+        return die(
+            ctx,
+            &format!("System user '{ca_user}' is missing — re-run install.sh"),
+        );
+    };
+
+    // open what only root can read, before dropping
+    let mut want = false;
+    for a in args {
+        let path = if want {
+            want = false;
+            a.as_str()
+        } else if a == "--pass-file" {
+            want = true;
+            continue;
+        } else if let Some(p) = a.strip_prefix("--pass-file=") {
+            p
+        } else {
+            continue;
+        };
+        match File::open(path) {
+            Ok(f) => ctx.opened.files.push((path.to_owned(), f)),
+            Err(_) => {
+                let shown = if a.starts_with("--pass-file=") {
+                    a.clone()
+                } else {
+                    format!("--pass-file {path}")
+                };
+                ctx.out.err(&format!("Cannot read {shown}"));
+                return Err(exit::USAGE);
+            }
+        }
+    }
+
+    drop_to(ctx, &ca_user, &account)
+}
+
+fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8> {
+    let (named_gid, mut supplementary) = groups(user, user);
+    let gid = named_gid.unwrap_or(account.gid);
+    if !supplementary.contains(&account.gid) {
+        supplementary.push(account.gid);
+    }
+    let supplementary: Vec<Gid> = supplementary.into_iter().map(Gid::from_raw).collect();
+    let fail = |ctx: &crate::Ctx, what: &str| {
+        ctx.out
+            .err(&format!("Could not switch to the '{user}' user ({what})"));
+        Err(exit::PRECOND)
+    };
+    // order matters: groups and gid while still root, the uid last
+    if rustix::thread::set_thread_groups(&supplementary).is_err() {
+        return fail(ctx, "groups");
+    }
+    let g = Gid::from_raw(gid);
+    if rustix::thread::set_thread_res_gid(g, g, g).is_err() {
+        return fail(ctx, "gid");
+    }
+    let u = Uid::from_raw(account.uid);
+    if rustix::thread::set_thread_res_uid(u, u, u).is_err() {
+        return fail(ctx, "uid");
+    }
+    // setuid away from root empties the permitted and effective capability
+    // sets; the inheritable set must be cleared by hand (setpriv --inh-caps=-all)
+    let none = rustix::thread::CapabilitySet::empty();
+    let caps = rustix::thread::CapabilitySets {
+        effective: none,
+        permitted: none,
+        inheritable: none,
+    };
+    if rustix::thread::set_capabilities(None, caps).is_err() {
+        return fail(ctx, "capabilities");
+    }
+    // and it can never get them back through a setuid binary
+    if rustix::thread::set_no_new_privs(true).is_err() {
+        return fail(ctx, "no_new_privs");
+    }
+    if rustix::process::geteuid().as_raw() != account.uid
+        || rustix::process::getegid().as_raw() != gid
+    {
+        return fail(ctx, "verification");
+    }
+    let home = ctx.paths.data_dir.to_string_lossy().into_owned();
+    ctx.child_env = vec![
+        ("HOME".into(), home),
+        ("USER".into(), user.to_owned()),
+        ("LOGNAME".into(), user.to_owned()),
+        ("CA_PRIV_DROPPED".into(), "1".into()),
+    ];
+    Ok(())
+}

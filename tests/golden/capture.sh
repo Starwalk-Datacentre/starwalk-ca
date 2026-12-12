@@ -6,6 +6,8 @@
 #   bash tests/golden/capture.sh --check         # compare instead; exit 1 on a difference
 #   CA_BIN=/usr/local/bin/ca-rs bash tests/golden/capture.sh --check
 #                                                # the same captures from another binary
+#   ONLY='help|version|err-' ...                 # compare only recordings whose name matches
+#   KEEP_LAB=1 ...; REUSE_LAB=1 ...              # leave the lab up; use the one left up
 #
 # The scenario (a CA, two enrolled nodes, a cert, a route, one renewal) is always
 # built with the Bash ca in the docker lab (tests/lab). Only the captured commands run
@@ -41,6 +43,10 @@ enroll() {   # <service> <ip> [ca node add flags...]
 }
 
 # ── the scenario ──────────────────────────────────────────────────────────────
+if [[ -n "${REUSE_LAB:-}" && -n "$(dc ps -q cp 2>/dev/null)" ]]; then
+  echo "[*] Reusing the running lab"
+  KEEP_LAB=1
+else
 echo "[*] Starting the lab (cp, node1, node2)"
 dc down -v --remove-orphans >/dev/null 2>&1 || true
 dc up -d --build cp node1 node2 >/dev/null 2>&1
@@ -57,6 +63,7 @@ cpca cert add api-tls --node node2 --service nginx --type server --san api.golde
 cpca route add web --domain web.golden.test --outreach node1 --app node2 --app-ip 172.30.0.12 -q
 cpca renew --all -q >/dev/null
 echo "[✓] Scenario ready"
+fi
 
 if [[ "$CA_BIN" != ca ]]; then
   docker cp "$CA_BIN" "$(dc ps -q cp)":/usr/local/bin/ca-under-test
@@ -118,8 +125,19 @@ capture err-removed-verb add-node
 
 # ── write or compare ──────────────────────────────────────────────────────────
 if $CHECK; then
-  if diff -ru "$EXPECTED" "$OUT" --exclude 'raw.*' > "$OUT/../golden.diff"; then
-    echo "[✓] $n captures match tests/golden/expected/"
+  rm -f "$OUT"/raw.*
+  if [[ -n "${ONLY:-}" ]]; then
+    for f in "$EXPECTED"/*.txt "$OUT"/*.txt; do
+      [[ "$(basename "$f")" =~ ${ONLY} ]] || rm -f "$OUT/$(basename "$f")"
+    done
+    mkdir -p "$OUT/expected"
+    for f in "$EXPECTED"/*.txt; do if [[ "$(basename "$f")" =~ ${ONLY} ]]; then cp "$f" "$OUT/expected/"; fi; done
+    compare_from="$OUT/expected"
+  else
+    compare_from="$EXPECTED"
+  fi
+  if diff -ru "$compare_from" "$OUT" --exclude expected > "$OUT/../golden.diff"; then
+    echo "[✓] $(find "$compare_from" -name '*.txt' | wc -l) captures match tests/golden/expected/${ONLY:+ (only: $ONLY)}"
   else
     echo "[✗] differences (full diff: $OUT/../golden.diff):"
     head -80 "$OUT/../golden.diff"
