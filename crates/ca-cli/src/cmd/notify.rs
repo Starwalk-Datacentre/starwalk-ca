@@ -1,5 +1,4 @@
-//! `ca notify show` (commands/notify.sh). `notify test` sends over the network
-//! and comes with the notification client.
+//! `ca notify show` and `ca notify test` (commands/notify.sh).
 
 use ca_core::conf::Config;
 use ca_core::json::{Value, json};
@@ -7,39 +6,7 @@ use ca_core::{Fail, exit};
 
 use super::print_json;
 use crate::Ctx;
-
-/// `notify_destinations`: webhook URLs, then `mail:<address>`.
-fn destinations(conf: &Config) -> Vec<String> {
-    let mut d: Vec<String> = conf
-        .get("NOTIFY_WEBHOOKS")
-        .split_ascii_whitespace()
-        .map(str::to_owned)
-        .collect();
-    if !conf.get("NOTIFY_MAIL").is_empty() {
-        d.push(format!("mail:{}", conf.get("NOTIFY_MAIL")));
-    }
-    d
-}
-
-/// `notify_mask`: a URL without its path or query, which often hold the secret.
-fn mask(d: &str) -> String {
-    let rest = d.strip_prefix("text+").unwrap_or(d);
-    let scheme = if rest.starts_with("https://") {
-        "https://"
-    } else if rest.starts_with("http://") {
-        "http://"
-    } else {
-        return d.to_owned();
-    };
-    let prefix_len = d.len() - rest.len() + scheme.len();
-    let host_len = d[prefix_len..]
-        .find(['/', '?'])
-        .unwrap_or(d.len() - prefix_len);
-    if host_len == 0 {
-        return d.to_owned();
-    }
-    format!("{}/…", &d[..prefix_len + host_len])
-}
+use crate::notifier::{destinations, mask};
 
 /// `notify_show`
 pub(super) fn show(ctx: &mut Ctx) -> Result<u8, Fail> {
@@ -96,6 +63,56 @@ pub(super) fn show(ctx: &mut Ctx) -> Result<u8, Fail> {
     o.say(&format!("  Events:        {events}"));
     o.say(&format!("  Repeat every:  {repeat}h while a problem lasts"));
     Ok(exit::OK)
+}
+
+/// `notify_test`: a test message to every destination.
+pub(super) fn test(ctx: &mut Ctx, p: &crate::spec::Parsed) -> Result<u8, Fail> {
+    let event = p.get("EVENT").to_owned();
+    if !crate::notifier::ALL_EVENTS.contains(&event.as_str()) {
+        return Err(Fail::new(exit::USAGE, format!("Unknown event '{event}'")));
+    }
+    let conf = if ctx.paths.conf.is_file() {
+        Config::load(&ctx.paths, &|w| ctx.out.warn(w))?
+    } else {
+        Config::from_env()
+    };
+    let n = crate::notifier::Notifier {
+        paths: &ctx.paths,
+        conf: &conf,
+        out: &ctx.out,
+        dry_run: false,
+    };
+    if !n.configured() {
+        return Err(Fail::new(
+            exit::PRECOND,
+            "No notification destination configured (ca notify show)".into(),
+        ));
+    }
+    let events = conf.get("NOTIFY_EVENTS");
+    if !events.is_empty() && !events.split_ascii_whitespace().any(|e| e == event) {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("'{event}' is not in NOTIFY_EVENTS ({events})"),
+        ));
+    }
+    let summary = format!("Test message from ca {}", ca_core::VERSION);
+    if n.send(&event, "info", &summary, &json!({"test": true}), &|w| {
+        ctx.out.warn(w);
+    }) {
+        if ctx.out.json {
+            print_json(ctx, &json!({"ok": true}));
+        }
+        ctx.out.ok(&format!(
+            "Sent '{event}' to {} destination(s)",
+            destinations(&conf).len()
+        ));
+        Ok(exit::OK)
+    } else {
+        Err(Fail::new(
+            exit::FAIL,
+            "Could not deliver the message (details above)".into(),
+        ))
+    }
 }
 
 #[cfg(test)]

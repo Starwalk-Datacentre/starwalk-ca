@@ -1,5 +1,4 @@
-//! `ca cert add|rm|enable|disable` (commands/cert.sh). `cert revoke` issues a
-//! new cert and comes with the renewal engine.
+//! `ca cert add|rm|enable|disable|revoke` (commands/cert.sh).
 
 use ca_core::json::{self, Value, get, json, tostring};
 use ca_core::{Fail, exit, valid};
@@ -222,4 +221,203 @@ pub(super) fn set_enabled(ctx: &mut Ctx, p: &Parsed, on: bool) -> Result<u8, Fai
         ctx.out.ok(&format!("{what} disabled — renew skips it"));
     }
     Ok(exit::OK)
+}
+
+// ── revoke ──────────────────────────────────────────────────────────────────
+// There is no CRL or OCSP (short lifetimes are the revocation). Revoking replaces the
+// cert at once with a new key made on the node, records the old serial, and with
+// --remove takes a standalone cert off the node and out of the registry altogether.
+
+/// `.certs[$id].<key> // ""` of state.json.
+fn state_fact(ctx: &Ctx, id: &str, key: &str) -> String {
+    let st = ca_core::state::State::load(&ctx.paths);
+    get(&st.doc, "certs")
+        .and_then(|c| get(c, id))
+        .and_then(|c| get(c, key))
+        .filter(|v| json::truthy(Some(v)))
+        .map(tostring)
+        .unwrap_or_default()
+}
+
+/// `cert_revoke`
+pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let (id, reason, remove) = (p.get("ID"), p.get("REASON"), super::flag(p, "REMOVE"));
+    if reason.chars().any(char::is_control) {
+        return Err(die(
+            exit::USAGE,
+            "--reason may not contain control characters",
+        ));
+    }
+    let reg = ca_core::registry::require(&ctx.paths)?;
+    let c = cert_get(&reg, id)?;
+    let route = json::get_or(&c, "route", "");
+    let enabled = get(&c, "enabled") != Some(&Value::Bool(false));
+    let node = tostring(get(&c, "node").unwrap_or(&Value::Null));
+    if !route.is_empty() && remove {
+        return Err(die(
+            exit::USAGE,
+            format!(
+                "Cert '{id}' belongs to route '{route}': revoke it without --remove, or take its node out of the route (ca route member rm) or remove the route"
+            ),
+        ));
+    }
+    if !enabled && !remove {
+        return Err(die(
+            exit::PRECOND,
+            format!(
+                "Cert '{id}' is disabled: enable it first (ca cert enable {id}) to replace it, or use --remove"
+            ),
+        ));
+    }
+    let old_serial = state_fact(ctx, id, "serial");
+    let old_until = state_fact(ctx, id, "not_after");
+
+    let o = &ctx.out;
+    o.say("");
+    let in_route = if route.is_empty() {
+        String::new()
+    } else {
+        format!(", route {route}")
+    };
+    o.say(&format!("  Revoke {id} ({node}{in_route})"));
+    let until = if old_until.is_empty() {
+        String::new()
+    } else {
+        format!("  (valid until {old_until})")
+    };
+    let shown = if old_serial.is_empty() {
+        "none issued yet"
+    } else {
+        &old_serial
+    };
+    o.say(&format!("    old serial:  {shown}{until}"));
+    if remove {
+        o.say(&format!(
+            "    then:        delete its files on {node} and remove it from the registry"
+        ));
+    } else {
+        o.say(&format!(
+            "    then:        issue a new cert with a new key on {node}, right now"
+        ));
+    }
+    if !old_serial.is_empty() {
+        o.say("    note:        there is no revocation list, so the old certificate stays valid until it expires; anyone holding its key can use it until then");
+    }
+    o.say("");
+    if p.dry_run {
+        o.say("[dry-run] nothing changed");
+        return Ok(exit::OK);
+    }
+    if !confirm(ctx, p, &format!("Revoke {id}?"))? {
+        ctx.out.say("Aborted.");
+        return Ok(exit::OK);
+    }
+
+    let mut rc: i32 = 0;
+    let (mut replaced, mut removed) = (false, false);
+    let mut new_serial = String::new();
+    if remove {
+        let entry = reg.node(&node).cloned().unwrap_or(Value::Null);
+        let is_agent = json::truthy(get(&entry, "agent"))
+            && !tostring(get(&entry, "agent").unwrap_or(&Value::Null)).is_empty();
+        if is_agent {
+            crate::remote::prepare(&ctx.paths);
+            let opts = crate::remote::options(&ctx.paths, ca_ssh::client::HostKeys::AcceptNew);
+            let link =
+                crate::remote::Link::node(&node, &entry, &opts, &crate::remote::epoch(&reg.doc));
+            let r = crate::remote::agent_raw(&link, &["remove", id], b"");
+            link.close();
+            for (is_err, m) in &r.notes {
+                if *is_err {
+                    ctx.out.err(m);
+                } else {
+                    ctx.out.warn(m);
+                }
+            }
+            if r.code == 0 {
+                removed = true;
+            } else {
+                ctx.out.err(&format!(
+                    "Could not delete {id} on {node} — remove /etc/certs/{id}.* there by hand"
+                ));
+                rc = i32::from(exit::FAIL);
+            }
+        } else {
+            ctx.out.warn(&format!(
+                "{node} runs no agent: delete its files for {id} by hand (ca node upgrade {node} installs the agent)"
+            ));
+        }
+        let (mut reg, lock) = require_locked(ctx)?;
+        let new = without_cert(&reg.doc, id);
+        reg.write(&wopts(ctx, p), Some(&lock), new)?;
+        state_write(ctx, p, |st| ca_core::state::forget_cert(st, id));
+    } else {
+        rc = super::renew_child(ctx, id);
+        new_serial = state_fact(ctx, id, "serial");
+        replaced = rc == 0 && !new_serial.is_empty() && new_serial != old_serial;
+    }
+
+    if !old_serial.is_empty() {
+        let opt = |s: &str| {
+            if s.is_empty() {
+                Value::Null
+            } else {
+                Value::from(s)
+            }
+        };
+        let rec = json!({
+            "id": id, "serial": old_serial, "not_after": opt(&old_until),
+            "at": ca_core::time::Utc::from_unix(ca_core::time::now()).iso(),
+            "reason": opt(reason), "replaced_by": opt(if replaced { &new_serial } else { "" }),
+            "removed": removed,
+        });
+        state_write(ctx, p, |st| {
+            if let Some(o) = st.as_object_mut() {
+                let list = o
+                    .entry("revoked")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if !list.is_array() {
+                    // (`.revoked // []`: false and null start a new list)
+                    *list = Value::Array(Vec::new());
+                }
+                if let Some(a) = list.as_array_mut() {
+                    a.push(rec);
+                }
+            }
+        });
+    }
+
+    let opt = |s: &str| {
+        if s.is_empty() {
+            Value::Null
+        } else {
+            Value::from(s)
+        }
+    };
+    if ctx.out.json {
+        print_json(
+            ctx,
+            &json!({"ok": rc == 0, "id": id, "old_serial": opt(&old_serial),
+                    "new_serial": opt(&new_serial), "replaced": replaced, "removed": removed,
+                    "old_valid_until": opt(&old_until)}),
+        );
+    } else if remove {
+        if rc == 0 {
+            ctx.out.ok(&format!("Cert '{id}' revoked and removed"));
+        }
+    } else if replaced {
+        let old = if old_serial.is_empty() {
+            String::new()
+        } else {
+            format!("; the old one ({old_serial}) expires {old_until}")
+        };
+        ctx.out.ok(&format!(
+            "Cert '{id}' replaced: serial {new_serial} (new key on {node}){old}"
+        ));
+    } else {
+        ctx.out.err(&format!(
+            "Cert '{id}' was NOT replaced — the renewal above failed; the old cert is still in use"
+        ));
+    }
+    Ok(u8::try_from(rc).unwrap_or(exit::FAIL))
 }

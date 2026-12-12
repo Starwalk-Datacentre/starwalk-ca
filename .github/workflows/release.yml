@@ -9,23 +9,48 @@ permissions:
   id-token: write      # keyless sigstore signing
 
 jobs:
+  # Which release this tag is: Bash (lib/core.sh's CA_VERSION) or Rust (Cargo.toml's
+  # workspace version, 2.0.0 or later — crates/ca-cli/src/cmd/upgrade.rs's
+  # `is_rust_release`). Exactly one must match; everything below is gated on this so an
+  # ordinary Bash tag never runs the Rust job and vice versa.
+  which:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      is_bash: ${{ steps.v.outputs.is_bash }}
+      is_rust: ${{ steps.v.outputs.is_rust }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          bash_v="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
+          rust_v="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          is_bash=false is_rust=false prerelease=false
+          [ "$tag" = "$bash_v" ] && is_bash=true
+          [ "$tag" = "$rust_v" ] && is_rust=true
+          # semver: a hyphen marks a pre-release (2.0.0-beta.1, not 2.0.0)
+          case "$tag" in *-*) prerelease=true ;; esac
+          if [ "$is_bash" = false ] && [ "$is_rust" = false ]; then
+            echo "tag v$tag matches neither lib/core.sh ($bash_v) nor Cargo.toml ($rust_v)"; exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_bash=$is_bash" >> "$GITHUB_OUTPUT"
+          echo "is_rust=$is_rust" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: which
+    if: needs.which.outputs.is_bash == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the tag matches CA_VERSION
-        id: v
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          code="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
-          [ "$tag" = "$code" ] || { echo "tag v$tag != CA_VERSION $code"; exit 1; }
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-
       - name: Tarball
         run: |
           mkdir -p dist
-          v="${{ steps.v.outputs.version }}"
+          v="${{ needs.which.outputs.version }}"
           git archive --format=tar.gz --prefix="starwalk-ca-$v/" -o "dist/starwalk-ca-$v.tar.gz" HEAD
           # Installs of 1.1.x and earlier (the project was CA-Control-Plane) ask for this name:
           # their `ca upgrade <version>`, and a get.sh somebody saved. Keep it through 1.x.
@@ -34,7 +59,7 @@ jobs:
       - name: Packages (.deb, .rpm)
         env:
           NFPM_VERSION: "2.41.1"
-          VERSION: ${{ steps.v.outputs.version }}
+          VERSION: ${{ needs.which.outputs.version }}
         run: |
           curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
           curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
@@ -54,3 +79,124 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  # A Rust release's `ca` is a compiled static binary (one tarball per architecture,
+  # crates/ca-cli/src/cmd/upgrade.rs's `is_rust_release`/`arch`), not interpreted Bash, so
+  # it needs building first — the same steps as rust.yml's `agents`/`build` jobs, inlined
+  # here rather than shared across workflow files. Everything else in the tarball (the
+  # directory layout install.sh already copies, `lib/core.sh`'s version line that
+  # install.sh and `release_version()` both read) stays exactly what a Bash release ships,
+  # so this needs no change to install.sh or to the already-reviewed cosign identity
+  # regexp in upgrade.rs (still `release.yml`, one workflow file either way).
+  rust-agents:
+    needs: which
+    if: needs.which.outputs.is_rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain and musl
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: release build (the release-agent profile, Cargo.toml)
+        run: cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ca-agent-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release-agent/ca-agent
+            target/${{ matrix.target }}/release-agent/ca-agent-priv
+          retention-days: 1
+
+  rust-tarball:
+    needs: [which, rust-agents]
+    if: needs.which.outputs.is_rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl,  arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain and musl
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ca-agent-*
+          path: agents
+      - name: the agents to embed, by architecture
+        run: |
+          for a in x86_64 aarch64; do
+            mkdir -p "embed/$a"
+            cp "agents/ca-agent-$a-unknown-linux-musl/ca-agent" "agents/ca-agent-$a-unknown-linux-musl/ca-agent-priv" "embed/$a/"
+          done
+          chmod 755 embed/*/*
+      - name: release build
+        run: CA_AGENT_EMBED="$PWD/embed" cargo build --locked --release --target ${{ matrix.target }}
+      - name: size, start-up and static linking budgets
+        run: |
+          mkdir -p check
+          cp target/${{ matrix.target }}/release/ca check/
+          cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv check/
+          bash tests/rust/budgets.sh check
+      - name: assemble the tarball (install.sh's own layout, ca swapped for the binary)
+        run: |
+          v="${{ needs.which.outputs.version }}"
+          stage="staging/starwalk-ca-$v"
+          mkdir -p "$stage"
+          cp -R install.sh commands lib node packaging templates completions "$stage/"
+          for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [ -f "$f" ] && cp "$f" "$stage/"; done
+          [ -d docs ] && cp -R docs "$stage/"
+          # install.sh and upgrade.rs's release_version() both read this line to confirm
+          # what was actually downloaded — a label for the release as a whole, not a claim
+          # that lib/core.sh's own (otherwise unused, compiled out of a release ca) Bash
+          # code has become 2.0.x.
+          sed -i "s/^CA_VERSION=\".*\"\$/CA_VERSION=\"$v\"/" "$stage/lib/core.sh"
+          cp target/${{ matrix.target }}/release/ca "$stage/ca"
+          chmod 755 "$stage/ca" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
+          mkdir -p dist
+          tar -C staging -czf "dist/starwalk-ca-$v-${{ matrix.arch }}.tar.gz" "starwalk-ca-$v"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-tarball-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          retention-days: 1
+
+  release-rust:
+    needs: [which, rust-tarball]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-tarball-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign SHA256SUMS (keyless)
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.which.outputs.prerelease }}
+        run: |
+          flags=(--title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"

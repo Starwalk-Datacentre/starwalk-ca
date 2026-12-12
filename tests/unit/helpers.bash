@@ -3,7 +3,10 @@
 bats_require_minimum_version 1.5.0
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
-CA="$REPO_ROOT/ca"
+# CA_BIN: run the suites against another ca (the Rust build with the test-backend
+# feature; commands it does not have yet go to the Bash ca through CA_FALLBACK)
+CA="${CA_BIN:-$REPO_ROOT/ca}"
+if [[ -n "${CA_BIN:-}" ]]; then export CA_FALLBACK="${CA_FALLBACK:-$REPO_ROOT/ca}"; fi
 
 setup_ca_home() {
   export CA_HOME="$BATS_TEST_TMPDIR/ca"
@@ -75,6 +78,16 @@ make_pki() {
   } > "$CA_HOME/config/ca.conf"
 }
 
+# install_test_agent <lib dir> — the agent under test into a relocated node: node/agent
+# (Bash), or with CA_AGENT_RUST=<dir> the Rust ca-agent and ca-agent-priv from that directory
+# (e.g. target/release): the same tests then check the 2.0 agent against this control plane.
+install_test_agent() {
+  cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$1/"
+  if [[ -n "${CA_AGENT_RUST:-}" ]]; then
+    cp "$CA_AGENT_RUST/ca-agent" "$CA_AGENT_RUST/ca-agent-priv" "$1/"
+  fi
+}
+
 # ── fake nodes for engine tests: the real agent behind a fake ssh, and a fake step ──
 # setup_fake_nodes <ip>... — one relocated agent root per node ip, ssh/step stubs first in PATH
 setup_fake_nodes() {
@@ -83,7 +96,7 @@ setup_fake_nodes() {
   for ip in "$@"; do
     lib="$FAKE/nodes/$ip/usr/local/lib/ca-agent"
     mkdir -p "$lib/templates/services" "$FAKE/nodes/$ip/etc/ca-agent/services" "$FAKE/nodes/$ip/var/lib/ca-agent" "$FAKE/nodes/$ip/etc/certs"
-    cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$lib/"
+    install_test_agent "$lib"
     cp "$REPO_ROOT"/templates/services/*.conf "$lib/templates/services/"
     echo 9.9.9 > "$lib/VERSION"
     printf 'cert_dir = /etc/certs\n' > "$FAKE/nodes/$ip/etc/ca-agent/agent.conf"
@@ -107,16 +120,19 @@ if [[ -f "$FAKE/flaky.$target" ]]; then
   n="$(cat "$FAKE/flaky.$target")"
   if (( n > 0 )); then echo $((n - 1)) > "$FAKE/flaky.$target"; echo "ssh: connection reset by peer" >&2; exit 255; fi
 fi
+# a legacy (pre-agent) node: a plain shell login, run here
+if [[ -f "$FAKE/legacy.$target" ]]; then exec bash -c "$cmd"; fi
 if [[ "$target" == standby.test ]]; then
   # the standby: with the HA key the command is replaced by `ca ha recv` (sshd's forced command),
-  # with any other key it is a plain root login (the bootstrap)
+  # with any other key it is a plain root login (the bootstrap). It runs the same ca as the
+  # primary (CA_BIN, when set) — not always the Bash one — so phase 5 is exercised end to end.
   key=""; prev=""; for a in "$@"; do [[ "$prev" == -i ]] && key="$a"; prev="$a"; done
   echo "standby ${key##*/} $cmd" | cut -c1-200 >> "$FAKE/ha.calls"
   export CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS"
   unset REGISTRY CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR CA_REGISTRY_LOCK CA_RENEW_LOCK \
         CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_HA_DIR CA_LOCAL_CONF REGISTRY_LOCK
   if [[ "${key##*/}" == ha_ed25519 ]]; then
-    SSH_ORIGINAL_COMMAND="$cmd" exec "$REPO_ROOT/ca" ha recv
+    SSH_ORIGINAL_COMMAND="$cmd" exec "${CA_BIN:-$REPO_ROOT/ca}" ha recv
   fi
   PATH="$FAKE/stbbin:$PATH" exec bash -c "$cmd"
 fi
@@ -126,15 +142,36 @@ export CA_AGENT_TEST_ROOT="$FAKE/nodes/$target"
 if [[ -f "$FAKE/skew.$target" ]]; then
   # a node whose clock is off by N seconds
   skew="$(cat "$FAKE/skew.$target")"
-  bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd" \
+  "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd" \
     | awk -F'|' -v s="$skew" 'BEGIN{OFS="|"} ($1 == "AGENT" && $2 == "time") || $1 == "TIME" { $NF = $NF + s } { print }'
   exit "${PIPESTATUS[0]}"
 fi
-exec bash "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
+exec "$FAKE/nodes/$target/usr/local/lib/ca-agent/ca-agent" "$cmd"
 SSH
+  cat > "$FAKE/bin/scp" <<'SCP'
+#!/bin/bash
+# fake scp: the last two arguments are <file> and <user@host:path>; the path is local
+src="${*: -2:1}" dst="${*: -1}"
+target="${dst%%:*}"; target="${target#*@}"
+if [[ -f "$FAKE/down.$target" ]]; then echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255; fi
+cp -- "$src" "${dst#*:}"
+SCP
   cat > "$FAKE/bin/step" <<'STEP'
 #!/bin/bash
-# fake step: only `certificate sign <csr> <cert> <key> [--bundle] ...`
+# fake step: `certificate sign <csr> <cert> <key> [--bundle] ...` and, for legacy nodes,
+# `certificate create <cn> <cert> <key> --ca <c> --ca-key <k> [--san ...] [--bundle] ...` (EC P-256)
+if [[ "$1 $2" == "certificate create" ]]; then
+  cn="$3" cert="$4" key="$5"; shift 5; ca="" cakey="" bundle=false
+  while (( $# )); do
+    case "$1" in --ca) ca="$2"; shift ;; --ca-key) cakey="$2"; shift ;; --bundle) bundle=true ;;
+                 --san|--template|--not-after|--kty|--curve|--size) shift ;; esac; shift
+  done
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key" 2>/dev/null || exit 1
+  openssl req -new -key "$key" -subj "/CN=$cn" 2>/dev/null \
+    | openssl x509 -req -CA "$ca" -CAkey "$cakey" -set_serial "$RANDOM$RANDOM" -days 7 -out "$cert" 2>/dev/null || exit 1
+  if [[ "$bundle" == true ]]; then cat "$ca" >> "$cert"; fi
+  exit 0
+fi
 [[ "$1 $2" == "certificate sign" ]] || { echo "fake step: unsupported: $*" >&2; exit 2; }
 csr="$3" cert="$4" key="$5"; shift 5; bundle=false
 while (( $# )); do case "$1" in --bundle) bundle=true ;; --template|--not-after) shift ;; esac; shift; done
@@ -142,10 +179,18 @@ openssl x509 -req -in "$csr" -CA "$cert" -CAkey "$key" -set_serial "$RANDOM$RAND
 [[ "$bundle" == true ]] && cat "$cert"
 exit 0
 STEP
-  chmod +x "$FAKE/bin/ssh" "$FAKE/bin/step"
+  chmod +x "$FAKE/bin/ssh" "$FAKE/bin/scp" "$FAKE/bin/step"
   mkdir -p "$FAKE/stbbin"
-  printf '#!/bin/bash\nexec "%s/ca" "$@"\n' "$REPO_ROOT" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "${CA_BIN:-$REPO_ROOT/ca}" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
+  # the Rust ca (test build) calls the fake ssh the way lib/ssh.sh calls ssh
+  export CA_SSH_TEST_BACKEND="$FAKE/bin/ssh"
+}
+
+# legacy_nodes <ip>... — these fake nodes are pre-agent: ssh runs the command here, scp copies here
+legacy_nodes() {
+  local ip
+  for ip in "$@"; do touch "$FAKE/legacy.$ip"; done
 }
 
 # agent_nodes — mark every registry node as an agent node
@@ -171,6 +216,7 @@ printf '%s|%s|%s\n' "$args" "$url" "$(tr '\n' ' ' <<< "$body")" >> "$FAKE/curl.l
 [[ ! -e "$FAKE/curl.fail" ]]
 CURL
   chmod +x "$FAKE/bin/curl"
+  export CA_HTTP_TEST_BACKEND="$FAKE/bin/curl"
 }
 
 # notified — number of calls the fake curl recorded (optionally only those containing a word)

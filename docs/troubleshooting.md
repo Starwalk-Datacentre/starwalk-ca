@@ -54,9 +54,10 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 
 ## Backups
 
-**Backups made after `ca pki root export --remove` cannot be restored** in releases up to 1.1.2:
-`ca restore` stops with `Backup has no CA key at`. Until that is fixed, make a backup **before** taking
-the root key offline, keep it, and check every backup with `ca restore --verify-only`.
+**Backups made after `ca pki root export --remove` cannot be restored by 1.x** (every release up to
+1.2.x): `ca restore` stops with `Backup has no CA key at`. StarWalk CA 2.0 restores them, including
+the ones 1.x made. Until you run 2.0, make a backup **before** taking the root key offline, keep it,
+and check every backup with `ca restore --verify-only`.
 
 ## Still stuck?
 

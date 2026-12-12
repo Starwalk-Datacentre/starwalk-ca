@@ -140,6 +140,117 @@ impl Config {
     }
 }
 
+/// `core_conf_set`: set `key="val"` in a config file, in place of its first
+/// line for that key (later ones are dropped), or appended. Same checks as Bash:
+/// a known key, a value of `[A-Za-z0-9._/:@+-]` only, a writable directory.
+pub fn conf_set(file: &Path, key: &str, val: &str) -> Result<(), Fail> {
+    if !KEYS.contains(&key) {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("Not a ca.conf key: {key}"),
+        ));
+    }
+    if !val
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/:@+-".contains(&b))
+    {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("Unsafe value for {key}: '{val}'"),
+        ));
+    }
+    if !file.is_file() {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("CA config not found: {}", file.display()),
+        ));
+    }
+    let dir = file.parent().unwrap_or(Path::new("."));
+    if rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_err() {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("Cannot write {} — run as root: sudo ca ...", dir.display()),
+        ));
+    }
+    rewrite(file, |lines| {
+        let mut out = Vec::new();
+        let mut done = false;
+        for l in lines {
+            if has_key(l, key) {
+                if !done {
+                    out.push(format!("{key}=\"{val}\""));
+                    done = true;
+                }
+            } else {
+                out.push((*l).to_owned());
+            }
+        }
+        if !done {
+            out.push(format!("{key}=\"{val}\""));
+        }
+        out
+    })
+}
+
+/// `core_conf_unset`: remove every line that sets `key`.
+pub fn conf_unset(file: &Path, key: &str) -> Result<(), Fail> {
+    if !KEYS.contains(&key) {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("Not a ca.conf key: {key}"),
+        ));
+    }
+    let dir = file.parent().unwrap_or(Path::new("."));
+    if !file.is_file() || rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_err() {
+        return Err(Fail::new(
+            exit::PRECOND,
+            format!("Cannot write {} — run as root: sudo ca ...", file.display()),
+        ));
+    }
+    rewrite(file, |lines| {
+        lines
+            .iter()
+            .filter(|l| !has_key(l, key))
+            .map(|l| (*l).to_owned())
+            .collect()
+    })
+}
+
+/// awk's `$0 ~ "^[[:space:]]*" k "="`.
+fn has_key(line: &str, key: &str) -> bool {
+    line.trim_start_matches(is_space)
+        .strip_prefix(key)
+        .is_some_and(|r| r.starts_with('='))
+}
+
+/// awk over a file: its lines through `edit`, each printed with a newline, to a
+/// `<file>.XXXXXX` temporary with the file's mode (else 0640) and owner, renamed
+/// over it.
+fn rewrite(file: &Path, edit: impl FnOnce(&[&str]) -> Vec<String>) -> Result<(), Fail> {
+    use std::os::unix::fs::PermissionsExt;
+    let fail =
+        |e: std::io::Error| Fail::new(exit::FAIL, format!("Cannot write {}: {e}", file.display()));
+    let bytes = std::fs::read(file).map_err(fail)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = lines(&text).collect();
+    let mut out = String::new();
+    for l in edit(&lines) {
+        out.push_str(&l);
+        out.push('\n');
+    }
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let tmp = crate::store::stage(file, &format!("{name}."), out.as_bytes()).map_err(fail)?;
+    let mode = std::fs::metadata(file).map_or(0o640, |m| m.permissions().mode() & 0o7777);
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+    crate::store::chown_like(&tmp, file);
+    std::fs::rename(&tmp, file).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(e)
+    })
+}
+
 /// Lines as `while read -r line || [[ -n $line ]]` sees them: split on \n, the
 /// last line counts even without a newline, NUL bytes vanish.
 pub fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -151,6 +262,15 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// `[[:space:]]` in the POSIX locale.
 pub fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+/// Does this text parse as a config file (`core_load_config`'s syntax check,
+/// run on text not yet on disk — the HA payload's `ca.conf`, before it
+/// replaces anything)? An unknown key is only a warning there, so it still
+/// counts as parsing here; only a line that isn't `KEY="value"` or `KEY=value`
+/// fails it.
+pub fn parses(text: &str) -> bool {
+    lines(text).all(|l| !matches!(parse_line(l), Line::Bad))
 }
 
 enum Line<'a> {
@@ -241,5 +361,31 @@ mod tests {
         assert_eq!(v, ["a", "b"]);
         assert_eq!(lines("a\n").count(), 1);
         assert_eq!(lines("").count(), 0);
+    }
+
+    #[test]
+    fn set_and_unset_like_awk() {
+        let dir = std::env::temp_dir().join(format!("ca-conf-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("ca.conf");
+        std::fs::write(
+            &f,
+            "# c\nCA_NAME=\"x\"\n  CA_KEY_ENC=\"/a\"\nCA_KEY_ENC=\"/b\"\nCA_KEY_ENC_X=1",
+        )
+        .ok();
+        assert!(conf_set(&f, "CA_KEY_ENC", "/c").is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&f).ok().as_deref(),
+            Some("# c\nCA_NAME=\"x\"\nCA_KEY_ENC=\"/c\"\nCA_KEY_ENC_X=1\n")
+        );
+        assert!(conf_set(&f, "CA_INTERMEDIATE_KEY", "/k").is_ok());
+        assert!(conf_unset(&f, "CA_KEY_ENC").is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&f).ok().as_deref(),
+            Some("# c\nCA_NAME=\"x\"\nCA_KEY_ENC_X=1\nCA_INTERMEDIATE_KEY=\"/k\"\n")
+        );
+        assert!(conf_set(&f, "CA_NAME", "a b").is_err());
+        assert!(conf_set(&f, "NOPE", "a").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,7 @@
 //! Shared building blocks of StarWalk CA: paths, configuration, the registry
 //! and state files, templates, output, validation, time and exit codes.
 
+pub mod archive;
 pub mod audit;
 pub mod b64;
 pub mod conf;
@@ -12,11 +13,13 @@ pub mod json;
 pub mod out;
 pub mod paths;
 pub mod registry;
+pub mod secret;
 pub mod state;
 pub mod store;
 pub mod table;
 pub mod templates;
 pub mod time;
+pub mod upgrade;
 pub mod valid;
 
 /// The version every StarWalk CA binary reports (`ca version`, the agent's `hello`).

@@ -4,6 +4,16 @@
 //! request's own signature; everything else in a certificate comes from the
 //! registry (docs/rust/contract.md, "Security rules").
 //!
-//! So far: reading certificates (`x509`), for the read-only commands.
+//! - `der`, `pem`: strict encoding and decoding
+//! - `keys`: private keys in every format 1.2.x wrote, the 2.0 format, generation
+//! - `csr`: verifying certificate requests from nodes
+//! - `issue`: certificates with the layout step gives them
+//! - `x509`: reading certificates as `openssl x509` describes them
 
+pub mod backup;
+pub mod csr;
+pub mod der;
+pub mod issue;
+pub mod keys;
+pub mod pem;
 pub mod x509;

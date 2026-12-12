@@ -3,9 +3,15 @@
 //! golden recordings in tests/golden/expected/ hold them to it.
 
 mod audit;
+mod backup;
 mod certw;
+mod doctor;
 mod ha;
+mod init;
 mod inventory;
+mod live;
+mod migrate;
+mod nodeops;
 mod nodew;
 mod notify;
 mod pki;
@@ -14,6 +20,10 @@ mod routew;
 mod service;
 mod status;
 mod templates;
+mod trust;
+mod tui;
+mod uninstall;
+mod upgrade;
 
 use ca_core::json::{self, Value};
 use ca_core::registry::Registry;
@@ -39,17 +49,37 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "profile ls" => templates::profile_ls(ctx),
         "profile show" => templates::profile_show(ctx, p),
         "status" => status::status(ctx, p),
+        "doctor" => doctor::doctor(ctx, p),
         "metrics" => status::metrics(ctx, p),
         "audit" => audit::audit(ctx, p),
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx),
+        "trust push" => trust::push(ctx, spec, p),
+        "pki use-intermediate" => pki::use_intermediate(ctx, p),
+        "pki root export" => pki::root_export(ctx, spec, p),
+        "init" => init::init(ctx, spec, p),
+        "backup" => backup::backup(ctx, p),
+        "restore" => backup::restore(ctx, p),
         "ha status" => ha::ha_status(ctx, p),
+        "ha standby add" => ha::standby_add(ctx, spec, p),
+        "ha standby rm" => ha::standby_rm(ctx, p),
+        "ha sync" => ha::sync(ctx, p),
+        "ha check" => ha::check(ctx),
+        "ha run" => ha::run(ctx),
+        "ha promote" => ha::promote(ctx, p),
+        "ha adopt" => ha::adopt(ctx, p),
+        "migrate" => migrate::migrate(ctx, spec, p),
+        "uninstall" => uninstall::uninstall(ctx, p),
+        "upgrade" => upgrade::upgrade(ctx, spec, p),
+        "update" => upgrade::update(ctx, spec, p),
+        "tui" => tui::tui(ctx, p),
         "service ls" => service::ls(ctx, p),
         "service add" => service::add(ctx, p),
         "service set" => service::set(ctx, spec, p),
         "service rm" => service::rm(ctx, p),
         "cert add" => certw::add(ctx, p),
         "cert rm" => certw::rm(ctx, p),
+        "cert revoke" => certw::revoke(ctx, p),
         "cert enable" => certw::set_enabled(ctx, p, true),
         "cert disable" => certw::set_enabled(ctx, p, false),
         "route add" => routew::add(ctx, p),
@@ -63,13 +93,23 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "profile reset" => profilew::reset(ctx, p),
         "profile apply" => profilew::apply(ctx, p),
         "node rm" => nodew::rm(ctx, p),
+        "node add" => nodeops::add(ctx, p),
+        "node pin" => nodeops::pin(ctx, p),
+        "node set" => nodeops::set(ctx, spec, p),
+        "node bundle" => nodeops::bundle(ctx),
+        "node upgrade" => nodeops::upgrade(ctx, spec, p),
         "notify show" => notify::show(ctx),
+        "notify test" => notify::test(ctx, p),
+        "renew" => crate::renew::renew(ctx, spec, p),
         _ => return None,
     };
     Some(match r {
         Ok(code) => code,
         Err(f) if f.code == NOT_PORTED => {
             ctx.not_ported = true;
+            if let Some(code) = crate::fallback() {
+                return Some(code);
+            }
             ctx.out.err(&f.msg);
             exit::USAGE
         }
@@ -80,6 +120,87 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
             f.code
         }
     })
+}
+
+pub(crate) use service::service_json;
+
+/// `"$CA_CODE_DIR/ca" renew --cert <id> [-q] >&2`: this same binary, its
+/// output on our stderr (`cert revoke`, `profile apply --renew`). A passphrase
+/// root handed down goes to it on a pipe of its own (`CA_PASS_FD`), as 1.2.x
+/// gave each such `ca renew` its own copy.
+pub(crate) fn renew_child(ctx: &Ctx, id: &str) -> i32 {
+    use std::io::Write as _;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let Ok(exe) = std::env::current_exe() else {
+        return i32::from(exit::FAIL);
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["renew", "--cert", id]);
+    if ctx.out.quiet {
+        cmd.arg("-q");
+    }
+    for (k, v) in &ctx.child_env {
+        cmd.env(k, v);
+    }
+    if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+        cmd.stdout(std::process::Stdio::from(fd));
+    }
+    // (read the pipe we may have been given once, so every child gets a copy)
+    let pass = ca_core::secret::handed().or_else(|| {
+        let fd = std::env::var("CA_PASS_FD").ok()?;
+        if !fd.bytes().all(|b| b.is_ascii_digit()) || fd.is_empty() {
+            return None;
+        }
+        let s = ca_core::secret::read_secret(std::path::Path::new(&format!("/dev/fd/{fd}")))?;
+        ca_core::secret::hand_down(s.clone());
+        Some(s)
+    });
+    // the read end stays open (and inherited) until the child has started
+    let mut _pipe_read = None;
+    if let Some(pass) = pass
+        && let Ok((r, w)) = rustix::pipe::pipe()
+    {
+        let mut w = std::fs::File::from(w);
+        let line = zeroize::Zeroizing::new(format!("{}\n", pass.as_str()));
+        if w.write_all(line.as_bytes()).is_ok() {
+            drop(w);
+            cmd.env("CA_PASS_FD", r.as_raw_fd().to_string());
+            _pipe_read = Some(r);
+        }
+    }
+    let code = cmd
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+        .unwrap_or(i32::from(exit::FAIL));
+    drop(_pipe_read);
+    code
+}
+
+/// `shred -u`
+pub(crate) fn shred_file(p: &std::path::Path) {
+    pki::shred(p);
+}
+
+/// `ha_recv`: the standby's forced command (`SSH_ORIGINAL_COMMAND`, not argv),
+/// dispatched directly from `main.rs` — there is no spec entry for it.
+pub(crate) fn ha_recv(ctx: &mut Ctx) -> u8 {
+    ha::recv(ctx)
+}
+
+/// `ha_push_after_change`: best effort, after a command changed something.
+pub(crate) fn ha_push_after_change(ctx: &Ctx) {
+    ha::push_after_change(ctx);
+}
+
+/// `renew_classify` for the renewal engine's expiry notices.
+pub(crate) fn classify_certs(certs: &[Value], st: &State, tpl: &Templates, now: i64) -> Vec<Value> {
+    classify(certs, st, tpl, now)
+}
+
+/// `report_metrics_write`: when `CA_METRICS_FILE` is set.
+pub(crate) fn write_metrics_file(ctx: &Ctx, conf: &ca_core::conf::Config) {
+    status::write_metrics_file(ctx, conf);
 }
 
 /// Marks a `not_ported` failure (exit 64; not recorded in the audit log).

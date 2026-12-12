@@ -161,7 +161,7 @@ sudo ca restore --input /root/ca.cabackup --verify-only             # check that
 sudo ca doctor                                                      # fix anything it reports
 ```
 
-The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: up to 1.1.2, one made after the root key is taken offline
+The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: in 1.x, one made after the root key is taken offline
 [cannot be restored](docs/troubleshooting.md#backups).
 
 Then work through the [hardening checklist](docs/security.md#hardening-checklist).
@@ -188,6 +188,7 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 | **A specific version** | `sudo bash get.sh <version>` |
 | **From source** | Clone this repository, then `sudo bash install.sh` |
 | **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself |
+| **Docker** | `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`, then `docker run --rm -it -v ca-data:/data starwalk-ca init`. `docker-compose.yml` at the repo root runs `ca renew`/`ca ha run` on a schedule, since a container has no systemd for their timers — see its own comments for every variable and command |
 
 Installing never creates or changes a CA, and is safe to repeat. The installer sets up what it needs,
 including `step` and `gum` (fixed versions, checksums verified).

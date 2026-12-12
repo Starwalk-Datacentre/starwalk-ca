@@ -159,6 +159,151 @@ impl Cert {
     }
 }
 
+/// The parts of a certificate a signature check needs: the TBSCertificate as
+/// signed, the signature algorithm OID and the signature.
+fn signed_parts(der_bytes: &[u8]) -> Option<(&[u8], String, &[u8])> {
+    use crate::der::{Reader, tag};
+    let mut outer = Reader::new(der_bytes)?;
+    let mut c = outer.sequence()?;
+    outer.end()?;
+    let tbs = c.expect(tag::SEQUENCE)?;
+    let mut alg = c.sequence()?;
+    let oid = alg.oid()?;
+    if !alg.is_empty() {
+        alg.expect(tag::NULL).filter(|t| t.value.is_empty())?;
+    }
+    alg.end()?;
+    let sig = c.bit_string()?;
+    c.end()?;
+    Some((tbs.raw, oid, sig))
+}
+
+impl Cert {
+    /// The certificate's DER.
+    pub fn der(&self) -> &[u8] {
+        &self.der
+    }
+
+    /// Its public key as a SubjectPublicKeyInfo in the form keys are compared in
+    /// (`PrivateKey::spki_der`); None for a key type the CA does not use.
+    pub fn spki_der(&self) -> Option<Vec<u8>> {
+        use x509_cert::der::Encode;
+        let spki = self
+            .cert
+            .tbs_certificate()
+            .subject_public_key_info()
+            .to_der()
+            .ok()?;
+        crate::csr::public_key(&spki)
+            .ok()
+            .map(|(_, canon, _)| canon)
+    }
+
+    /// Is this certificate's signature made by `issuer`'s key (and is `issuer`
+    /// named as its issuer)?
+    pub fn signed_by(&self, issuer: &Cert) -> bool {
+        use x509_cert::der::Encode;
+        if self.cert.tbs_certificate().issuer() != issuer.cert.tbs_certificate().subject() {
+            return false;
+        }
+        let Ok(spki) = issuer
+            .cert
+            .tbs_certificate()
+            .subject_public_key_info()
+            .to_der()
+        else {
+            return false;
+        };
+        let Ok((kt, _, key_bits)) = crate::csr::public_key(&spki) else {
+            return false;
+        };
+        let Some((tbs, oid, sig)) = signed_parts(&self.der) else {
+            return false;
+        };
+        let Some(alg) = crate::csr::verifier(&oid, kt) else {
+            return false;
+        };
+        aws_lc_rs::signature::UnparsedPublicKey::new(alg, &key_bits)
+            .verify(tbs, sig)
+            .is_ok()
+    }
+
+    fn self_issued(&self) -> bool {
+        self.cert.tbs_certificate().issuer() == self.cert.tbs_certificate().subject()
+    }
+
+    /// basicConstraints pathLenConstraint, if the certificate is a CA with one.
+    fn path_len(&self) -> Option<u8> {
+        self.extensions().iter().find_map(|e| {
+            if e.extn_id != ID_BASIC_CONSTRAINTS {
+                return None;
+            }
+            BasicConstraints::from_der(e.extn_value.as_bytes())
+                .ok()
+                .and_then(|b| b.path_len_constraint)
+        })
+    }
+
+    fn valid_at(&self, now: i64) -> bool {
+        self.not_before() <= now && now <= self.not_after()
+    }
+}
+
+/// `openssl verify -CAfile <bundle> <cert>`: a path from `cert` through CA
+/// certificates of the bundle to a self-issued one in it, every signature
+/// verifying, every certificate valid at `now`, every issuer a CA within its
+/// path length. Err says why not, in openssl's words.
+pub fn verify_chain(cert: &Cert, bundle: &[Cert], now: i64) -> Result<(), &'static str> {
+    verify_chain_with(cert, &[], bundle, now)
+}
+
+/// `openssl verify -CAfile <trusted> -untrusted <untrusted> <cert>`: as
+/// [`verify_chain`], with intermediates also taken from `untrusted` (the node
+/// agent's `stage` passes the chain that came with the certificate). The path
+/// still has to end at a self-issued certificate of `trusted`.
+pub fn verify_chain_with(
+    cert: &Cert,
+    untrusted: &[Cert],
+    trusted: &[Cert],
+    now: i64,
+) -> Result<(), &'static str> {
+    if !cert.valid_at(now) {
+        return Err(if cert.not_before() > now {
+            "certificate is not yet valid"
+        } else {
+            "certificate has expired"
+        });
+    }
+    let mut cur = cert;
+    // `below`: CAs between the issuer looked for and the target (RFC 5280 path length)
+    for below in 0_u32..10 {
+        if cur.self_issued() && trusted.iter().any(|b| b.der == cur.der) {
+            return Ok(());
+        }
+        // openssl looks in the trust store first
+        let Some(issuer) = trusted
+            .iter()
+            .chain(untrusted)
+            .find(|b| b.der != cur.der && cur.signed_by(b))
+        else {
+            return Err("unable to get local issuer certificate");
+        };
+        if !issuer.is_ca() {
+            return Err("invalid CA certificate");
+        }
+        if !issuer.valid_at(now) {
+            return Err("issuer certificate has expired or is not yet valid");
+        }
+        if let Some(pl) = issuer.path_len()
+            && below > u32::from(pl)
+        {
+            return Err("path length constraint exceeded");
+        }
+        cur = issuer;
+    }
+    Err("certificate chain too long")
+}
+
 fn secs(d: std::time::Duration) -> i64 {
     i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
 }

@@ -183,6 +183,40 @@ impl Templates {
         (path, is_override, roles)
     }
 
+    /// `_snippet_parts <service> <role>`: the include-file parts a service has for a
+    /// role (`snippets/<service>/<role>.<part>.inc.tmpl`, shipped and local), sorted, unique.
+    pub fn snippet_parts(&self, service: &str, role: &str) -> Vec<String> {
+        let head = format!("{role}.");
+        let part = |f: &str| -> Option<String> {
+            // the glob "<role>.*.inc.tmpl", then ${f#<role>.} and ${f%.inc.tmpl}
+            (f.len() >= head.len() + ".inc.tmpl".len())
+                .then(|| f.strip_prefix(&head)?.strip_suffix(".inc.tmpl"))
+                .flatten()
+                .map(str::to_owned)
+        };
+        let prefix = format!("snippets/{service}/");
+        let mut parts: Vec<String> = SHIPPED
+            .iter()
+            .filter_map(|(p, _)| p.strip_prefix(&prefix))
+            .filter(|f| !f.contains('/'))
+            .filter_map(part)
+            .collect();
+        let local = self.override_dir.join("snippets").join(service);
+        if let Ok(rd) = std::fs::read_dir(&local) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_file()
+                    && let Some(p) = part(&name)
+                {
+                    parts.push(p);
+                }
+            }
+        }
+        parts.sort();
+        parts.dedup();
+        parts
+    }
+
     /// `tpl_service`: a service template as JSON with its defaults, or the error line.
     pub fn service(&self, name: &str) -> Result<Value, String> {
         let f = self
