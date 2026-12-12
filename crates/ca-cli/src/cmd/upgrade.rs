@@ -754,13 +754,11 @@ fn install_package(
     }
     require_cmd(&["curl"])?;
     let repo = release_repo();
-    let re = if kind == "deb" {
+    if kind == "deb" {
         require_cmd(&["apt-get", "dpkg-deb"])?;
-        r"^starwalk-ca_[^ /]+_all\.deb$"
     } else {
         require_cmd(&["rpm"])?;
-        r"^starwalk-ca-[^ /]+\.noarch\.rpm$"
-    };
+    }
     let pm = if kind == "rpm" {
         if ca_core::secret::have("dnf") {
             "dnf"
@@ -785,7 +783,7 @@ fn install_package(
         .lines()
         .filter_map(|l| l.split_whitespace().nth(1))
         .map(|f| f.strip_prefix('*').unwrap_or(f))
-        .find(|f| name_matches(f, re))
+        .find(|f| package_asset_matches(f, kind, &version, arch()))
         .map(str::to_owned);
     let Some(asset) = asset else {
         return Err(die(
@@ -908,17 +906,30 @@ fn install_package(
     Ok(exit::OK)
 }
 
-fn name_matches(name: &str, re: &str) -> bool {
-    // the two fixed patterns above, matched directly (no external regex dependency)
-    if re.contains("_all") {
-        name.starts_with("starwalk-ca_")
-            && name.ends_with("_all.deb")
-            && !name[12..name.len() - 8].contains(['/', ' '])
+/// Is `name` the release's package for this install? 1.2.x shipped one
+/// architecture-independent package (`starwalk-ca_<v>_all.deb`,
+/// `starwalk-ca-<v>-1.noarch.rpm`). 2.0 and later ship a compiled `ca`, so one
+/// package per architecture, named the way nfpm names them
+/// (`starwalk-ca_<v>_amd64.deb`, `starwalk-ca-<v>-1.x86_64.rpm`).
+fn package_asset_matches(name: &str, kind: &str, version: &str, arch: &str) -> bool {
+    let (deb_arch, rpm_arch) = if is_rust_release(version) {
+        match arch {
+            "x86_64" => ("amd64", "x86_64"),
+            "aarch64" => ("arm64", "aarch64"),
+            _ => return false,
+        }
     } else {
-        name.starts_with("starwalk-ca-")
-            && name.ends_with(".noarch.rpm")
-            && !name[12..name.len() - 11].contains(['/', ' '])
-    }
+        ("all", "noarch")
+    };
+    let (prefix, suffix) = if kind == "deb" {
+        ("starwalk-ca_", format!("_{deb_arch}.deb"))
+    } else {
+        ("starwalk-ca-", format!(".{rpm_arch}.rpm"))
+    };
+    name.len() > prefix.len() + suffix.len()
+        && name.starts_with(prefix)
+        && name.ends_with(&suffix)
+        && !name[prefix.len()..name.len() - suffix.len()].contains(['/', ' '])
 }
 
 fn dpkg_field(file: &Path, field: &str) -> Option<String> {
@@ -1351,7 +1362,110 @@ fn update_with_force(
 
 #[cfg(test)]
 mod tests {
-    use super::is_rust_release;
+    use super::{is_rust_release, package_asset_matches};
+
+    #[test]
+    fn package_asset_is_per_architecture_from_2_0_0() {
+        // 1.2.x: one package for every architecture
+        assert!(package_asset_matches(
+            "starwalk-ca_1.2.2_all.deb",
+            "deb",
+            "1.2.2",
+            "x86_64"
+        ));
+        assert!(package_asset_matches(
+            "starwalk-ca-1.2.2-1.noarch.rpm",
+            "rpm",
+            "1.2.2",
+            "aarch64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_1.2.2_amd64.deb",
+            "deb",
+            "1.2.2",
+            "x86_64"
+        ));
+        // 2.0 and later: the package built for this machine, never another architecture's
+        assert!(package_asset_matches(
+            "starwalk-ca_2.0.1_amd64.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(package_asset_matches(
+            "starwalk-ca_2.0.1_arm64.deb",
+            "deb",
+            "2.0.1",
+            "aarch64"
+        ));
+        assert!(package_asset_matches(
+            "starwalk-ca-2.0.1-1.x86_64.rpm",
+            "rpm",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(package_asset_matches(
+            "starwalk-ca-2.0.1-1.aarch64.rpm",
+            "rpm",
+            "2.0.1",
+            "aarch64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_2.0.1_arm64.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca-2.0.1-1.aarch64.rpm",
+            "rpm",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_2.0.1_all.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_2.0.1_amd64.deb",
+            "deb",
+            "2.0.1",
+            "riscv64"
+        ));
+        // other release files, and names with a path or a space in them
+        assert!(!package_asset_matches(
+            "starwalk-ca-2.0.1-x86_64.tar.gz",
+            "rpm",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_2.0.1_amd64.deb",
+            "rpm",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_x/y_amd64.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca_ _amd64.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+        assert!(!package_asset_matches(
+            "starwalk-ca__amd64.deb",
+            "deb",
+            "2.0.1",
+            "x86_64"
+        ));
+    }
 
     #[test]
     fn is_rust_release_gates_on_2_0_0() {
