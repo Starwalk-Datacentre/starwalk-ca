@@ -27,9 +27,9 @@ name: image
 #
 # Docker Hub is optional. It is used when all three of these are set in the
 # repository settings (Settings > Secrets and variables > Actions):
-#   variable DOCKERHUB_NAMESPACE   the Docker Hub organization: starwalkdatacentre
+#   variable DOCKERHUB_NAMESPACE   the Docker Hub namespace (user or organization)
 #   secret   DOCKERHUB_USERNAME    the Docker Hub user the token belongs to
-#   secret   DOCKERHUB_TOKEN       an access token with Read & Write on that org's repositories
+#   secret   DOCKERHUB_TOKEN       an access token with Read & Write on that namespace
 # Without them the Docker Hub steps are skipped and GHCR is published alone.
 
 on:

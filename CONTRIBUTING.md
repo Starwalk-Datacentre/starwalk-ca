@@ -114,9 +114,10 @@ A unit test fails while they are out of date.
    workflow and tag) and publishes the GitHub release.
 4. It then runs `.github/workflows/image.yml`, which builds the container image from
    those tarballs (after verifying them), and pushes it, signed, with an SBOM and
-   provenance, to `ghcr.io/starwalk-datacentre/starwalk-ca` and to Docker Hub as
-   `starwalkdatacentre/starwalk-ca`. To rebuild the image for a release that is already out, run the
-   `image` workflow by hand on `main` with that tag.
+   provenance, to `ghcr.io/starwalk-datacentre/starwalk-ca` (and to Docker Hub too, if
+   the optional Docker Hub settings in `image.yml` are ever added). To rebuild the
+   image for a release that is already out, run the `image` workflow by hand on
+   `main` with that tag.
 
 By contributing you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).
