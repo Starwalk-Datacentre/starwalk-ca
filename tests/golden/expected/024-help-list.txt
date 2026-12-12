@@ -1,0 +1,17 @@
+$ ca list --help
+[exit 0]
+── stdout
+
+Usage:
+  ca list [flags]
+
+  Overview of enrolled nodes, mTLS routes and certs (no network).
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

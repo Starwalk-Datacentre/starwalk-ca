@@ -1,0 +1,20 @@
+$ ca ha adopt --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha adopt [flags]
+
+  (internal) Become a standby: seal the passphrase, install the primary's forced-command key.
+
+Flags:
+  --pubkey <str>                     The primary's HA public key
+  --primary-addr <host>              The primary's address
+  --primary-port <port>              The primary's ssh port
+  --force                            Overwrite an existing CA (backed up first)
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

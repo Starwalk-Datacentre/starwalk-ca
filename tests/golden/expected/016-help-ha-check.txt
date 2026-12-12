@@ -1,0 +1,16 @@
+$ ca ha check --help
+[exit 0]
+── stdout
+
+Usage:
+  ca ha check [flags]
+
+  Standby: alert if the primary has gone quiet; promote only with HA_AUTO_PROMOTE=true.
+
+Flags:
+
+Global flags:
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

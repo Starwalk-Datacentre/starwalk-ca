@@ -1,0 +1,45 @@
+$ ca profile ls --json
+[exit 0]
+── stdout
+[
+  {
+    "name": "default",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/default.conf",
+    "override": false,
+    "lifetime": "7d",
+    "renew_before": "<N>h",
+    "key_type": "ec-p256",
+    "eku": "auto",
+    "description": "7-day certs, renew at <N>h left",
+    "lifetime_s": 604800,
+    "renew_before_s": 201600,
+    "san_patterns": []
+  },
+  {
+    "name": "long",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/long.conf",
+    "override": false,
+    "lifetime": "30d",
+    "renew_before": "10d",
+    "key_type": "ec-p256",
+    "eku": "auto",
+    "description": "30-day certs, renew at 10d left",
+    "lifetime_s": 2592000,
+    "renew_before_s": 864000,
+    "san_patterns": []
+  },
+  {
+    "name": "mtls-short",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/mtls-short.conf",
+    "override": false,
+    "lifetime": "<N>h",
+    "renew_before": "<N>h",
+    "key_type": "ec-p256",
+    "eku": "auto",
+    "description": "24-hour certs, renew at <N>h left",
+    "lifetime_s": 86400,
+    "renew_before_s": 28800,
+    "san_patterns": []
+  }
+]
+── stderr

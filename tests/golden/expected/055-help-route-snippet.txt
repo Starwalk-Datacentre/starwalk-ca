@@ -1,0 +1,27 @@
+$ ca route snippet --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route snippet [name] [flags]
+
+  Render the config each node of a route needs, or --install ca's part of it on the nodes.
+
+Flags:
+  --name <name>  (required)          Route name
+  --role <str>                       outreach | app (default: both)
+  --node <name>                      Only this member node
+  --install                          Write ca's part (TLS settings, the app pool) as include files on the nodes and reload; the node must allow it (allow_config = yes)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --dry-run                          Show what would change, change nothing
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  ca route snippet web --role app > /tmp/app.conf
+  ca route snippet web --node edge-2
+  ca route snippet web --install --dry-run
+
+── stderr

@@ -1,0 +1,18 @@
+$ ca route show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route show [name] [flags]
+
+  Show one route and the certs it issues.
+
+Flags:
+  --name <name>  (required)          Route name
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

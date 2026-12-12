@@ -1,0 +1,18 @@
+$ ca cert show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca cert show [id] [flags]
+
+  Show a cert: definition, profile, last renewal and the issued certificate.
+
+Flags:
+  --id <name>  (required)            Cert id
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

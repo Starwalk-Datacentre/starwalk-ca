@@ -1,0 +1,23 @@
+$ ca backup --help
+[exit 0]
+── stdout
+
+Usage:
+  ca backup [flags]
+
+  Write an encrypted, portable backup of the whole CA (run as root).
+
+Flags:
+  --output <str>  (required)         Archive to write ('-' for stdout)
+  --passphrase-file <str>            File with the backup passphrase (otherwise prompted twice)
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+Examples:
+  sudo ca backup --output /root/ca-<YYYYMMDD>.cabackup
+  sudo ca backup --output - --passphrase-file /root/backup.pass | ssh vault 'cat > ca.cabackup'
+
+── stderr

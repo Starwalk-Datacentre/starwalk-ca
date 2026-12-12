@@ -1,0 +1,18 @@
+$ ca template ls
+[exit 0]
+── stdout
+KIND      NAME        DESCRIPTION
+services  caddy       Caddy web server
+services  envoy       Envoy proxy
+services  generic     any service (reload given per service)
+services  haproxy     HAProxy load balancer
+services  nginx       nginx web server / reverse proxy
+services  postgres    PostgreSQL
+profiles  default     7-day certs, renew at <N>h left
+profiles  long        30-day certs, renew at 10d left
+profiles  mtls-short  24-hour certs, renew at <N>h left
+snippets  haproxy     roles: app,outreach
+snippets  nginx       roles: app.server.inc,app,outreach.http.inc,outreach.proxy.inc,outreach
+
+  * = local override in /etc/ca/templates
+── stderr

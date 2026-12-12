@@ -1,0 +1,17 @@
+$ ca template ls --help
+[exit 0]
+── stdout
+
+Usage:
+  ca template ls [flags]
+
+  List service templates, cert profiles and snippet sets.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

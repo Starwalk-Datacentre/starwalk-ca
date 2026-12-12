@@ -1,0 +1,10 @@
+$ ca profile ls
+[exit 0]
+── stdout
+NAME        LIFETIME  RENEW-BEFORE  KEY      EKU   DESCRIPTION
+default     7d        <N>h           ec-p256  auto  7-day certs, renew at <N>h left
+long        30d       10d           ec-p256  auto  30-day certs, renew at 10d left
+mtls-short  <N>h       <N>h            ec-p256  auto  24-hour certs, renew at <N>h left
+
+  * = local override in /etc/ca/templates (upgrades never touch it)
+── stderr

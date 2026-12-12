@@ -1,0 +1,15 @@
+$ ca template show services nginx
+[exit 0]
+── stdout
+  # /opt/starwalk-ca/releases/1.2.2/templates/services/nginx.conf
+  name             nginx
+  validate         nginx -t -q
+  reload           systemctl reload nginx
+  health           systemctl is-active --quiet nginx
+  format           separate
+  key_mode         0600
+  cert_mode        0644
+  description      nginx web server / reverse proxy
+  default_port     8443
+  include_dir      /etc/nginx/ca
+── stderr

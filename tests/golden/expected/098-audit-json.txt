@@ -1,0 +1,155 @@
+$ ca audit --json
+[exit 0]
+── stdout
+[
+  {
+    "ts": "<TS>",
+    "user": "root",
+    "via": "login",
+    "verb": "init",
+    "args": [
+      "--answers",
+      "/root/init.answers",
+      "--yes"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "node add",
+    "args": [
+      "node1",
+      "--ip",
+      "172.30.0.11",
+      "--port",
+      "2222",
+      "--user",
+      "bootstrap-<ID>",
+      "--pass-file",
+      "/dev/fd/10",
+      "--host-key-fp",
+      "SHA256:<FP>"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "node add",
+    "args": [
+      "node2",
+      "--ip",
+      "172.30.0.12",
+      "--port",
+      "2222",
+      "--user",
+      "bootstrap-<ID>",
+      "--pass-file",
+      "/dev/fd/10",
+      "--yes"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "service add",
+    "args": [
+      "nginx",
+      "--node",
+      "node1",
+      "-q"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "service add",
+    "args": [
+      "nginx",
+      "--node",
+      "node2",
+      "-q"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "cert add",
+    "args": [
+      "api-tls",
+      "--node",
+      "node2",
+      "--service",
+      "nginx",
+      "--type",
+      "server",
+      "--san",
+      "api.golden.test",
+      "--san",
+      "172.30.0.12",
+      "-q"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "route add",
+    "args": [
+      "web",
+      "--domain",
+      "web.golden.test",
+      "--outreach",
+      "node1",
+      "--app",
+      "node2",
+      "--app-ip",
+      "172.30.0.12",
+      "-q"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>"
+  },
+  {
+    "ts": "<TS>",
+    "user": "ca",
+    "via": "login",
+    "verb": "renew",
+    "args": [
+      "--all",
+      "-q"
+    ],
+    "exit": 0,
+    "result": "ok",
+    "version":"<VERSION>",
+    "detail": {
+      "renewed": 3,
+      "failed": 0,
+      "halted": 0
+    }
+  }
+]
+── stderr

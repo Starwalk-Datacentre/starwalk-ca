@@ -1,0 +1,22 @@
+$ ca status --live
+[exit 0]
+── stdout
+
+  CA status — <DATETIME>   (live: nodes were asked just now)
+
+  CERTS
+    ID                        NODE/SERVICE  STATUS  LEFT  EXPIRES               RENEWED
+    outreach_web.golden.test  node1/nginx   ✓ ok    <N>h  <TS>  <TS>
+    app_web                   node2/nginx   ✓ ok    <N>h  <TS>  <TS>
+    api-tls                   node2/nginx   ✓ ok    <N>h  <TS>  <TS>
+
+  NODES
+    NAME   ADDRESS         AGENT           STATE        NOTE
+    node1  172.30.0.11:22  <AGENT>  ✓ reachable  clock <SKEW>s
+    node2  172.30.0.12:22  <AGENT>  ✓ reachable  clock <SKEW>s
+
+  DRIFT   none — every node holds what was issued
+
+  3 cert(s): 3 ok   ·   2 node(s): 2 reachable, 0 unreachable, 0 unchecked   ·   drift: 0 critical, 0 warning
+
+── stderr

@@ -1,0 +1,7 @@
+$ ca node ls
+[exit 0]
+── stdout
+NAME   IP           SSH  DISTRO  AGENT           SERVICES  ROUTES  CERTS  ENROLLED
+node1  172.30.0.11  22   debian  <AGENT>  nginx     1       1      <TS>
+node2  172.30.0.12  22   debian  <AGENT>  nginx     1       2      <TS>
+── stderr

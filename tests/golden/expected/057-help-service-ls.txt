@@ -1,0 +1,18 @@
+$ ca service ls --help
+[exit 0]
+── stdout
+
+Usage:
+  ca service ls [flags]
+
+  List services with their template and the commands renew will run.
+
+Flags:
+  --node <name>                      Only this node
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

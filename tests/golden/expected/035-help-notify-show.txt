@@ -1,0 +1,17 @@
+$ ca notify show --help
+[exit 0]
+── stdout
+
+Usage:
+  ca notify show [flags]
+
+  Show where notifications go.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

@@ -1,0 +1,17 @@
+$ ca route ls --help
+[exit 0]
+── stdout
+
+Usage:
+  ca route ls [flags]
+
+  List mTLS routes.
+
+Flags:
+
+Global flags:
+  --json                             Machine-readable output on stdout
+  --quiet, -q                        Only print warnings and errors
+  --no-color                         Disable colored output
+
+── stderr

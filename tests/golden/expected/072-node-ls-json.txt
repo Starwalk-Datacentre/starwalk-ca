@@ -1,0 +1,50 @@
+$ ca node ls --json
+[exit 0]
+── stdout
+[
+  {
+    "name": "node1",
+    "ip": "172.30.0.11",
+    "ssh_port": 22,
+    "cert_user": "cert",
+    "key": "/var/lib/ca/keys/node1_ed25519",
+    "fingerprint": "SHA256:<FP>",
+    "host_key_fp": "SHA256:<FP> SHA256:<FP> SHA256:<FP>",
+    "distro_family": "debian",
+    "agent": "<AGENT>",
+    "services": [
+      {
+        "name": "nginx",
+        "template": "nginx"
+      }
+    ],
+    "enrolled_at": "<TS>",
+    "status": "enrolled",
+    "routes": [
+      "web"
+    ]
+  },
+  {
+    "name": "node2",
+    "ip": "172.30.0.12",
+    "ssh_port": 22,
+    "cert_user": "cert",
+    "key": "/var/lib/ca/keys/node2_ed25519",
+    "fingerprint": "SHA256:<FP>",
+    "host_key_fp": "SHA256:<FP> SHA256:<FP> SHA256:<FP>",
+    "distro_family": "debian",
+    "agent": "<AGENT>",
+    "services": [
+      {
+        "name": "nginx",
+        "template": "nginx"
+      }
+    ],
+    "enrolled_at": "<TS>",
+    "status": "enrolled",
+    "routes": [
+      "web"
+    ]
+  }
+]
+── stderr

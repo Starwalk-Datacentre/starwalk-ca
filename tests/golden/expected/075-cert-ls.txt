@@ -1,0 +1,8 @@
+$ ca cert ls
+[exit 0]
+── stdout
+ID                        NODE   SERVICE  TYPE    PROFILE  ROUTE  GROUP  RENEWED               EXPIRES
+outreach_web.golden.test  node1  nginx    client  default  web    -      <TS>  <TS>
+app_web                   node2  nginx    server  default  web    -      <TS>  <TS>
+api-tls                   node2  nginx    server  default  -      -      <TS>  <TS>
+── stderr

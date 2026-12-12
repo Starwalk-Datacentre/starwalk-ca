@@ -1,0 +1,83 @@
+$ ca template ls --json
+[exit 0]
+── stdout
+[
+  {
+    "kind": "services",
+    "name": "caddy",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/caddy.conf",
+    "override": false,
+    "description": "Caddy web server"
+  },
+  {
+    "kind": "services",
+    "name": "envoy",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/envoy.conf",
+    "override": false,
+    "description": "Envoy proxy"
+  },
+  {
+    "kind": "services",
+    "name": "generic",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/generic.conf",
+    "override": false,
+    "description": "any service (reload given per service)"
+  },
+  {
+    "kind": "services",
+    "name": "haproxy",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/haproxy.conf",
+    "override": false,
+    "description": "HAProxy load balancer"
+  },
+  {
+    "kind": "services",
+    "name": "nginx",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/nginx.conf",
+    "override": false,
+    "description": "nginx web server / reverse proxy"
+  },
+  {
+    "kind": "services",
+    "name": "postgres",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/services/postgres.conf",
+    "override": false,
+    "description": "PostgreSQL"
+  },
+  {
+    "kind": "profiles",
+    "name": "default",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/default.conf",
+    "override": false,
+    "description": "7-day certs, renew at <N>h left"
+  },
+  {
+    "kind": "profiles",
+    "name": "long",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/long.conf",
+    "override": false,
+    "description": "30-day certs, renew at 10d left"
+  },
+  {
+    "kind": "profiles",
+    "name": "mtls-short",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/profiles/mtls-short.conf",
+    "override": false,
+    "description": "24-hour certs, renew at <N>h left"
+  },
+  {
+    "kind": "snippets",
+    "name": "haproxy",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/snippets/haproxy",
+    "override": false,
+    "description": "roles: app,outreach"
+  },
+  {
+    "kind": "snippets",
+    "name": "nginx",
+    "path": "/opt/starwalk-ca/releases/1.2.2/templates/snippets/nginx",
+    "override": false,
+    "description": "roles: app.server.inc,app,outreach.http.inc,outreach.proxy.inc,outreach"
+  }
+]
+── stderr

@@ -1,0 +1,26 @@
+$ ca pki status --json
+[exit 0]
+── stdout
+{
+  "signing": "intermediate",
+  "root": {
+    "file": "/var/lib/ca/pki/certs/root_ca.crt",
+    "subject": "O=Golden CA, CN=Golden CA Root CA",
+    "not_after": "<DATE>",
+    "fingerprint": "<FP-HEX>",
+    "days_left":<N>
+  },
+  "intermediate": {
+    "file": "/var/lib/ca/pki/certs/intermediate_ca.crt",
+    "subject": "O=Golden CA, CN=Golden CA Intermediate CA",
+    "not_after": "<DATE>",
+    "fingerprint": "<FP-HEX>",
+    "days_left":<N>
+  },
+  "root_key_online": true,
+  "trust_bundle_certs": 1,
+  "certs_by_signer": {
+    "intermediate": 3
+  }
+}
+── stderr

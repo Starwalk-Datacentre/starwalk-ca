@@ -1,0 +1,6 @@
+$ ca frobnicate
+[exit 64]
+── stdout
+── stderr
+[✗] Unknown command: frobnicate
+    Run 'ca help' for usage

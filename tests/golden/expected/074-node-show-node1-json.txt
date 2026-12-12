@@ -1,0 +1,88 @@
+$ ca node show node1 --json
+[exit 0]
+── stdout
+{
+  "name": "node1",
+  "ip": "172.30.0.11",
+  "ssh_port": 22,
+  "cert_user": "cert",
+  "key": "/var/lib/ca/keys/node1_ed25519",
+  "fingerprint": "SHA256:<FP>",
+  "host_key_fp": "SHA256:<FP> SHA256:<FP> SHA256:<FP>",
+  "distro_family": "debian",
+  "agent": "<AGENT>",
+  "services": [
+    {
+      "name": "nginx",
+      "template": "nginx"
+    }
+  ],
+  "enrolled_at": "<TS>",
+  "status": "enrolled",
+  "routes": [
+    {
+      "name": "web",
+      "domain": "web.golden.test",
+      "outreach_node": "node1",
+      "app_node": "node2",
+      "app_ip": "172.30.0.12",
+      "app_port": 8443,
+      "app_cert_name": "app_web",
+      "outreach_cert": "outreach_web.golden.test",
+      "outreach_members": [
+        {
+          "node": "node1",
+          "cert": "outreach_web.golden.test"
+        }
+      ],
+      "app_members": [
+        {
+          "node": "node2",
+          "cert": "app_web",
+          "ip": "172.30.0.12"
+        }
+      ],
+      "service": "nginx",
+      "profile": "default",
+      "created_at": "<TS>"
+    }
+  ],
+  "certs": [
+    {
+      "id": "outreach_web.golden.test",
+      "node": "node1",
+      "type": "client",
+      "cn": "web.golden.test",
+      "role": "outreach",
+      "sans": [
+        "web.golden.test",
+        "172.30.0.11"
+      ],
+      "service": "nginx",
+      "profile": "default",
+      "enabled": true,
+      "route": "web",
+      "group": null,
+      "state": {
+        "serial": "<SERIAL>",
+        "not_before": "<TS>",
+        "not_after": "<TS>",
+        "sha256": "<FP-HEX>",
+        "node": "node1",
+        "service": "nginx",
+        "profile": "default",
+        "signed_by": "intermediate",
+        "last_attempt": "<TS>",
+        "last_success": "<TS>",
+        "last_error": null,
+        "failures": 0
+      }
+    }
+  ],
+  "pinned_host_keys": [
+    "SHA256:<FP>",
+    "SHA256:<FP>",
+    "SHA256:<FP>"
+  ]
+}
+── stderr

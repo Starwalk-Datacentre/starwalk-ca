@@ -1,0 +1,8 @@
+$ ca trust show
+[exit 0]
+── stdout
+  /var/lib/ca/pki/certs/root_ca.crt — 1 certificate(s)
+    O=Golden CA, CN=Golden CA Root CA
+      sha256 <FP-HEX>
+      expires <DATE>
+── stderr
