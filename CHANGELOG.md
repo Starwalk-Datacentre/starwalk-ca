@@ -3,7 +3,7 @@
 ## Unreleased
 
 - New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
-  `ghcr.io/starwalk-datacentre/starwalk-ca` (and Docker Hub once it is set up). They are built from
+  `ghcr.io/starwalk-datacentre/starwalk-ca` and on Docker Hub as `starwalkdatacentre/starwalk-ca`. They are built from
   the signed release tarballs, so the `ca` inside is the released binary, and each one is signed
   with cosign and carries an SBOM and build provenance (`.github/workflows/image.yml`).
 - `docker-compose.yml` now pulls the published image (pinned to `2.0.0`) instead of building from

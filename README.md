@@ -269,7 +269,7 @@ often it runs. `docker-compose.yml` lists the other settings.
 
 | | |
 |---|---|
-| **Image** | `ghcr.io/starwalk-datacentre/starwalk-ca` |
+| **Image** | `ghcr.io/starwalk-datacentre/starwalk-ca`, also on Docker Hub as `starwalkdatacentre/starwalk-ca` |
 | **Tags** | `2.0.0` (one release, used in `docker-compose.yml`), `2.0` (newest 2.0.x), `2` and `latest` |
 | **Platforms** | `linux/amd64`, `linux/arm64` |
 | **Contents** | The `ca` binary from the signed release tarball, on Alpine, running as uid 1000 |
