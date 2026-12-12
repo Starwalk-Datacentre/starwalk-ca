@@ -2,15 +2,27 @@
 
 ## Reporting a vulnerability
 
-Please report security problems **privately**, not in a public issue: use
-**"Report a vulnerability"** under this repository's *Security* tab (GitHub private
-vulnerability reporting). If that is not available to you, open an issue that asks for a
-private contact, without details.
+Please report security problems **privately**, never in a public issue, discussion or
+pull request. Either route reaches the maintainers:
+
+- **GitHub:** "Report a vulnerability" under this repository's *Security* tab (private
+  vulnerability reporting).
+- **Email:** [security@starwalk.tech](mailto:security@starwalk.tech).
 
 Include what you can: the version (`ca version`), the affected command or file, how to
-reproduce it, and the impact you expect. We aim to acknowledge a report within a few
-working days, agree on a fix and a disclosure date with you, and credit you in the
-release notes unless you would rather not be named.
+reproduce it, and the impact you expect.
+
+What you can expect from us:
+
+| Step | Within |
+|---|---|
+| First reply to your report | 48 hours |
+| Fix released for a critical issue | 7 days |
+
+Every fix for a reported vulnerability ships with a GitHub security advisory that
+describes the issue, the affected versions and the fixed version. We agree on a
+disclosure date with you and credit you in the advisory and the release notes, unless
+you would rather not be named.
 
 ## Supported versions
 

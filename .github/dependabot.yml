@@ -1,10 +1,36 @@
-# Keeps the GitHub Actions used by CI and the release workflow current.
+# Dependabot: security fixes and routine updates for everything StarWalk CA is built from.
+# Every crate ends up inside a binary that holds a CA key or runs as root on a node, so
+# update PRs go through the same CI as any other change (cargo deny, cargo audit, tests).
 version: 2
 updates:
+  # GitHub Actions used by CI and the release workflow. Actions are pinned to a commit
+  # SHA with the version in a comment; Dependabot updates both.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
     groups:
       actions:
+        patterns: ["*"]
+
+  # Rust crates (Cargo.lock at the workspace root).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # minor and patch releases together, one PR a week; major versions stay separate
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Base images for the published Docker image and the package build image.
+  - package-ecosystem: docker
+    directories:
+      - /packaging/docker
+      - /packaging/build
+    schedule:
+      interval: monthly
+    groups:
+      base-images:
         patterns: ["*"]
