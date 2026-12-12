@@ -402,7 +402,7 @@ a tarball upgrade.
 | **Monitoring** | Drift detection, webhook and mail alerts, Prometheus metrics, an audit log |
 | **High availability** | An optional [standby control plane](docs/ha.md) that can take over (one active, one standby) |
 | **Limits on signing** | Restrict which names the CA may sign with `san_patterns` |
-| **Verified releases** | Checksums, signed with sigstore |
+| **Verified releases** | Signed with sigstore. From 2.0.1, every tarball also has SLSA build provenance and an SBOM. [How to verify](docs/verifying-releases.md) |
 
 ### Known limits
 

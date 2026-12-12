@@ -111,5 +111,13 @@ A unit test fails while they are out of date.
    `SHA256SUMS`, signs it with sigstore (keyless, tied to that workflow and tag) and
    publishes the GitHub release.
 
+   For 2.0.0 and later (the Rust build), `release.yml` calls `.github/workflows/release-build.yml`,
+   which builds the tarballs and their SBOMs and signs SLSA provenance for them in a job that runs
+   no project code. `release.yml` then signs `SHA256SUMS` and each tarball, runs every check in
+   `docs/verifying-releases.md` against the result, and only then publishes. Keep `SHA256SUMS`
+   signed in `release.yml`: `get.sh` and `ca upgrade` check that workflow's identity.
+
+   Sign release tags (`git tag -s v<version>`), so the tag itself shows as verified on GitHub.
+
 By contributing you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).
