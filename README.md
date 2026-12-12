@@ -21,16 +21,40 @@ reloads the services that use them, and keeps renewing them.
 - **Failed renewals roll back.** If the service rejects the new files, or is unhealthy after the reload, the old ones come back.
 - **mTLS in one command.** Both ends of a reverse proxy → app connection get matching certificates.
 
-> [!IMPORTANT]
-> **StarWalk CA 2.0 is a rewrite in Rust and is in beta.** `ca` is now one static binary with the same
-> commands, files, node protocol, `--json` output and exit codes as 1.2.x. The current build is
-> [2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1), published
-> as a GitHub pre-release. The stable release is still **1.2.2**, and that is what `get.sh` installs
-> when you give it no version. This README describes 2.0. Anything that behaves differently from 1.2.2
-> is a bug: please [report it](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose).
->
-> Running 1.2.x already? See [upgrading from 1.2.x](#upgrading-from-12x). Still on CA-Control-Plane
-> (1.1.x)? See [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+> [!NOTE]
+> **2.0 is a rewrite in Rust, now in beta** ([2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1)).
+> It keeps the commands, files, node protocol, `--json` output and exit codes of 1.2.x. The stable
+> release is still **1.2.2**. This README describes 2.0; see [versions](#versions) for what that means
+> for you.
+
+## What it looks like
+
+Four commands take you from nothing to a renewing certificate:
+
+```sh
+sudo ca init --name "Example CA"
+sudo ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
+sudo ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
+sudo ca status
+```
+
+This is `ca status` on a lab control plane with two servers. web-1 has its own TLS certificate, and an
+[mTLS route](#mtls-between-a-proxy-and-an-app) joins edge-1 (the proxy) to web-1 (the app):
+
+```text
+  CERTS
+    ID                        NODE/SERVICE  STATUS  LEFT  EXPIRES               RENEWED
+    outreach_web.example.com  edge-1/nginx  ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
+    app_web                   web-1/nginx   ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
+    web-1-tls                 web-1/nginx   ✓ ok    167h  2026-12-19T07:36:37Z  2026-12-12T07:36:38Z
+
+  NODES
+    NAME    ADDRESS         AGENT                  STATE        NOTE
+    web-1   10.0.0.20:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
+    edge-1  10.0.0.22:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
+```
+
+A timer checks every 15 minutes and renews each certificate before it expires.
 
 ## Is it for you?
 
@@ -301,6 +325,18 @@ sudo ca route snippet web        # print the nginx config for each end
 Paste each snippet on its server and reload nginx. `--outreach` is the proxy side. Repeat
 `--outreach` or `--app` for several servers, and add `--service haproxy` for HAProxy.
 
+## Versions
+
+| Version | Status | Install |
+|---|---|---|
+| [2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1) | Beta. The Rust rewrite, one static binary | `sudo bash get.sh 2.0.0-beta.1` (tarballs only, no packages yet) |
+| [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Stable. The Bash version | `sudo bash get.sh`, or the `.deb` / `.rpm` |
+
+2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
+[report it](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose). Both are supported, see the
+[security policy](SECURITY.md#supported-versions). Still on CA-Control-Plane (1.1.x)? See
+[upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+
 ## Upgrading from 1.2.x
 
 Your CA, its files and your nodes stay as they are. Install 2.0 over the existing install:
@@ -376,6 +412,28 @@ a tarball upgrade.
 - **No HSM or TPM.** The CA keys are files on the control plane, encrypted with your passphrase.
 - **Linux only.** CI tests Debian, Rocky and Arch nodes. The node installer also accepts Ubuntu, RHEL, Alma, CentOS, Fedora, Amazon Linux and Alpine.
 - **Protect the control plane.** Root on that machine can use the CA. See the [security model](docs/security.md).
+
+## FAQ
+
+**Is it ready for production?** 1.2.2 is the stable release. 2.0 is a beta: try it in a lab or next
+to 1.2.2 first, and keep a `--format legacy` backup so you can roll back. Before you rely on either,
+read the [known limits](#known-limits) and the [security model](docs/security.md).
+
+**Why push over SSH instead of ACME?** Your servers need nothing listening and no client running
+all the time, and you already manage SSH to them. The cost is that the control plane must be able to
+reach every server, so it does not suit machines it cannot connect to.
+
+**How is it different from step-ca, cert-manager or mkcert?** step-ca is an online CA that clients
+call, often over ACME. cert-manager manages certificates inside Kubernetes. mkcert makes certificates
+for local development. StarWalk CA puts certificates on Linux servers you already reach over SSH, then
+installs, reloads, checks and renews them for you.
+
+**What happens if the control plane is down?** Certificates already installed keep working until
+they expire. With the default profile they renew when 56 hours are left, so that is how long you have
+to bring the control plane back before anything lapses. An optional [standby](docs/ha.md) can take over.
+
+**What if a renewal breaks a service?** The node puts the old certificate and key back and reloads
+again. `ca status` shows the failure, and so do [alerts](docs/configuration.md#notifications) if you set them up.
 
 ## Documentation
 
