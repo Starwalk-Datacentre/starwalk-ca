@@ -3,6 +3,11 @@
 # of the same scenario (times, keys, serials, versions) with fixed placeholders.
 # Whitespace is kept: alignment is part of the human-readable contract, so values
 # that change width are replaced by placeholders of their own.
+#
+# Hex patterns (fingerprints, serials) run before any date/timestamp pattern: a
+# serial that happens to start with enough plain digits (any hex digit has a
+# 10-in-16 chance of being 0-9) can otherwise match a date-shaped pattern
+# first, consuming a prefix of it and leaving the rest unmatched.
 
 LC_ALL=C sed -E \
   -e 's/\x1b\[[0-9;]*m//g' \
@@ -10,15 +15,15 @@ LC_ALL=C sed -E \
   -e 's/"version": ?"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?"/"version":"<VERSION>"/g' \
   -e 's/version="[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?"/version="<VERSION>"/g' \
   -e 's/[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{8}/<AGENT>/g' \
+  -e 's/SHA256:[A-Za-z0-9+\/]{43}=?/SHA256:<FP>/g' \
+  -e 's/([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}/<FP-HEX>/g' \
+  -e 's/\b[0-9a-f]{64}\b/<HEX64>/g' \
+  -e 's/\b[0-9A-Fa-f]{20,40}\b/<SERIAL>/g' \
   -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})/<TS>/g' \
   -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?( UTC)?/<DATETIME>/g' \
   -e 's/[0-9]{4}-?[0-9]{2}-?[0-9]{2}T?[0-9]{6}Z?/<STAMP>/g' \
   -e 's/[0-9]{2}:[0-9]{2}(:[0-9]{2})? UTC/<TIME> UTC/g' \
   -e 's/[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4} GMT/<DATE>/g' \
-  -e 's/SHA256:[A-Za-z0-9+\/]{43}=?/SHA256:<FP>/g' \
-  -e 's/([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}/<FP-HEX>/g' \
-  -e 's/\b[0-9a-f]{64}\b/<HEX64>/g' \
-  -e 's/\b[0-9A-Fa-f]{20,40}\b/<SERIAL>/g' \
   -e 's/bootstrap-[0-9a-f]{8}/bootstrap-<ID>/g' \
   -e 's/AAAA[A-Za-z0-9+\/]{40,}={0,2}/<PUBKEY>/g' \
   -e 's/\b(1[6-9]|2[0-9])[0-9]{8}(\.[0-9]+)?\b/<EPOCH>/g' \
