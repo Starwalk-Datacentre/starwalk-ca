@@ -200,3 +200,21 @@ jobs:
           flags=(--title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"
+
+  # The official container image (ghcr.io, and Docker Hub when it is set up), built from
+  # the release just published: image.yml downloads its tarballs, verifies them like
+  # get.sh does, and pushes signed multi-arch images. Rust releases only, since a 1.x
+  # release has no per-architecture binary to put in an image.
+  image:
+    needs: [which, release-rust]
+    if: needs.which.outputs.is_rust == 'true'
+    permissions:
+      contents: read     # download the release assets
+      packages: write    # push to ghcr.io
+      id-token: write    # keyless cosign signature
+    uses: ./.github/workflows/image.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

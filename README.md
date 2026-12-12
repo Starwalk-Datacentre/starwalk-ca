@@ -6,7 +6,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/ci.yml?branch=main&label=CI)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml) [![Rust](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/rust.yml?branch=main&label=rust)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/rust.yml) [![Release](https://img.shields.io/github/v/release/Starwalk-Datacentre/starwalk-ca?include_prereleases&label=release&color=22c55e)](https://github.com/Starwalk-Datacentre/starwalk-ca/releases) [![License](https://img.shields.io/github/license/Starwalk-Datacentre/starwalk-ca?label=license&color=22c55e)](LICENSE)
 
-[Quick start](#quick-start) · [Docker](#try-it-with-docker-compose) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
+[Quick start](#quick-start) · [First certificate](#your-first-certificate) · [Production](#running-it-in-production) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
 <br>
 
@@ -28,35 +28,6 @@ reloads the services that use them, and keeps renewing them.
 > stable release. It keeps the commands, files, node protocol, `--json` output and exit codes of 1.2.x.
 > Coming from 1.2.x? See [upgrading](#upgrading-from-12x).
 
-## What it looks like
-
-Four commands take you from nothing to a renewing certificate:
-
-```sh
-sudo ca init --name "Example CA"
-sudo ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
-sudo ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
-sudo ca status
-```
-
-This is `ca status` on a lab control plane with two servers. web-1 has its own TLS certificate, and an
-[mTLS route](#mtls-between-a-proxy-and-an-app) joins edge-1 (the proxy) to web-1 (the app):
-
-```text
-  CERTS
-    ID                        NODE/SERVICE  STATUS  LEFT  EXPIRES               RENEWED
-    outreach_web.example.com  edge-1/nginx  ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
-    app_web                   web-1/nginx   ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
-    web-1-tls                 web-1/nginx   ✓ ok    167h  2026-12-19T07:36:37Z  2026-12-12T07:36:38Z
-
-  NODES
-    NAME    ADDRESS         AGENT                  STATE        NOTE
-    web-1   10.0.0.20:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
-    edge-1  10.0.0.22:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
-```
-
-A timer checks every 15 minutes and renews each certificate before it expires.
-
 ## Is it for you?
 
 | A good fit | Look elsewhere |
@@ -65,114 +36,96 @@ A timer checks every 15 minutes and renews each certificate before it expires.
 | Internal TLS, or mTLS between a proxy and its apps | Kubernetes workloads: use cert-manager |
 | A small team that wants little to maintain | You need ACME, CRL or OCSP: not supported |
 
-## How it works
-
-```mermaid
-flowchart TB
-  CP["<b>Control plane</b><br/>ca + your CA<br/>checks every 15 minutes"]
-  P["<b>Proxy server</b><br/>nginx or HAProxy"]
-  A["<b>App server</b><br/>nginx, PostgreSQL, …"]
-  CP -- "SSH, one allowed command" --> P
-  CP -- "SSH, one allowed command" --> A
-  P -- "mTLS" --> A
-```
-
-For each certificate that is due, the server makes a new key and sends a signing request. The control
-plane signs it. The server checks the result, installs it, tests the service's configuration, reloads
-and health-checks it. If any step fails, the old files come back.
-
-## Ways to run it
-
-| | Use it for | Start here |
-|---|---|---|
-| **Install script** | Production, and the normal way to evaluate it | [Quick start](#quick-start) |
-| **Docker Compose** | Trying it out on a laptop or in a lab | [Try it with Docker Compose](#try-it-with-docker-compose) |
-| **The binary directly** | Looking at the CLI, or building it yourself | [Run the binary directly](#run-the-binary-directly) |
-
-Run production natively, not in a container. The control plane holds your CA keys and the passphrase
-that unlocks them. A native install keeps them under a dedicated `ca` user, seals the passphrase
-with `systemd-creds` where the host supports it, and renews from a systemd timer.
-
 ## Quick start
 
-You will put a certificate on one nginx server. Allow about ten minutes.
+Try the CA in about a minute. All you need is Docker.
 
-**You need two Linux machines:**
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/docker-compose.yml
+docker compose run --rm ca init --name "My CA"     # create your CA
+docker compose up -d                               # start automatic renewal
+docker compose run --rm ca pki status              # your new root and intermediate
+```
 
-| Machine | Needs |
-|---|---|
-| **Control plane** | x86_64 or aarch64, systemd, and Debian, Ubuntu, RHEL, Rocky, Alma, Fedora or Arch |
-| **Server** (here `10.0.0.20`) | nginx running, SSH on port 22, and sudo. Port 2222 must be reachable from the control plane for a few minutes |
+`init` asks for a passphrase of at least 12 characters. Keep a copy somewhere safe.
 
-Run every command **on the control plane** unless it says otherwise.
+To type plain `ca` from now on, set this alias in the same folder:
 
-### 1. Install
+```sh
+alias ca='docker compose run --rm ca'
+ca status
+ca doctor
+```
+
+Next, [put a certificate on a server](#your-first-certificate).
+
+### Or install it on a host
+
+This is how you run it for real. It needs one Linux machine with systemd: x86_64 or aarch64, and
+Debian, Ubuntu, RHEL, Rocky, Alma, Fedora or Arch.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
 less get.sh                       # read it first
-sudo bash get.sh                  # the latest stable release, 2.0.0
+sudo bash get.sh                  # installs the latest release, 2.0.0
+sudo ca init --name "My CA"       # create your CA and turn on the renewal timer
 ```
 
 `get.sh` checks the download against the release's `SHA256SUMS` (and its sigstore signature, when
-`cosign` is installed) before anything runs. The installer then sets up the `ca` user, the
-directories and the systemd units. It never creates or changes a CA, and is safe to run again.
+`cosign` is installed) before anything runs. On Rocky or Alma, run `sudo dnf install epel-release`
+first. More in [Running it in production](#running-it-in-production).
 
-The 2.0.0 installer still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
-`step` and `gum` command line tools from pinned, checksum checked downloads), and stops if `step`
-cannot be installed. The 2.0 binary uses none of them. On Rocky or Alma, first run
-`sudo dnf install epel-release`; on RHEL, [enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/).
+## Your first certificate
 
-### 2. Create your CA
+You will put a certificate on one nginx server, here `10.0.0.20`. Allow about ten minutes.
 
-```sh
-sudo ca init --name "Example CA"
-```
+The server needs nginx running, sudo, and SSH. The CA machine must reach it on port 22, and on port
+2222 for the few minutes that enrolling takes.
 
-Choose a passphrase of at least 12 characters when asked, and store a copy somewhere safe and offline.
-`ca init` also turns on the renewal timer. For an unattended setup, add `--passphrase-file <file> --yes`.
+Run each command on the CA machine (the control plane) unless it says otherwise. On a native install, put `sudo` in front
+of each `ca` command. With Docker, use the `ca` alias from the [quick start](#quick-start).
 
-### 3. Prepare the server
+### 1. Prepare the server
 
-Copy the node installer to the server and run it there:
+Copy the node installer to the server, then run it there:
 
 ```sh
-scp "$(dirname "$(readlink -f "$(command -v ca)")")/node/install.sh" you@10.0.0.20:ca-node-install.sh
+# Native install
+scp /opt/starwalk-ca/current/node/install.sh you@10.0.0.20:ca-node-install.sh
+
+# Docker
+docker compose cp ca:/opt/starwalk-ca/current/node/install.sh ca-node-install.sh
+scp ca-node-install.sh you@10.0.0.20:
+
+# Then, either way
 ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
 ```
 
-It prints a temporary **user**, a **password** and the server's **host key** fingerprints. They are
-valid for 15 minutes. Your normal SSH setup is not changed.
+It prints a temporary **user**, a **password** and the server's **host key** fingerprints, valid for
+15 minutes. Your normal SSH setup is not changed.
 
-### 4. Enroll it
-
-Use the user name you were given. `ca` asks for the password (or reads it from `--pass-file`), then
-shows host key fingerprints: check that they match the ones the server printed before you answer `y`.
+### 2. Enroll it
 
 ```sh
-sudo ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
+ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
 ```
 
-This installs the 2.0 agent on the server and closes the temporary port.
+Use the user name the server printed. `ca` asks for the password, then shows the host key
+fingerprints: answer `y` only if they match. This installs the agent on the server and closes port 2222.
 
-### 5. Issue a certificate
+### 3. Issue a certificate
 
 ```sh
-sudo ca service add nginx --node web-1
-sudo ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
-sudo ca renew --cert web-1-tls
+ca service add nginx --node web-1
+ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
+ca renew --cert web-1-tls
 ```
 
-The files are now on the server: `/etc/certs/web-1-tls.crt` and `/etc/certs/web-1-tls.key`.
+The server now has `/etc/certs/web-1-tls.crt` and `/etc/certs/web-1-tls.key`.
 
-### 6. Use it
+### 4. Use it in nginx
 
-**On the server**, create `/etc/nginx/conf.d/web-1.conf`.
-
-> On Arch, nginx does not read that folder by default. First run `sudo mkdir -p /etc/nginx/conf.d`, then
-> add `include /etc/nginx/conf.d/*.conf;` inside the `http {` block of `/etc/nginx/nginx.conf`.
-
-The file:
+**On the server**, create `/etc/nginx/conf.d/web-1.conf`:
 
 ```nginx
 server {
@@ -190,19 +143,73 @@ server {
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-### 7. Check it
+On Arch, nginx does not read `conf.d` by default: create the folder and add
+`include /etc/nginx/conf.d/*.conf;` inside the `http {` block of `/etc/nginx/nginx.conf` first.
+
+### 5. Check it
+
+Copy your CA's root certificate out, then call the server with it:
 
 ```sh
-sudo curl --cacert /var/lib/ca/pki/certs/root_ca.crt \
-  --resolve web-1.internal:443:10.0.0.20 https://web-1.internal/
-sudo ca status --live
+sudo cat /var/lib/ca/pki/certs/root_ca.crt > root_ca.crt                    # native install
+docker compose exec -T ca cat /data/pki/certs/root_ca.crt > root_ca.crt     # Docker
+
+curl --cacert root_ca.crt --resolve web-1.internal:443:10.0.0.20 https://web-1.internal/
+ca status --live
 ```
 
-You should see `hello from web-1`. That's it: a timer now checks every 15 minutes and renews whatever
-is due. Other machines that connect need to trust your CA, so give them
-`/var/lib/ca/pki/certs/root_ca.crt`. It is public and safe to share.
+You should see `hello from web-1`. From now on the certificate renews by itself before it expires.
+Any machine that connects to your servers needs to trust `root_ca.crt`. It is public and safe to share.
 
-Something failed? Run `sudo ca doctor`, then see [Troubleshooting](docs/troubleshooting.md).
+Something failed? Run `ca doctor`, then see [Troubleshooting](docs/troubleshooting.md).
+
+## How it works
+
+```mermaid
+flowchart TB
+  CP["<b>Control plane</b><br/>ca + your CA<br/>checks every 15 minutes"]
+  P["<b>Proxy server</b><br/>nginx or HAProxy"]
+  A["<b>App server</b><br/>nginx, PostgreSQL, …"]
+  CP -- "SSH, one allowed command" --> P
+  CP -- "SSH, one allowed command" --> A
+  P -- "mTLS" --> A
+```
+
+For each certificate that is due, the server makes a new key and sends a signing request. The control
+plane signs it. The server checks the result, installs it, tests the service's configuration, reloads
+and health-checks it. If any step fails, the old files come back.
+
+This is `ca status` on a lab control plane with two servers. web-1 has its own TLS certificate, and an
+[mTLS route](#mtls-between-a-proxy-and-an-app) joins edge-1 (the proxy) to web-1 (the app):
+
+```text
+  CERTS
+    ID                        NODE/SERVICE  STATUS  LEFT  EXPIRES               RENEWED
+    outreach_web.example.com  edge-1/nginx  ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
+    app_web                   web-1/nginx   ✓ ok    167h  2026-12-19T07:41:20Z  2026-12-12T07:41:21Z
+    web-1-tls                 web-1/nginx   ✓ ok    167h  2026-12-19T07:36:37Z  2026-12-12T07:36:38Z
+
+  NODES
+    NAME    ADDRESS         AGENT                  STATE        NOTE
+    web-1   10.0.0.20:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
+    edge-1  10.0.0.22:22    2.0.0-beta.1+b823e6e1  ✓ reachable  seen 2026-12-12T07:41:20Z
+```
+
+The renewal check runs every 15 minutes on a native install, and every 2 minutes in the container.
+
+## Running it in production
+
+Run production natively, not in a container. The CA machine holds your CA keys and the passphrase
+that unlocks them. A native install keeps them under a dedicated `ca` user, seals the passphrase
+with `systemd-creds` where the host supports it, and renews from a systemd timer.
+
+Install it as in [the quick start](#or-install-it-on-a-host). The installer sets up the `ca` user,
+the directories and the systemd units. It never creates or changes a CA, and is safe to run again.
+The 2.0.0 installer still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
+`step` and `gum` command line tools from pinned, checksum checked downloads), and stops if `step`
+cannot be installed. The 2.0 binary uses none of them. On RHEL,
+[enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/) first. For an unattended
+`ca init`, add `--passphrase-file <file> --yes`.
 
 ### Before you rely on it
 
@@ -218,34 +225,12 @@ rollback.
 
 Then work through the [hardening checklist](docs/security.md#hardening-checklist).
 
-## Try it with Docker Compose
+## Docker reference
 
-Good for trying StarWalk CA without installing anything on a host. It runs the same `ca` with all of
-its data in one volume, and a loop in the container does what the systemd timers do on a native
-install.
-
-```sh
-git clone https://github.com/Starwalk-Datacentre/starwalk-ca
-cd starwalk-ca
-docker compose build                                    # compiles ca and its node agent
-docker compose run --rm ca init --name "Example CA"     # once: makes the CA
-docker compose up -d                                    # starts the renewal loop
-```
-
-Any `ca` command runs the same way, with `docker compose run --rm ca` in front of it. To enroll a
-server, run the node installer from your checkout on it (as in [step 3](#3-prepare-the-server)),
-then enroll from the container. The container must be able to reach the server on ports 22 and 2222.
-
-```sh
-scp node/install.sh you@10.0.0.20:ca-node-install.sh
-ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
-
-docker compose run --rm ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
-docker compose run --rm ca service add nginx --node web-1
-docker compose run --rm ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
-docker compose run --rm ca renew --cert web-1-tls
-docker compose run --rm ca status --live
-```
+The image runs the same `ca` with all of its data in one volume, `/data`. A loop in the container
+does what the systemd timers do on a native install. `docker compose logs -f ca` shows it, and
+`CA_TICK_INTERVAL` (seconds, default 120) sets how often it runs. `docker-compose.yml` lists the
+other settings. The container must reach your servers on ports 22 and 2222.
 
 Getting files out of the volume:
 
@@ -255,20 +240,94 @@ docker compose exec ca ca backup --output /data/ca.cabackup                 # as
 docker compose cp ca:/data/ca.cabackup ./ca.cabackup
 ```
 
-`docker compose logs -f ca` shows the loop, and `CA_TICK_INTERVAL` (seconds, default 120) sets how
-often it runs. `docker-compose.yml` lists the other settings.
-
 > [!WARNING]
 > **Docker is for trying it out.** The volume holds the CA keys, and the passphrase sits next to them
 > in a plain `0600` file because a container has no `systemd-creds`. Anyone who can read the volume
-> or run `docker` on that host can use your CA. Run production on a host with the
-> [install script](#quick-start).
+> or run `docker` on that host can use your CA. Run production
+> [on a host](#running-it-in-production).
 
-Without Compose: `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`, then
-`docker run --rm -it -v ca-data:/data starwalk-ca init --name "Example CA"` and
-`docker run --rm -v ca-data:/data starwalk-ca status`.
+### The image
 
-## Run the binary directly
+| | |
+|---|---|
+| **Image** | `ghcr.io/starwalk-datacentre/starwalk-ca` |
+| **Tags** | `2.0.0` (one release, used in `docker-compose.yml`), `2.0` (newest 2.0.x), `2` and `latest` |
+| **Platforms** | `linux/amd64`, `linux/arm64` |
+| **Contents** | The `ca` binary from the signed release tarball, on Alpine, running as uid 1000 |
+| **Data** | `/data` (mount a volume there) |
+| **Default command** | The renewal loop. With arguments it runs that `ca` command instead |
+
+Without Compose:
+
+```sh
+docker run --rm -it -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 init --name "Example CA"
+docker run -d --name starwalk-ca -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0
+docker exec starwalk-ca ca status
+```
+
+Every image is signed with [cosign](https://docs.sigstore.dev/) and comes with an SBOM and build
+provenance. To check the signature before you run it:
+
+```sh
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 \
+  --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+To build the image from a checkout instead:
+`docker compose -f docker-compose.yml -f docker-compose.build.yml build`, or
+`docker build -t starwalk-ca -f packaging/docker/Dockerfile .`.
+
+## mTLS between a proxy and an app
+
+With mTLS the app accepts connections only from your proxy. Enroll both servers as above (here
+`edge-1` and `app-1`, both with nginx), then declare the route:
+
+```sh
+sudo ca route add web --domain web.example.com --outreach edge-1 --app app-1
+sudo ca renew --route web        # issue and install both certificates
+sudo ca route snippet web        # print the nginx config for each end
+```
+
+Paste each snippet on its server and reload nginx. `--outreach` is the proxy side. Repeat
+`--outreach` or `--app` for several servers, and add `--service haproxy` for HAProxy.
+
+## Everyday commands
+
+| Command | What it does |
+|---|---|
+| `sudo ca status` | What is issued and when it expires. `--live` asks the servers too |
+| `sudo ca doctor` | Checks everything and says how to fix what it finds |
+| `sudo ca tui` | A dashboard and menus in your terminal (`--once` prints the dashboard) |
+| `sudo ca renew --due` | Renew what is due now (the timer does this for you) |
+| `sudo ca cert revoke <id>` | Replace a certificate now. The old one stays valid until it expires |
+| `sudo ca profile set default --lifetime 14d` | Change how long new certificates last |
+| `sudo ca notify test` | Send a test alert to your webhook or mail |
+| `sudo ca metrics` | Prometheus metrics: expiries, renewals, node health |
+| `sudo ca audit` | Who changed what, and when |
+| `sudo ca backup` / `restore` | Encrypted backup of the whole CA |
+
+`ca help` lists everything; add `--help` to any command for its flags. Reporting commands take
+`--json`, and [exit codes](docs/cli.md#exit-codes) are stable for scripts.
+
+## Other ways to install
+
+| Method | How |
+|---|---|
+| **The previous 1.2.2** | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0 has no packages yet |
+| **A specific version** | `sudo bash get.sh <version>` |
+| **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [Run the binary directly](#run-the-binary-directly) below |
+| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (the 2.0.0 installer still checks for `step`) |
+| **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
+
+**Upgrade:** `sudo ca upgrade` finds the newest stable release, shows it and asks before installing
+it (`ca update --check` only looks). `sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes
+a tarball upgrade.
+
+**Uninstall:** `sudo ca uninstall` (`--dry-run` shows what goes). Your CA in `/etc/ca` and
+`/var/lib/ca` is kept unless you add `--purge`, and installing again picks it back up.
+
+### Run the binary directly
 
 `ca` is one static binary. To look at it without installing, download a release tarball for your
 architecture, check it and run it:
@@ -286,7 +345,7 @@ tar -xzf "starwalk-ca-$v-$(uname -m).tar.gz"
 To install that same tarball, run `sudo bash ./starwalk-ca-$v/install.sh`. To check the signature
 by hand too, see [verifying releases](SECURITY.md#verifying-releases).
 
-### Build from source
+#### Build from source
 
 You need the Rust toolchain from [rustup](https://rustup.rs) (`rust-toolchain.toml` pins the version
 and rustup fetches it), plus a C compiler, `cmake`, `perl` and the musl tools (on Debian and Ubuntu:
@@ -311,20 +370,6 @@ Without `CA_AGENT_EMBED` the build still works, but that `ca` cannot enroll or u
 `sudo bash install.sh` in a git checkout installs the 1.2.2 Bash `ca` that is still in the
 repository, not the binary you built. Releases are assembled by
 [`release.yml`](.github/workflows/release.yml) (job `rust-tarball`).
-
-## mTLS between a proxy and an app
-
-With mTLS the app accepts connections only from your proxy. Enroll both servers as above (here
-`edge-1` and `app-1`, both with nginx), then declare the route:
-
-```sh
-sudo ca route add web --domain web.example.com --outreach edge-1 --app app-1
-sudo ca renew --route web        # issue and install both certificates
-sudo ca route snippet web        # print the nginx config for each end
-```
-
-Paste each snippet on its server and reload nginx. `--outreach` is the proxy side. Repeat
-`--outreach` or `--app` for several servers, and add `--service haproxy` for HAProxy.
 
 ## Versions
 
@@ -355,41 +400,6 @@ a version) does not work yet: it looks for a tarball name that 2.0 releases do n
 Nodes keep working with their 1.x agent. To move one to the 2.0 agent, which no longer needs openssl
 on the node: `sudo ca node bundle > agent.sh`, run `sudo bash agent.sh` on the node, then
 `sudo ca node upgrade <node>` to record it. With an HA standby, upgrade both control planes.
-
-## Other ways to install
-
-| Method | How |
-|---|---|
-| **The previous 1.2.2** | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0 has no packages yet |
-| **A specific version** | `sudo bash get.sh <version>` |
-| **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [Run the binary directly](#run-the-binary-directly) |
-| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (the 2.0.0 installer still checks for `step`) |
-| **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
-
-**Upgrade:** `sudo ca upgrade` finds the newest stable release, shows it and asks before installing
-it (`ca update --check` only looks). `sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes
-a tarball upgrade.
-
-**Uninstall:** `sudo ca uninstall` (`--dry-run` shows what goes). Your CA in `/etc/ca` and
-`/var/lib/ca` is kept unless you add `--purge`, and installing again picks it back up.
-
-## Everyday commands
-
-| Command | What it does |
-|---|---|
-| `sudo ca status` | What is issued and when it expires. `--live` asks the servers too |
-| `sudo ca doctor` | Checks everything and says how to fix what it finds |
-| `sudo ca tui` | A dashboard and menus in your terminal (`--once` prints the dashboard) |
-| `sudo ca renew --due` | Renew what is due now (the timer does this for you) |
-| `sudo ca cert revoke <id>` | Replace a certificate now. The old one stays valid until it expires |
-| `sudo ca profile set default --lifetime 14d` | Change how long new certificates last |
-| `sudo ca notify test` | Send a test alert to your webhook or mail |
-| `sudo ca metrics` | Prometheus metrics: expiries, renewals, node health |
-| `sudo ca audit` | Who changed what, and when |
-| `sudo ca backup` / `restore` | Encrypted backup of the whole CA |
-
-`ca help` lists everything; add `--help` to any command for its flags. Reporting commands take
-`--json`, and [exit codes](docs/cli.md#exit-codes) are stable for scripts.
 
 ## Features
 
