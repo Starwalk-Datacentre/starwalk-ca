@@ -6,7 +6,12 @@
 #   account    'ca' system user (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
 #   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
-#   deps       jq, openssh client, openssl, sshpass, util-linux; step and gum (checksum-pinned downloads)
+#   deps       a 2.0 release: curl (for `ca upgrade` and mail notifications), nothing else
+#
+# A 2.0 release tarball holds the compiled `ca`, which needs no other tools. A source checkout
+# holds the 1.2.x Bash `ca` instead (the reference the test suites compare 2.0 with): installing
+# that still pulls in what 1.2.x needs (jq, openssh client, openssl, sshpass, util-linux; step
+# and gum as checksum-pinned downloads).
 #
 # It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
 # Up to 1.1.x the project was called CA-Control-Plane: an install of that name is moved to the new
@@ -30,7 +35,7 @@ for a in "$@"; do
   case "$a" in
     --no-deps) INSTALL_DEPS=false ;;
     --yes|-y)  ;;   # accepted for scripts; the installer never prompts
-    --help|-h) sed -n '2,17p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 64 ;;
   esac
 done
@@ -49,6 +54,10 @@ heading() { echo ""; echo "${BOLD}$*${RESET}"; }
 VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$SRC_DIR/lib/core.sh")"
 [[ -n "$VERSION" ]] || fail "Cannot read CA_VERSION from $SRC_DIR/lib/core.sh"
 RELEASE_DIR="$PREFIX/releases/$VERSION"
+
+# BINARY=true: a 2.0 release (`ca` is the compiled binary). false: the 1.2.x Bash `ca`.
+BINARY=false
+[[ "$(LC_ALL=C head -c 4 "$SRC_DIR/ca" 2>/dev/null || true)" == $'\177ELF' ]] && BINARY=true
 
 echo ""
 echo "${BOLD}Starwalk CA installer — v$VERSION${RESET}"
@@ -91,42 +100,65 @@ avail_mb="$(df -Pm /opt 2>/dev/null | awk 'NR==2{print $4}')"
 # ── Dependencies ────────────────────────────────────────────────────────────
 heading "Dependencies"
 
-if [[ "$INSTALL_DEPS" == true ]]; then
-  case "$PKG" in
-    apt)
-      DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-        jq openssh-client openssl sshpass util-linux bsdextrautils curl ca-certificates >/dev/null ;;
-    dnf)
-      # Rocky/RHEL 9 images carry curl-minimal, which conflicts with the full curl package
-      dnf_pkgs=(jq openssh-clients openssl util-linux ca-certificates)
-      command -v curl >/dev/null 2>&1 || dnf_pkgs+=(curl)
-      dnf install -y -q "${dnf_pkgs[@]}" >/dev/null
-      dnf install -y -q sshpass >/dev/null 2>&1 || warn "sshpass not found — enable EPEL (dnf install epel-release) for node enrollment" ;;
-    pacman)
-      pacman -S --noconfirm --needed jq openssh openssl sshpass util-linux curl ca-certificates >/dev/null ;;
-    *) warn "No supported package manager — install jq, openssh client, openssl, sshpass, util-linux yourself" ;;
-  esac
+if [[ "$BINARY" == true ]]; then
+  # The 2.0 binary signs, talks SSH, draws `ca tui` and parses JSON itself. It runs curl
+  # only to download a release (`ca upgrade`) and to send mail notifications.
+  if [[ "$INSTALL_DEPS" == true ]] && ! command -v curl >/dev/null 2>&1; then
+    case "$PKG" in
+      apt)    DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates >/dev/null ;;
+      dnf)    dnf install -y -q curl ca-certificates >/dev/null ;;
+      pacman) pacman -S --noconfirm --needed curl ca-certificates >/dev/null ;;
+    esac
+  fi
+  if command -v curl >/dev/null 2>&1; then ok "curl present (ca upgrade, mail notifications)"
+  else warn "curl is not installed: 'ca upgrade' and mail notifications need it, nothing else does"; fi
+  ok "No other tools needed: ca is one static binary"
+  # 1.2.x put step and gum here (packaging/install-tools.sh). They are left alone because
+  # something else may use them; 2.0 never runs them.
+  left=()
+  for t in step gum; do [[ -x "/usr/local/bin/$t" ]] && left+=("/usr/local/bin/$t"); done
+  if (( ${#left[@]} )); then
+    info "1.2.x installed ${left[*]}, which 2.0 never runs. If nothing else here needs it: sudo rm ${left[*]}"
+  fi
+else
+  if [[ "$INSTALL_DEPS" == true ]]; then
+    case "$PKG" in
+      apt)
+        DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+          jq openssh-client openssl sshpass util-linux bsdextrautils curl ca-certificates >/dev/null ;;
+      dnf)
+        # Rocky/RHEL 9 images carry curl-minimal, which conflicts with the full curl package
+        dnf_pkgs=(jq openssh-clients openssl util-linux ca-certificates)
+        command -v curl >/dev/null 2>&1 || dnf_pkgs+=(curl)
+        dnf install -y -q "${dnf_pkgs[@]}" >/dev/null
+        dnf install -y -q sshpass >/dev/null 2>&1 || warn "sshpass not found — enable EPEL (dnf install epel-release) for node enrollment" ;;
+      pacman)
+        pacman -S --noconfirm --needed jq openssh openssl sshpass util-linux curl ca-certificates >/dev/null ;;
+      *) warn "No supported package manager — install jq, openssh client, openssl, sshpass, util-linux yourself" ;;
+    esac
+  fi
+
+  missing=()
+  for c in jq ssh ssh-keygen ssh-keyscan openssl flock setpriv column timeout curl; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  (( ${#missing[@]} == 0 )) || fail "Missing commands: ${missing[*]}"
+  command -v sshpass >/dev/null 2>&1 || warn "sshpass missing — needed only to enroll nodes"
+  ok "Base tools present"
+
+  # step signs the certificates (required); gum draws `ca tui` (everything else works without it).
+  # Both come from packaging/install-tools.sh: pinned versions, SHA-256 checked, /usr/local/bin,
+  # and only when not already on PATH (so this is a no-op on a re-run or an upgrade). --no-deps
+  # skips the distribution packages above, not these; CA_SKIP_TOOLS=1 skips them too (air-gapped).
+  bash "$SRC_DIR/packaging/install-tools.sh" step || true
+  bash "$SRC_DIR/packaging/install-tools.sh" gum  || warn "gum not installed — 'ca tui' needs it; retry: sudo bash $PREFIX/current/packaging/install-tools.sh gum"
+  command -v step >/dev/null 2>&1 || fail "The step CLI is not installed — put it on PATH (https://smallstep.com/docs/step-cli/installation) and re-run"
+  ok "step CLI: $(step version 2>/dev/null | head -1)"
+  if command -v gum >/dev/null 2>&1; then ok "gum: $(gum --version 2>/dev/null | head -1)  (ca tui)"
+  else warn "gum is not installed — optional, only 'ca tui' needs it"; fi
 fi
-
-missing=()
-for c in jq ssh ssh-keygen ssh-keyscan openssl flock setpriv column timeout curl; do
-  command -v "$c" >/dev/null 2>&1 || missing+=("$c")
-done
-(( ${#missing[@]} == 0 )) || fail "Missing commands: ${missing[*]}"
-command -v sshpass >/dev/null 2>&1 || warn "sshpass missing — needed only to enroll nodes"
-ok "Base tools present"
-
-# step signs the certificates (required); gum draws `ca tui` (everything else works without it).
-# Both come from packaging/install-tools.sh: pinned versions, SHA-256 checked, /usr/local/bin,
-# and only when not already on PATH (so this is a no-op on a re-run or an upgrade). --no-deps
-# skips the distribution packages above, not these; CA_SKIP_TOOLS=1 skips them too (air-gapped).
-bash "$SRC_DIR/packaging/install-tools.sh" step || true
-bash "$SRC_DIR/packaging/install-tools.sh" gum  || warn "gum not installed — 'ca tui' needs it; retry: sudo bash $PREFIX/current/packaging/install-tools.sh gum"
-command -v step >/dev/null 2>&1 || fail "The step CLI is not installed — put it on PATH (https://smallstep.com/docs/step-cli/installation) and re-run"
-ok "step CLI: $(step version 2>/dev/null | head -1)"
-if command -v gum >/dev/null 2>&1; then ok "gum: $(gum --version 2>/dev/null | head -1)  (ca tui)"
-else warn "gum is not installed — optional, only 'ca tui' needs it"; fi
 
 # ── Code ────────────────────────────────────────────────────────────────────
 heading "Install v$VERSION"
@@ -151,7 +183,18 @@ mkdir -p "$PREFIX/releases"
 staging="$PREFIX/releases/.$VERSION.new"
 rm -rf "$staging"
 mkdir -p "$staging"
-cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
+if [[ "$BINARY" == true ]]; then
+  # Only what 2.0 uses (packaging/release-tarball.sh lists why each one is needed). The release
+  # directory stays complete enough to run this installer again: `ca upgrade --rollback` does.
+  mkdir -p "$staging/lib" "$staging/node" "$staging/packaging"
+  cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
+  cp "$SRC_DIR/lib/core.sh" "$staging/lib/"
+  cp "$SRC_DIR/node/install.sh" "$staging/node/"
+  cp -R "$SRC_DIR/packaging/systemd" "$SRC_DIR/packaging/sysusers.d" "$SRC_DIR/packaging/tmpfiles.d" "$staging/packaging/"
+  cp "$SRC_DIR/packaging/repair-credential.sh" "$SRC_DIR/packaging/restore-timers.sh" "$staging/packaging/"
+else
+  cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
+fi
 for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [[ -f "$SRC_DIR/$f" ]] && cp "$SRC_DIR/$f" "$staging/"; done
 [[ -d "$SRC_DIR/docs" ]] && cp -R "$SRC_DIR/docs" "$staging/"
 chown -R root:root "$staging"
@@ -208,9 +251,10 @@ fi
 id ca >/dev/null 2>&1 || fail "Could not create the 'ca' system user"
 ok "System user: $(id ca)"
 
-# Renewals run as 'ca', so step must be executable by it. Installers before
+# 1.2.x: renewals run as 'ca', so step must be executable by it. Installers before
 # v0.3 used a bare `chmod +x`, which honours the umask and can leave step 0700.
-STEP_BIN="$(command -v step || true)"
+STEP_BIN=""
+[[ "$BINARY" == true ]] || STEP_BIN="$(command -v step || true)"
 if [[ -n "$STEP_BIN" ]] && ! (cd / && setpriv --reuid=ca --regid=ca --clear-groups env HOME=/var/lib/ca "$STEP_BIN" version >/dev/null 2>&1); then
   if [[ -f "$STEP_BIN" && ! -L "$STEP_BIN" && "$STEP_BIN" == /usr/local/bin/* ]]; then
     old_mode="$(stat -c %a "$STEP_BIN" 2>/dev/null || echo "?")"

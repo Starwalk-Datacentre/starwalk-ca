@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The installer no longer sets up the tools 1.2.x needed (jq, openssl, sshpass, `step`, `gum`)
+  when it installs a 2.0 release. It adds `curl` if it is missing and nothing else, and copies only
+  the files 2.0 uses into the release directory. If 1.2.x left `step` or `gum` in
+  `/usr/local/bin`, it says so and leaves them alone (#34).
+- `ca help` and `ca tui --help` no longer say the dashboard needs gum.
+
 - New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
   `ghcr.io/starwalk-datacentre/starwalk-ca`. They are built from the signed release tarballs, so
   the `ca` inside is the released binary, and each one is signed
