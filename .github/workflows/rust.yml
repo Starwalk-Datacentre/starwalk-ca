@@ -37,6 +37,10 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: unit tests
         run: cargo test --locked --workspace --all-features
+      - name: dry-run diffs match GNU diff
+        run: |
+          cargo build --locked -p ca-core --example udiff
+          python3 -I tests/rust/diff-vs-gnu.py target/debug/examples/udiff
 
   spec:
     # the Rust command table is generated from the Bash declarations; it must be current
@@ -102,4 +106,6 @@ jobs:
         run: |
           chmod +x rust-bin/ca
           only="$(grep -v '^#' tests/golden/rust-covered | grep . | paste -sd'|' -)"
-          CA_BIN="$PWD/rust-bin/ca" ONLY="$only" bash tests/golden/capture.sh --check
+          CA_BIN="$PWD/rust-bin/ca" ONLY="$only" KEEP_LAB=1 bash tests/golden/capture.sh --check
+      - name: side by side with the Bash ca (edge cases and every ported change)
+        run: CA_BIN="$PWD/rust-bin/ca" bash tests/golden/compare.sh

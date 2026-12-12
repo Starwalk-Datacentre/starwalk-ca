@@ -62,8 +62,11 @@ for n in node1 node2; do cpca service add nginx --node "$n" -q; done
 cpca cert add api-tls --node node2 --service nginx --type server --san api.golden.test --san 172.30.0.12 -q
 cpca route add web --domain web.golden.test --outreach node1 --app node2 --app-ip 172.30.0.12 -q
 cpca renew --all -q >/dev/null
+on cp 'cp -a /var/lib/ca/audit.jsonl /root/audit.scenario'
 echo "[✓] Scenario ready"
 fi
+# commands run against a reused lab are audited too: start from the scenario's own log
+on cp '[ ! -f /root/audit.scenario ] || cp -a /root/audit.scenario /var/lib/ca/audit.jsonl'
 
 if [[ "$CA_BIN" != ca ]]; then
   # next to the installed release, so paths under it (shipped templates) read the same

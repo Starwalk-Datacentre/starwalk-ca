@@ -135,10 +135,15 @@ Checked in CI by `tests/rust/budgets.sh`:
   another binary and fails on any difference.
 - `tests/golden/rust-covered` lists the recordings the Rust `ca` must already match; CI
   (`rust.yml`, job `golden`) enforces it, and the list grows each phase.
-- The recordings show the usual case. Each phase also compares the two implementations
-  side by side on edge cases in the lab (filters, errors, empty and broken files, template
-  overrides, failing and disabled certs, every HA role). The only differences allowed are
-  the version number and the clock.
+- The recordings show the usual case. `tests/golden/compare.sh` (CI, job `golden`) runs
+  edge cases side by side with the Bash `ca` from one snapshot of the CA's files:
+  filters, errors, empty and broken files, template overrides, failing and disabled
+  certs, every HA role, and every ported command that changes something, with and
+  without `--dry-run` and `--json`. Output, exit code, the files afterwards (registry and
+  its `.bak`, state, `known_hosts`, templates, keys) and the audit entry must match. The
+  only differences allowed are the version number, the clock and `mktemp` names.
+- `tests/rust/diff-vs-gnu.py` (CI, job `test`) holds the `--dry-run` registry diff to GNU
+  `diff -u` (see "Deliberate differences").
 - Later phases add:
   - the integration lab against both implementations;
   - mixed-version runs (Rust control plane with Bash agents and the reverse, mixed HA
@@ -146,13 +151,27 @@ Checked in CI by `tests/rust/budgets.sh`:
   - upgrade and rollback runs between 1.2.2 and 2.0;
   - fuzz targets for every parser of untrusted input.
 
+## Deliberate differences
+
+Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
+
+- **`--dry-run` diffs.** 1.2.2 shows a registry change as GNU `diff -u` of `jq -S`
+  output. 2.0 has its own diff (GNU diff is GPL-3; this project is Apache-2.0), written
+  from the published algorithm and checked against GNU diff in CI. A change in one place,
+  which is what almost every command makes, prints identically (1,000 of 1,000 in the
+  test). When one command changes several places at once, about 1 in 100 previews pairs
+  equal lines differently; both previews are minimal and describe the same change.
+- **`--pass-file` in the audit log.** 1.2.2 re-executes itself to drop privileges and
+  records the descriptor it passed (`/dev/fd/10`); 2.0 drops privileges in-process and
+  records the path that was given.
+
 ## Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
 | 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5), upgrading a schema-1 registry (2, it writes) |
-| 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | |
+| 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | 2a done: the write path (registry and state writes under the same locks as 1.2.x, atomic, with `.bak`; the audit log; the standby guard; `--dry-run` diffs) and the commands that change only the registry and templates: `service add/set/rm`, `cert add/rm/enable/disable`, `route add/rm`, `route member add/rm`, `profile new/set/rm/reset/apply`, `node rm`; plus `service ls`, `notify show`, `route snippet`. Not yet: `--install`, `--renew` and `cert revoke` (they need the agent and renewal engine, phase 4); handing a change to the HA standby right away (phase 5; the HA timer still carries it). 2b: key formats and signing. 2c: `init`, `pki`, `backup`/`restore` |
 | 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
 | 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |
 | 5 | HA | |

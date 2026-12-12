@@ -95,6 +95,49 @@ pub fn pinned_keys(file: &Path, pattern: &str) -> Vec<(String, String)> {
     keys
 }
 
+/// `ssh-keygen -R <pattern> -f <file>`: drop every line pinning a key for the
+/// host pattern; comments and other hosts stay. The file keeps its mode and
+/// owner and is replaced atomically. Nothing happens if nothing matches.
+pub fn unpin(file: &Path, pattern: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(bytes) = std::fs::read(file) else {
+        return Ok(());
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut kept = String::new();
+    let mut removed = false;
+    for line in text.split_inclusive('\n') {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        let hit = match fields.as_slice() {
+            [hosts, _, _, ..] if !hosts.starts_with('#') && !hosts.starts_with('@') => {
+                if hosts.starts_with('|') {
+                    match_hashed(pattern, hosts)
+                } else {
+                    match_list(pattern, hosts)
+                }
+            }
+            _ => false,
+        };
+        if hit {
+            removed = true;
+        } else {
+            kept.push_str(line);
+        }
+    }
+    if !removed {
+        return Ok(());
+    }
+    let meta = std::fs::metadata(file)?;
+    let tmp = ca_core::store::stage(file, ".known_hosts.", kept.as_bytes())?;
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(meta.mode() & 0o7777));
+    if ca_core::store::is_root() {
+        ca_core::store::chown_ids(&tmp, meta.uid(), meta.gid());
+    }
+    std::fs::rename(&tmp, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// `ssh-keygen -lf`: `SHA256:<unpadded base64>`, if the key parses as its type.
 pub fn fingerprint(ktype: &str, key_b64: &str) -> Option<String> {
     let blob = b64::decode(key_b64)?;
