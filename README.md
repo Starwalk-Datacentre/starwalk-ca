@@ -4,9 +4,9 @@
 
 ### Certificates on your internal Linux servers that renew themselves, over the SSH you already have.
 
-[![CI](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Starwalk-Datacentre/starwalk-ca?label=release)](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest) [![License](https://img.shields.io/github/license/Starwalk-Datacentre/starwalk-ca)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/ci.yml?branch=main&label=CI)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml) [![Rust](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/rust.yml?branch=main&label=rust)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/rust.yml) [![Release](https://img.shields.io/github/v/release/Starwalk-Datacentre/starwalk-ca?include_prereleases&label=release&color=22c55e)](https://github.com/Starwalk-Datacentre/starwalk-ca/releases) [![License](https://img.shields.io/github/license/Starwalk-Datacentre/starwalk-ca?label=license&color=22c55e)](LICENSE)
 
-[Quick start](#quick-start) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
+[Quick start](#quick-start) · [Docker](#try-it-with-docker-compose) · [Documentation](https://starwalk.tech/docs) · [Troubleshooting](docs/troubleshooting.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
 </div>
 
@@ -16,14 +16,21 @@
 on one machine. It issues short-lived TLS certificates, installs them on your servers over SSH,
 reloads the services that use them, and keeps renewing them.
 
-- **Nothing to run on your servers.** No daemon, no new protocol, and no port left open.
+- **No daemon on your servers.** A small agent runs only when the control plane calls it over SSH. No new port stays open.
 - **Private keys stay put.** Each key is created on the server that uses it and never leaves.
 - **Failed renewals roll back.** If the service rejects the new files, or is unhealthy after the reload, the old ones come back.
 - **mTLS in one command.** Both ends of a reverse proxy → app connection get matching certificates.
 
-> [!NOTE]
-> Formerly **CA-Control-Plane** (up to 1.1.x). Already running it? Your CA and the `ca` command stay
-> where they are: see [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
+> [!IMPORTANT]
+> **StarWalk CA 2.0 is a rewrite in Rust and is in beta.** `ca` is now one static binary with the same
+> commands, files, node protocol, `--json` output and exit codes as 1.2.x. The current build is
+> [2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1), published
+> as a GitHub pre-release. The stable release is still **1.2.2**, and that is what `get.sh` installs
+> when you give it no version. This README describes 2.0. Anything that behaves differently from 1.2.2
+> is a bug: please [report it](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose).
+>
+> Running 1.2.x already? See [upgrading from 1.2.x](#upgrading-from-12x). Still on CA-Control-Plane
+> (1.1.x)? See [upgrading across the rename](docs/migration.md#from-11-to-12-the-rename-to-starwalk-ca).
 
 ## Is it for you?
 
@@ -49,6 +56,18 @@ For each certificate that is due, the server makes a new key and sends a signing
 plane signs it. The server checks the result, installs it, tests the service's configuration, reloads
 and health-checks it. If any step fails, the old files come back.
 
+## Ways to run it
+
+| | Use it for | Start here |
+|---|---|---|
+| **Install script** | Production, and the normal way to evaluate it | [Quick start](#quick-start) |
+| **Docker Compose** | Trying it out on a laptop or in a lab | [Try it with Docker Compose](#try-it-with-docker-compose) |
+| **The binary directly** | Looking at the CLI, or building it yourself | [Run the binary directly](#run-the-binary-directly) |
+
+Run production natively, not in a container. The control plane holds your CA keys and the passphrase
+that unlocks them. A native install keeps them under a dedicated `ca` user, seals the passphrase
+with `systemd-creds` where the host supports it, and renews from a systemd timer.
+
 ## Quick start
 
 You will put a certificate on one nginx server. Allow about ten minutes.
@@ -57,23 +76,27 @@ You will put a certificate on one nginx server. Allow about ten minutes.
 
 | Machine | Needs |
 |---|---|
-| **Control plane** | systemd, and Debian, Ubuntu, RHEL, Rocky, Alma, Fedora or Arch |
+| **Control plane** | x86_64 or aarch64, systemd, and Debian, Ubuntu, RHEL, Rocky, Alma, Fedora or Arch |
 | **Server** (here `10.0.0.20`) | nginx running, SSH on port 22, and sudo. Port 2222 must be reachable from the control plane for a few minutes |
 
 Run every command **on the control plane** unless it says otherwise.
 
 ### 1. Install
 
-`sshpass` comes from EPEL on the RHEL family. On Rocky or Alma, first run `sudo dnf install epel-release`;
-on RHEL, [enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/).
-
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
-less get.sh            # read it first
-sudo bash get.sh       # installs the latest release
+less get.sh                       # read it first
+sudo bash get.sh 2.0.0-beta.1     # without a version it installs the stable 1.2.2
 ```
 
-The download is verified before anything runs. Prefer a `.deb` or `.rpm`? See [other ways to install](#other-ways-to-install).
+`get.sh` checks the download against the release's `SHA256SUMS` (and its sigstore signature, when
+`cosign` is installed) before anything runs. The installer then sets up the `ca` user, the
+directories and the systemd units. It never creates or changes a CA, and is safe to run again.
+
+The installer in this beta still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
+`step` and `gum` command line tools from pinned, checksum checked downloads), and stops if `step`
+cannot be installed. The 2.0 binary uses none of them. On Rocky or Alma, first run
+`sudo dnf install epel-release`; on RHEL, [enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/).
 
 ### 2. Create your CA
 
@@ -82,6 +105,7 @@ sudo ca init --name "Example CA"
 ```
 
 Choose a passphrase of at least 12 characters when asked, and store a copy somewhere safe and offline.
+`ca init` also turns on the renewal timer. For an unattended setup, add `--passphrase-file <file> --yes`.
 
 ### 3. Prepare the server
 
@@ -92,17 +116,19 @@ scp "$(dirname "$(readlink -f "$(command -v ca)")")/node/install.sh" you@10.0.0.
 ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
 ```
 
-It prints a temporary **user**, a **password** and the server's **host key**. They are valid for
-15 minutes. Your normal SSH setup is not changed.
+It prints a temporary **user**, a **password** and the server's **host key** fingerprints. They are
+valid for 15 minutes. Your normal SSH setup is not changed.
 
 ### 4. Enroll it
 
-Use the user name you were given. `ca` asks for the password, then shows host key fingerprints: check that
-they match the ones the server printed before you answer `y`.
+Use the user name you were given. `ca` asks for the password (or reads it from `--pass-file`), then
+shows host key fingerprints: check that they match the ones the server printed before you answer `y`.
 
 ```sh
 sudo ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
 ```
+
+This installs the 2.0 agent on the server and closes the temporary port.
 
 ### 5. Issue a certificate
 
@@ -161,10 +187,105 @@ sudo ca restore --input /root/ca.cabackup --verify-only             # check that
 sudo ca doctor                                                      # fix anything it reports
 ```
 
-The backup contains your CA passphrase, so protect it like the passphrase itself. Keep it: in 1.x, one made after the root key is taken offline
-[cannot be restored](docs/troubleshooting.md#backups).
+The backup contains your CA passphrase, so protect it like the passphrase itself. 2.0 writes an
+authenticated backup format by default; `--format legacy` writes one that 1.2.x can read, for a
+rollback.
 
 Then work through the [hardening checklist](docs/security.md#hardening-checklist).
+
+## Try it with Docker Compose
+
+Good for trying StarWalk CA without installing anything on a host. It runs the same `ca` with all of
+its data in one volume, and a loop in the container does what the systemd timers do on a native
+install.
+
+```sh
+git clone https://github.com/Starwalk-Datacentre/starwalk-ca
+cd starwalk-ca
+docker compose build                                    # compiles ca and its node agent
+docker compose run --rm ca init --name "Example CA"     # once: makes the CA
+docker compose up -d                                    # starts the renewal loop
+```
+
+Any `ca` command runs the same way, with `docker compose run --rm ca` in front of it. To enroll a
+server, run the node installer from your checkout on it (as in [step 3](#3-prepare-the-server)),
+then enroll from the container. The container must be able to reach the server on ports 22 and 2222.
+
+```sh
+scp node/install.sh you@10.0.0.20:ca-node-install.sh
+ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
+
+docker compose run --rm ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
+docker compose run --rm ca service add nginx --node web-1
+docker compose run --rm ca cert add web-1-tls --node web-1 --service nginx --type server --san web-1.internal
+docker compose run --rm ca renew --cert web-1-tls
+docker compose run --rm ca status --live
+```
+
+Getting files out of the volume:
+
+```sh
+docker compose exec -T ca cat /data/pki/certs/root_ca.crt > root_ca.crt     # your CA, to trust
+docker compose exec ca ca backup --output /data/ca.cabackup                 # asks for a passphrase
+docker compose cp ca:/data/ca.cabackup ./ca.cabackup
+```
+
+`docker compose logs -f ca` shows the loop, and `CA_TICK_INTERVAL` (seconds, default 120) sets how
+often it runs. `docker-compose.yml` lists the other settings.
+
+> [!WARNING]
+> **Docker is for trying it out.** The volume holds the CA keys, and the passphrase sits next to them
+> in a plain `0600` file because a container has no `systemd-creds`. Anyone who can read the volume
+> or run `docker` on that host can use your CA. Run production on a host with the
+> [install script](#quick-start).
+
+Without Compose: `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`, then
+`docker run --rm -it -v ca-data:/data starwalk-ca init --name "Example CA"` and
+`docker run --rm -v ca-data:/data starwalk-ca status`.
+
+## Run the binary directly
+
+`ca` is one static binary. To look at it without installing, download a release tarball for your
+architecture, check it and run it:
+
+```sh
+v=2.0.0-beta.1
+curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
+curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf "starwalk-ca-$v-$(uname -m).tar.gz"
+./starwalk-ca-$v/ca version
+./starwalk-ca-$v/ca help
+```
+
+To install that same tarball, run `sudo bash ./starwalk-ca-$v/install.sh`. To check the signature
+by hand too, see [verifying releases](SECURITY.md#verifying-releases).
+
+### Build from source
+
+You need the Rust toolchain from [rustup](https://rustup.rs) (`rust-toolchain.toml` pins the version
+and rustup fetches it), plus a C compiler, `cmake`, `perl` and the musl tools (on Debian and Ubuntu:
+`sudo apt install build-essential cmake perl musl-tools`). `ca` carries the node agent inside it, so
+the agent is built first. On an x86_64 machine:
+
+```sh
+git clone https://github.com/Starwalk-Datacentre/starwalk-ca
+cd starwalk-ca
+target=x86_64-unknown-linux-musl
+cargo build --locked --profile release-agent --target "$target" -p ca-agent
+mkdir -p target/embed/x86_64
+cp "target/$target/release-agent/ca-agent" "target/$target/release-agent/ca-agent-priv" target/embed/x86_64/
+CA_AGENT_EMBED="$PWD/target/embed" cargo build --locked --release --target "$target"
+./target/$target/release/ca version
+```
+
+On an aarch64 machine, run `rustup target add aarch64-unknown-linux-musl` first, and use
+`aarch64-unknown-linux-musl` and `target/embed/aarch64` above.
+
+Without `CA_AGENT_EMBED` the build still works, but that `ca` cannot enroll or upgrade nodes.
+`sudo bash install.sh` in a git checkout installs the 1.2.2 Bash `ca` that is still in the
+repository, not the binary you built. Releases are assembled by
+[`release.yml`](.github/workflows/release.yml) (job `rust-tarball`).
 
 ## mTLS between a proxy and an app
 
@@ -180,24 +301,41 @@ sudo ca route snippet web        # print the nginx config for each end
 Paste each snippet on its server and reload nginx. `--outreach` is the proxy side. Repeat
 `--outreach` or `--app` for several servers, and add `--service haproxy` for HAProxy.
 
+## Upgrading from 1.2.x
+
+Your CA, its files and your nodes stay as they are. Install 2.0 over the existing install:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
+sudo bash get.sh 2.0.0-beta.1
+sudo ca doctor
+```
+
+`sudo ca upgrade --rollback` goes back to 1.2.2. Run from 1.2.2, `sudo ca upgrade 2.0.0-beta.1` does
+not work yet: it looks for a tarball name that 2.0 releases do not use. Use `get.sh` as above, or
+`ca upgrade --file` with the downloaded tarball (see [docs/migration.md](docs/migration.md#from-12-to-20-the-rust-rewrite)).
+
+Nodes keep working with their 1.x agent. To move one to the 2.0 agent, which no longer needs openssl
+on the node: `sudo ca node bundle > agent.sh`, run `sudo bash agent.sh` on the node, then
+`sudo ca node upgrade <node>` to record it. With an HA standby, upgrade both control planes.
+
 ## Other ways to install
 
 | Method | How |
 |---|---|
-| **Package** | Download the `.deb` or `.rpm` from the [latest release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest), then `sudo apt install ./<file>.deb` or `sudo dnf install ./<file>.rpm` |
+| **The stable 1.2.2** | `sudo bash get.sh`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0-beta.1 has no packages yet |
 | **A specific version** | `sudo bash get.sh <version>` |
-| **From source** | Clone this repository, then `sudo bash install.sh` |
-| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself |
-| **Docker** | `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`, then `docker run --rm -it -v ca-data:/data starwalk-ca init`. `docker-compose.yml` at the repo root runs `ca renew`/`ca ha run` on a schedule, since a container has no systemd for their timers — see its own comments for every variable and command |
+| **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [Run the binary directly](#run-the-binary-directly) |
+| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (this beta's installer still checks for `step`) |
+| **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
 
-Installing never creates or changes a CA, and is safe to repeat. The installer sets up what it needs,
-including `step` and `gum` (fixed versions, checksums verified).
-To check a release by hand, see [verifying releases](SECURITY.md#verifying-releases).
+**Upgrade:** `sudo ca upgrade` finds the newest stable release, shows it and asks before installing
+it (`ca update --check` only looks). On 2.0.0-beta.1 it reports that you are ahead of 1.2.2 and
+changes nothing. `sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes
+a tarball upgrade.
 
-**Upgrade:** `sudo ca upgrade` finds the newest release, shows it and asks before installing it,
-whether you installed the tarball or the `.deb`/`.rpm` (`ca update --check` only looks).
-`sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes a tarball upgrade.
-**Uninstall:** `sudo ca uninstall`, or remove the package. Your CA is kept unless you add `--purge`.
+**Uninstall:** `sudo ca uninstall` (`--dry-run` shows what goes). Your CA in `/etc/ca` and
+`/var/lib/ca` is kept unless you add `--purge`, and installing again picks it back up.
 
 ## Everyday commands
 
@@ -205,10 +343,12 @@ whether you installed the tarball or the `.deb`/`.rpm` (`ca update --check` only
 |---|---|
 | `sudo ca status` | What is issued and when it expires. `--live` asks the servers too |
 | `sudo ca doctor` | Checks everything and says how to fix what it finds |
-| `sudo ca tui` | A dashboard and menus in your terminal |
+| `sudo ca tui` | A dashboard and menus in your terminal (`--once` prints the dashboard) |
 | `sudo ca renew --due` | Renew what is due now (the timer does this for you) |
 | `sudo ca cert revoke <id>` | Replace a certificate now. The old one stays valid until it expires |
+| `sudo ca profile set default --lifetime 14d` | Change how long new certificates last |
 | `sudo ca notify test` | Send a test alert to your webhook or mail |
+| `sudo ca metrics` | Prometheus metrics: expiries, renewals, node health |
 | `sudo ca audit` | Who changed what, and when |
 | `sudo ca backup` / `restore` | Encrypted backup of the whole CA |
 
@@ -219,18 +359,21 @@ whether you installed the tarball or the `.deb`/`.rpm` (`ca update --check` only
 
 | | |
 |---|---|
+| **One binary** | `ca` is a static Rust binary for x86_64 and aarch64, with the node agent for both inside it |
 | **Renewal** | Default certificates last 7 days and renew with 56 hours left. [Profiles](docs/templates.md#cert-profiles) for 24 hours and 30 days are included |
-| **Presets** | Change a profile's lifetime and renewal window in-app: `ca profile set default --lifetime 14d`; `ca profile apply <p> --renew` re-issues existing certs |
+| **Presets** | Change a profile's lifetime and renewal window in place: `ca profile set default --lifetime 14d`; `ca profile apply <p> --renew` re-issues existing certs |
 | **Services** | nginx, HAProxy, Caddy, Envoy and PostgreSQL [templates](docs/templates.md), plus your own |
 | **Monitoring** | Drift detection, webhook and mail alerts, Prometheus metrics, an audit log |
-| **High availability** | An optional [standby control plane](docs/ha.md) that can take over |
+| **High availability** | An optional [standby control plane](docs/ha.md) that can take over (one active, one standby) |
 | **Limits on signing** | Restrict which names the CA may sign with `san_patterns` |
 | **Verified releases** | Checksums, signed with sigstore |
 
 ### Known limits
 
+- **2.0 is a beta.** Enrollment and renewal through the 2.0 agent, and a mixed 2.0 and 1.2.x HA pair, are still being verified on real nodes outside CI.
 - **No CRL or OCSP.** A replaced certificate is valid until it expires, so lifetimes are short.
 - **No ACME.** Certificates are pushed by the control plane, which must reach your servers over SSH.
+- **No HSM or TPM.** The CA keys are files on the control plane, encrypted with your passphrase.
 - **Linux only.** CI tests Debian, Rocky and Arch nodes. The node installer also accepts Ubuntu, RHEL, Alma, CentOS, Fedora, Amazon Linux and Alpine.
 - **Protect the control plane.** Root on that machine can use the CA. See the [security model](docs/security.md).
 
@@ -243,7 +386,7 @@ whether you installed the tarball or the `.deb`/`.rpm` (`ca update --check` only
 | [Security model](docs/security.md) | [Templates](docs/templates.md): services, profiles, snippets |
 | [High availability](docs/ha.md) | [Architecture](docs/architecture.md) |
 | [Upgrading and migrating](docs/migration.md) | [Agent protocol](docs/agent-protocol.md) |
-| [Changelog](CHANGELOG.md) | |
+| [What 2.0 keeps and changes](docs/rust/contract.md) | [Changelog](CHANGELOG.md) |
 
 ## Contributing and support
 
