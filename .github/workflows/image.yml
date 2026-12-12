@@ -246,7 +246,7 @@ jobs:
             org.opencontainers.image.title=StarWalk CA
             org.opencontainers.image.description=Private certificate authority for internal Linux servers. Issues short-lived TLS certificates and installs and renews them over SSH.
             org.opencontainers.image.vendor=StarWalk Datacentre
-            org.opencontainers.image.documentation=https://github.com/Starwalk-Datacentre/starwalk-ca#try-it-with-docker-compose
+            org.opencontainers.image.documentation=https://github.com/Starwalk-Datacentre/starwalk-ca#quick-start
             org.opencontainers.image.revision=${{ steps.plan.outputs.revision }}
           annotations: |
             org.opencontainers.image.title=StarWalk CA
