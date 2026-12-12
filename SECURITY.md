@@ -16,6 +16,7 @@ release notes unless you would rather not be named.
 
 | Version | Supported |
 |---|---|
+| 2.0.x (beta) | yes — the Rust rewrite, [docs/rust/contract.md](docs/rust/contract.md) |
 | 1.2.x | yes |
 | 1.1.x | yes |
 | < 1.1 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
@@ -51,3 +52,8 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 Releases up to 1.1.2 were signed while the repository was called `CA-Control-Plane`: use that name
 in the identity above to check one of them.
+
+2.0.0 and later (the Rust rewrite) ship one tarball per architecture —
+`starwalk-ca-<version>-x86_64.tar.gz` / `-aarch64.tar.gz` — since `ca` there is a compiled
+static binary, not interpreted Bash; `SHA256SUMS` lists both, signed the same way as any
+other release.
