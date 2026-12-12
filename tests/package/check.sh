@@ -38,16 +38,30 @@ else [[ -f /usr/share/doc/starwalk-ca/docs/security.md ]] || fail "no docs"; fi
 ca completion bash | grep -q 'complete -F _ca ca' || fail "ca completion bash"
 say "files, account and completions ok"
 
-# the postinstall fetched step and gum (pinned, checksum-verified) because neither was on PATH
-for t in step gum; do
-  [[ -x /usr/local/bin/$t ]] || fail "the package did not install $t (postinstall: packaging/install-tools.sh)"
-  "/usr/local/bin/$t" --version >/dev/null 2>&1 || "/usr/local/bin/$t" version >/dev/null 2>&1 || fail "$t does not run"
-done
-say "step and gum installed by the package"
-again="$(bash /usr/lib/starwalk-ca/packaging/install-tools.sh)"
-[[ "$again" == *"step CLI present"* && "$again" == *"gum present"* && "$again" != *installing* ]] || fail "install-tools.sh is not idempotent: $again"
 doc="$(ca doctor --offline 2>&1 || true)"
-[[ "$doc" == *"gum v"* ]] || fail "doctor does not see gum"
+if [[ -f /usr/lib/starwalk-ca/packaging/install-tools.sh ]]; then
+  # 1.2.x: the postinstall fetched step and gum (pinned, checksum-verified) because neither was on PATH
+  for t in step gum; do
+    [[ -x /usr/local/bin/$t ]] || fail "the package did not install $t (postinstall: packaging/install-tools.sh)"
+    "/usr/local/bin/$t" --version >/dev/null 2>&1 || "/usr/local/bin/$t" version >/dev/null 2>&1 || fail "$t does not run"
+  done
+  say "step and gum installed by the package"
+  again="$(bash /usr/lib/starwalk-ca/packaging/install-tools.sh)"
+  [[ "$again" == *"step CLI present"* && "$again" == *"gum present"* && "$again" != *installing* ]] || fail "install-tools.sh is not idempotent: $again"
+  [[ "$doc" == *"gum v"* ]] || fail "doctor does not see gum"
+else
+  # 2.0: one static binary; the package installs none of the 1.2.x tools or code
+  for t in step gum jq sshpass; do
+    command -v "$t" >/dev/null 2>&1 && fail "the 2.0 package brought in $t, which 2.0 never runs"
+  done
+  for gone in commands lib node/agent; do
+    [[ -e /usr/lib/starwalk-ca/$gone ]] && fail "the 2.0 package ships $gone, which 2.0 does not use"
+  done
+  [[ -x /usr/lib/starwalk-ca/node/install.sh ]] || fail "no node/install.sh (the README has users copy it to nodes)"
+  [[ "$doc" == *"one static binary"* ]] || fail "doctor does not report the static binary"
+  ca template show services nginx >/dev/null || fail "templates are not readable"
+  say "no 1.2.x tools or code, node/install.sh and templates in place"
+fi
 
 # a CA from an answers file, then use it
 umask 077

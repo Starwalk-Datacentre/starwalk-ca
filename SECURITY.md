@@ -47,7 +47,7 @@ interesting:
 
 Out of scope: attacks that already require root on the control plane or on a node (see
 [docs/security.md](docs/security.md) for the threat model), and vulnerabilities in
-OpenSSH, OpenSSL, step or gum themselves (report those upstream).
+OpenSSH, OpenSSL or the Rust crates we depend on themselves (report those upstream).
 
 ## Verifying releases
 

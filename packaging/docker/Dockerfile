@@ -70,7 +70,9 @@ RUN set -eu; \
     cargo build --locked --release --target "$target"; \
     mkdir -p /out; \
     cp "target/$target/release/ca" /out/ca; \
-    cp -R templates node LICENSE /out/
+    mkdir -p /out/node; \
+    cp -R templates LICENSE /out/; \
+    cp node/install.sh /out/node/
 
 FROM scratch AS source
 COPY --from=source-builder /out/ /
@@ -110,7 +112,7 @@ LABEL org.opencontainers.image.title="StarWalk CA" \
 
 # CA_HOME: everything (config, keys, state, audit log) under one directory.
 # Mount it as a volume and back it up as a whole. CA_CODE_DIR: where
-# `templates/` and `node/` are found. CA_TICK_INTERVAL: seconds between passes
+# `templates/` and `node/install.sh` are found (2.0 embeds the agents). CA_TICK_INTERVAL: seconds between passes
 # of the renewal loop.
 ENV CA_HOME=/data \
     CA_CODE_DIR=/opt/starwalk-ca/current \

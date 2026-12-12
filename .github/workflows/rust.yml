@@ -1,7 +1,7 @@
 name: rust
 
-# The Rust rewrite (crates/, docs/rust/contract.md). Runs beside ci.yml, which
-# keeps testing the Bash implementation that is still the shipped product.
+# The shipped 2.0 product (crates/, docs/rust/contract.md). Runs beside ci.yml, which
+# keeps testing the 1.2.x Bash implementation the Rust tests use as their reference.
 
 on:
   push:
@@ -200,6 +200,8 @@ jobs:
         run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall-vs-bash.bats
       - name: upgrade --file, Bash and Rust side by side (update.bats only covers it refused on a package)
         run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-file-vs-bash.bats
+      - name: upgrade of a package install, against 2.0's per-architecture package names
+        run: CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-package.bats
       - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
         run: |
           CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \
@@ -252,6 +254,83 @@ jobs:
           docker compose -p cagolden -f tests/lab/docker-compose.yml cp rust-bin/ca cp:/root/ca-rust
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/backup-vs-bash.sh
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh
+
+  install:
+    # a release tarball (packaging/release-tarball.sh, the 2.0 layout) installed on bare
+    # Debian and Rocky Linux: install.sh adds curl and nothing else, copies only what 2.0
+    # uses, and the installed copy reinstalls itself as `ca upgrade --rollback` runs it
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:trixie-slim", "rockylinux:9"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starwalk-ca-x86_64-unknown-linux-musl
+          path: rust-bin
+      - name: build the release tarball
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          bash packaging/release-tarball.sh "$version" x86_64 rust-bin/ca dist
+      - name: install it in ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" "${{ matrix.image }}" \
+            bash -c 'if command -v dnf >/dev/null; then dnf -y -q install tar gzip findutils diffutils shadow-utils; fi
+                     bash /src/tests/rust/install-release.sh /dist/starwalk-ca-*.tar.gz'
+
+  packages:
+    # the 2.0 .deb and .rpm (packaging/nfpm-2.0.yaml, built from the release tarball) on each
+    # architecture: installed, used and removed on Debian and Rocky Linux, and an upgrade from
+    # the 1.2.2 packages that keeps the CA and leaves none of the 1.2.x code behind
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     arch: x86_64,  nfpm: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, nfpm: arm64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      NFPM_VERSION: "2.41.1"
+      OLD_VERSION: "1.2.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starwalk-ca-${{ matrix.arch }}-unknown-linux-musl
+          path: rust-bin
+      - name: nfpm (pinned, checksum checked)
+        run: |
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
+          grep " nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb\$" checksums.txt | sha256sum -c -
+          sudo dpkg -i "nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb"
+      - name: build the tarball, then the packages from it
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          bash packaging/release-tarball.sh "$version" ${{ matrix.arch }} rust-bin/ca tarball
+          bash packaging/build-packages.sh "tarball/starwalk-ca-$version-${{ matrix.arch }}.tar.gz" dist
+      - name: install, use and remove the .deb (Debian) and the .rpm (Rocky)
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" debian:trixie-slim bash /src/tests/package/check.sh "$VERSION"
+          docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD:/src:ro" rockylinux:9 bash /src/tests/package/check.sh "$VERSION"
+      - name: upgrade from the 1.2.2 packages
+        run: |
+          mkdir -p old/deb old/rpm
+          base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v${OLD_VERSION}"
+          curl -fsSL -o old/SHA256SUMS "$base/SHA256SUMS"
+          curl -fsSL -o "old/deb/starwalk-ca_${OLD_VERSION}_all.deb" "$base/starwalk-ca_${OLD_VERSION}_all.deb"
+          curl -fsSL -o "old/rpm/starwalk-ca-${OLD_VERSION}-1.noarch.rpm" "$base/starwalk-ca-${OLD_VERSION}-1.noarch.rpm"
+          (cd old && grep -E " (starwalk-ca_${OLD_VERSION}_all\.deb|starwalk-ca-${OLD_VERSION}-1\.noarch\.rpm)\$" SHA256SUMS \
+            | sed -E 's# (starwalk-ca_)# deb/\1#; s# (starwalk-ca-)# rpm/\1#' | sha256sum -c -)
+          docker run --rm -v "$PWD/old/deb:/old:ro" -v "$PWD/dist:/new:ro" -v "$PWD:/src:ro" debian:trixie-slim \
+            bash /src/tests/package/upgrade-from-1.2.sh "$VERSION"
+          docker run --rm -v "$PWD/old/rpm:/old:ro" -v "$PWD/dist:/new:ro" -v "$PWD:/src:ro" rockylinux:9 \
+            bash /src/tests/package/upgrade-from-1.2.sh "$VERSION"
 
   docker:
     # packaging/docker/Dockerfile (built from source here; image.yml builds the
