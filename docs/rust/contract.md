@@ -44,6 +44,9 @@ anything below is a bug in the rewrite, unless this document is changed first.
      never write at the same time.
    - Templates (`templates/services`, `profiles`, `snippets`) and overrides under
      `/etc/ca/templates/`, including the snippet syntax (`{{name}}`, `{{#list}}…{{/list}}`).
+     The shipped templates are compiled into `ca`; commands show them under the release
+     directory (`<release>/templates/...`), where the release tarball keeps a copy to read.
+     Edit a template by overriding it in `/etc/ca/templates/`, as with 1.2.x.
    - `known_hosts` (OpenSSH format), node keys (OpenSSH ed25519), `audit.jsonl`,
      `issued/`, the metrics file.
 4. **Key formats.** Read everything 1.2.x wrote:
@@ -132,6 +135,10 @@ Checked in CI by `tests/rust/budgets.sh`:
   another binary and fails on any difference.
 - `tests/golden/rust-covered` lists the recordings the Rust `ca` must already match; CI
   (`rust.yml`, job `golden`) enforces it, and the list grows each phase.
+- The recordings show the usual case. Each phase also compares the two implementations
+  side by side on edge cases in the lab (filters, errors, empty and broken files, template
+  overrides, failing and disabled certs, every HA role). The only differences allowed are
+  the version number and the clock.
 - Later phases add:
   - the integration lab against both implementations;
   - mixed-version runs (Rust control plane with Bash agents and the reverse, mixed HA
@@ -144,7 +151,7 @@ Checked in CI by `tests/rust/budgets.sh`:
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Workspace, CI, budgets, this contract, golden recordings | done |
-| 1 | Config, registry, state, templates; read-only commands | 1a done: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`); 1b: the rest |
+| 1 | Config, registry, state, templates; read-only commands | done. 1a: the CLI (every `--help`, the overview, usage errors, the privilege gate, `version`, `completion`). 1b: `list`, `node`/`cert`/`route` `ls` and `show`, `template`, `profile ls`/`show`, `status`, `metrics` (and `--write`), `audit`, `pki status`, `trust show`, `ha status`. Left for later phases: `status --live` (4), `ha status --live` (5), upgrading a schema-1 registry (2, it writes) |
 | 2 | PKI: key formats, signing, `init`, `pki`, `backup`/`restore`, registry-changing commands | |
 | 3 | Node agent (`ca-agent`, `ca-agent-priv`, `ca-agent bootstrap`) | |
 | 4 | Built-in SSH, the renewal engine, enrollment, `status --live`, `doctor` | |

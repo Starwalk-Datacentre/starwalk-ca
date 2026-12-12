@@ -1,0 +1,335 @@
+//! Reading certificates, and describing them the way `openssl x509` prints
+//! them (the Bash version's `-subject`, `-enddate`, `-fingerprint -sha256`,
+//! `-ext subjectAltName,extendedKeyUsage`), so the output stays identical.
+
+use std::fmt::Write as _;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use ca_core::b64;
+use x509_cert::Certificate;
+use x509_cert::der::asn1::ObjectIdentifier;
+use x509_cert::der::{Decode, Tag, Tagged};
+use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, SubjectAltName};
+use x509_cert::name::Name;
+
+/// One parsed certificate and its DER bytes.
+#[derive(Debug, Clone)]
+pub struct Cert {
+    der: Vec<u8>,
+    cert: Certificate,
+}
+
+const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const END: &str = "-----END CERTIFICATE-----";
+
+/// The DER of every `CERTIFICATE` PEM block in a text, in order (undecodable
+/// base64 skipped).
+pub fn pem_blocks(text: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(BEGIN) {
+        let after = rest.get(start + BEGIN.len()..).unwrap_or("");
+        let Some(end) = after.find(END) else { break };
+        if let Some(der) = after.get(..end).and_then(b64::decode) {
+            out.push(der);
+        }
+        rest = after.get(end + END.len()..).unwrap_or("");
+    }
+    out
+}
+
+impl Cert {
+    pub fn from_der(der: Vec<u8>) -> Option<Self> {
+        let cert = Certificate::from_der(&der).ok()?;
+        Some(Self { der, cert })
+    }
+
+    /// The first certificate of a PEM text, as `openssl x509 -in` reads it.
+    pub fn first_pem(text: &str) -> Option<Self> {
+        pem_blocks(text).into_iter().next().and_then(Self::from_der)
+    }
+
+    /// The first certificate of a PEM file.
+    pub fn load(path: &std::path::Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        Self::first_pem(&String::from_utf8_lossy(&bytes))
+    }
+
+    /// `openssl x509 -subject` without the `subject=` prefix.
+    pub fn subject(&self) -> String {
+        name_oneline(self.cert.tbs_certificate().subject())
+    }
+
+    pub fn issuer(&self) -> String {
+        name_oneline(self.cert.tbs_certificate().issuer())
+    }
+
+    /// `-serial`: the serial as upper-case hex bytes (sign padding stripped).
+    pub fn serial_hex(&self) -> String {
+        let b = self.cert.tbs_certificate().serial_number().as_bytes();
+        let b = match b {
+            [0, rest @ ..] if !rest.is_empty() => rest,
+            _ => b,
+        };
+        if b.is_empty() {
+            return "00".into();
+        }
+        b.iter().fold(String::new(), |mut s, x| {
+            let _ = write!(s, "{x:02X}");
+            s
+        })
+    }
+
+    pub fn not_before(&self) -> i64 {
+        secs(
+            self.cert
+                .tbs_certificate()
+                .validity()
+                .not_before
+                .to_unix_duration(),
+        )
+    }
+
+    pub fn not_after(&self) -> i64 {
+        secs(
+            self.cert
+                .tbs_certificate()
+                .validity()
+                .not_after
+                .to_unix_duration(),
+        )
+    }
+
+    /// `-fingerprint -sha256`: upper-case hex pairs joined by colons.
+    pub fn sha256_fingerprint(&self) -> String {
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &self.der);
+        d.as_ref()
+            .iter()
+            .map(|x| format!("{x:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+
+    fn extensions(&self) -> &[x509_cert::ext::Extension] {
+        self.cert
+            .tbs_certificate()
+            .extensions()
+            .map_or(&[], |e| e.as_slice())
+    }
+
+    /// basicConstraints says CA:TRUE.
+    pub fn is_ca(&self) -> bool {
+        self.extensions().iter().any(|e| {
+            e.extn_id == ID_BASIC_CONSTRAINTS
+                && BasicConstraints::from_der(e.extn_value.as_bytes()).is_ok_and(|b| b.ca)
+        })
+    }
+
+    /// `-ext subjectAltName,extendedKeyUsage`: the lines openssl prints for
+    /// them, in the certificate's order, without indentation.
+    pub fn san_eku_lines(&self) -> Vec<String> {
+        if self.extensions().is_empty() {
+            return vec!["No extensions in certificate".into()];
+        }
+        let mut out = Vec::new();
+        for e in self.extensions() {
+            let crit = if e.critical { "critical" } else { "" };
+            let raw = e.extn_value.as_bytes();
+            if e.extn_id == ID_SAN {
+                out.push(format!("X509v3 Subject Alternative Name: {crit}"));
+                out.push(match SubjectAltName::from_der(raw) {
+                    Ok(san) => san
+                        .0
+                        .iter()
+                        .map(general_name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    Err(_) => hex_dump(raw),
+                });
+            } else if e.extn_id == ID_EKU {
+                out.push(format!("X509v3 Extended Key Usage: {crit}"));
+                out.push(match ExtendedKeyUsage::from_der(raw) {
+                    Ok(eku) => eku.0.iter().map(eku_name).collect::<Vec<_>>().join(", "),
+                    Err(_) => hex_dump(raw),
+                });
+            }
+        }
+        out
+    }
+}
+
+fn secs(d: std::time::Duration) -> i64 {
+    i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
+}
+
+const ID_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
+const ID_SAN: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
+const ID_EKU: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
+
+fn hex_dump(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// OpenSSL's short name of a name attribute, if it has one.
+fn attr_short_name(oid: &str) -> Option<&'static str> {
+    Some(match oid {
+        "2.5.4.3" => "CN",
+        "2.5.4.4" => "SN",
+        "2.5.4.5" => "serialNumber",
+        "2.5.4.6" => "C",
+        "2.5.4.7" => "L",
+        "2.5.4.8" => "ST",
+        "2.5.4.9" => "street",
+        "2.5.4.10" => "O",
+        "2.5.4.11" => "OU",
+        "2.5.4.12" => "title",
+        "2.5.4.13" => "description",
+        "2.5.4.15" => "businessCategory",
+        "2.5.4.17" => "postalCode",
+        "2.5.4.41" => "name",
+        "2.5.4.42" => "GN",
+        "2.5.4.43" => "initials",
+        "2.5.4.44" => "generationQualifier",
+        "2.5.4.46" => "dnQualifier",
+        "2.5.4.65" => "pseudonym",
+        "2.5.4.97" => "organizationIdentifier",
+        "1.2.840.113549.1.9.1" => "emailAddress",
+        "0.9.2342.19200300.100.1.1" => "UID",
+        "0.9.2342.19200300.100.1.25" => "DC",
+        "1.3.6.1.4.1.311.60.2.1.3" => "jurisdictionC",
+        _ => return None,
+    })
+}
+
+/// A directory string's text (UTF8, Printable, IA5, Teletex/T61 as Latin-1,
+/// BMP, Universal); None for anything else.
+fn string_value(tag: Tag, bytes: &[u8]) -> Option<String> {
+    match tag {
+        Tag::Utf8String | Tag::PrintableString | Tag::Ia5String | Tag::VisibleString => {
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        }
+        Tag::TeletexString => Some(bytes.iter().map(|&b| char::from(b)).collect()),
+        Tag::BmpString => {
+            let units: Vec<u16> = bytes
+                .chunks(2)
+                .map(|c| {
+                    u16::from_be_bytes([
+                        c.first().copied().unwrap_or(0),
+                        c.get(1).copied().unwrap_or(0),
+                    ])
+                })
+                .collect();
+            String::from_utf16(&units).ok()
+        }
+        _ => None,
+    }
+}
+
+/// RFC 2253 escaping as OpenSSL's `esc_2253` + `esc_ctrl` do it.
+fn escape_2253(v: &str) -> String {
+    let n = v.chars().count();
+    let mut out = String::new();
+    for (i, c) in v.chars().enumerate() {
+        let edge = (i == 0 && (c == '#' || c == ' ')) || (i + 1 == n && c == ' ');
+        if matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';') || edge {
+            out.push('\\');
+            out.push(c);
+        } else if (c as u32) < 0x20 || c == '\u{7f}' {
+            let _ = write!(out, "\\{:02X}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A name as OpenSSL 3 prints it by default: `O=Example, CN=Example Root CA`.
+pub fn name_oneline(name: &Name) -> String {
+    name.iter_rdn()
+        .map(|rdn| {
+            rdn.iter()
+                .map(|atv| {
+                    let oid = atv.oid.to_string();
+                    let key = attr_short_name(&oid).map_or(oid, str::to_owned);
+                    let val = match string_value(atv.value.tag(), atv.value.value()) {
+                        Some(s) => escape_2253(&s),
+                        None => format!("#{}", hex_lower(atv.value.value())),
+                    };
+                    format!("{key}={val}")
+                })
+                .collect::<Vec<_>>()
+                .join(" + ")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn hex_lower(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn general_name(g: &GeneralName) -> String {
+    match g {
+        GeneralName::DnsName(s) => format!("DNS:{}", s.as_str()),
+        GeneralName::Rfc822Name(s) => format!("email:{}", s.as_str()),
+        GeneralName::UniformResourceIdentifier(s) => format!("URI:{}", s.as_str()),
+        GeneralName::IpAddress(o) => {
+            let b = o.as_bytes();
+            if let Ok(a) = <[u8; 4]>::try_from(b) {
+                format!("IP Address:{}", Ipv4Addr::from(a))
+            } else if let Ok(a) = <[u8; 16]>::try_from(b) {
+                let groups = Ipv6Addr::from(a).segments();
+                format!(
+                    "IP Address:{}",
+                    groups
+                        .iter()
+                        .map(|g| format!("{g:X}"))
+                        .collect::<Vec<_>>()
+                        .join(":")
+                )
+            } else {
+                "IP Address:<invalid>".into()
+            }
+        }
+        GeneralName::DirectoryName(n) => format!("DirName:{}", name_oneline(n)),
+        GeneralName::RegisteredId(oid) => format!("Registered ID:{oid}"),
+        GeneralName::OtherName(_) => "othername:<unsupported>".into(),
+        GeneralName::EdiPartyName(_) => "EdiPartyName:<unsupported>".into(),
+    }
+}
+
+fn eku_name(oid: &ObjectIdentifier) -> String {
+    match oid.to_string().as_str() {
+        "1.3.6.1.5.5.7.3.1" => "TLS Web Server Authentication".into(),
+        "1.3.6.1.5.5.7.3.2" => "TLS Web Client Authentication".into(),
+        "1.3.6.1.5.5.7.3.3" => "Code Signing".into(),
+        "1.3.6.1.5.5.7.3.4" => "E-mail Protection".into(),
+        "1.3.6.1.5.5.7.3.8" => "Time Stamping".into(),
+        "1.3.6.1.5.5.7.3.9" => "OCSP Signing".into(),
+        "2.5.29.37.0" => "Any Extended Key Usage".into(),
+        other => other.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaping() {
+        assert_eq!(escape_2253("Golden CA"), "Golden CA");
+        assert_eq!(escape_2253("a,b+c"), "a\\,b\\+c");
+        assert_eq!(escape_2253(" x "), "\\ x\\ ");
+        assert_eq!(escape_2253("#1"), "\\#1");
+    }
+
+    #[test]
+    fn pem_split() {
+        let t = format!("junk\n{BEGIN}\nZm9v\n{END}\nmore\n{BEGIN}\nYmFy\n{END}\n");
+        assert_eq!(pem_blocks(&t), vec![b"foo".to_vec(), b"bar".to_vec()]);
+    }
+}

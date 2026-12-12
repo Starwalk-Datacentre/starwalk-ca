@@ -13,6 +13,9 @@ name = "ca"
 path = "src/main.rs"
 
 [dependencies]
+ca-pki.workspace = true
+ca-ssh.workspace = true
+serde_json.workspace = true
 ca-core.workspace = true
 rustix.workspace = true
 
