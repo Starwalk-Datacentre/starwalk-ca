@@ -1,0 +1,13 @@
+# Review is requested from the maintainers for every change.
+# Security sensitive paths are listed on their own so ownership stays explicit as the
+# team grows: CA key handling, the node agent and its root helper, installers, releases.
+*                     @TheLinuxGuy-ssh
+
+/crates/              @TheLinuxGuy-ssh
+/lib/                 @TheLinuxGuy-ssh
+/node/                @TheLinuxGuy-ssh
+/packaging/           @TheLinuxGuy-ssh
+/install.sh           @TheLinuxGuy-ssh
+/.github/             @TheLinuxGuy-ssh
+/SECURITY.md          @TheLinuxGuy-ssh
+/deny.toml            @TheLinuxGuy-ssh
