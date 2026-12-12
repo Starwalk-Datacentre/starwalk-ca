@@ -200,6 +200,8 @@ jobs:
         run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall-vs-bash.bats
       - name: upgrade --file, Bash and Rust side by side (update.bats only covers it refused on a package)
         run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-file-vs-bash.bats
+      - name: upgrade of a package install, against 2.0's per-architecture package names
+        run: CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-package.bats
       - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
         run: |
           CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \
