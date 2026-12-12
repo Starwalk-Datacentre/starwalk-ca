@@ -1,0 +1,326 @@
+name: image
+
+# The official StarWalk CA container image, for linux/amd64 and linux/arm64:
+#
+#   ghcr.io/starwalk-datacentre/starwalk-ca     always
+#   docker.io/<DOCKERHUB_NAMESPACE>/starwalk-ca when Docker Hub is set up (below)
+#
+# The image is built from a published release, not from source: the signed
+# release tarballs are downloaded, checked against SHA256SUMS and its sigstore
+# signature (the same check get.sh and `ca upgrade` make), and their files are
+# copied into packaging/docker/Dockerfile's runtime stage (CA_BINARY=release).
+# The `ca` in the image is therefore the exact binary that release ships.
+#
+# Tags: the version (2.0.0) always. 2.0, 2 and latest also move to it when this
+# release is the repository's latest release (a pre-release, or an older
+# version rebuilt later, gets its version tag only). Each pushed image gets an
+# SBOM and a SLSA provenance attestation, and is signed with cosign (keyless,
+# this workflow's GitHub identity).
+#
+# When it runs:
+#   - release.yml calls it after a Rust release (2.0.0 or later) is published.
+#   - By hand (Actions > image > Run workflow, on main) for a release that is
+#     already out, e.g. to publish the first image for v2.0.0. Leave "push"
+#     unticked for a dry run.
+#   - On pull requests that change the image: a full multi-arch build and test
+#     against the latest release, pushed nowhere.
+#
+# Docker Hub is optional. It is used when all three of these are set in the
+# repository settings (Settings > Secrets and variables > Actions):
+#   variable DOCKERHUB_NAMESPACE   the Docker Hub organization: starwalkdatacentre
+#   secret   DOCKERHUB_USERNAME    the Docker Hub user the token belongs to
+#   secret   DOCKERHUB_TOKEN       an access token with Read & Write on that org's repositories
+# Without them the Docker Hub steps are skipped and GHCR is published alone.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build the image from (v2.0.0 or later)
+        required: true
+        type: string
+      push:
+        description: Push the image to the registries
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build the image from (v2.0.0 or later)
+        required: true
+        type: string
+      push:
+        description: Push the image (unticked is a dry run)
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - packaging/docker/**
+      - .github/workflows/image.yml
+      - docker-compose.yml
+      - docker-compose.build.yml
+
+# Nothing by default; the job asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: image-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read     # download the release assets
+      packages: write    # push to ghcr.io
+      id-token: write    # keyless cosign signature
+    env:
+      PLATFORMS: linux/amd64,linux/arm64
+      DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+      HAVE_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && vars.DOCKERHUB_NAMESPACE != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which release, and whether to push
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUSH: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          tag="${INPUT_TAG:-$latest}"
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::'$tag' is not a release tag like v2.0.0"; exit 1 ;;
+          esac
+
+          # Push only from a release tag (release.yml) or a run by hand on main.
+          push=false
+          if [ "$EVENT" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "$INPUT_PUSH" != false ]; then
+            push=true
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_PUSH" = true ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::run this workflow on main to push"; exit 1
+            fi
+            push=true
+          fi
+
+          # 2.0, 2 and latest only follow the repository's latest release.
+          floating=false
+          if [ "$tag" = "$latest" ]; then floating=true; fi
+
+          # The commit the release was built from, for the revision label.
+          revision="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+
+          images="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ "$HAVE_DOCKERHUB" = true ]; then
+            images="$images"$'\n'"docker.io/${DOCKERHUB_NAMESPACE,,}/starwalk-ca"
+          else
+            echo "::notice::Docker Hub is not set up (DOCKERHUB_NAMESPACE, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN): publishing to GHCR only"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "push=$push"
+            echo "floating=$floating"
+            echo "revision=$revision"
+            echo "images<<EOF"
+            echo "$images"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "release $tag (latest: $latest), push=$push, floating tags=$floating, revision $revision"
+
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" \
+            --pattern 'starwalk-ca-*-x86_64.tar.gz' --pattern 'starwalk-ca-*-aarch64.tar.gz' \
+            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
+          ls -l "$RUNNER_TEMP/assets"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify the release (checksums and sigstore signature)
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          # Both architectures must be present and covered by SHA256SUMS.
+          for arch in x86_64 aarch64; do
+            f="starwalk-ca-${TAG#v}-$arch.tar.gz"
+            grep -q "  $f\$" SHA256SUMS || { echo "::error::$f is not in SHA256SUMS (images start at 2.0.0)"; exit 1; }
+          done
+
+      - name: Lay out the image files by architecture
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/release-dist"
+          for pair in x86_64:amd64 aarch64:arm64; do
+            arch="${pair%%:*}" platform="${pair#*:}"
+            mkdir -p "$RUNNER_TEMP/unpack/$arch" "$dist/$platform"
+            tar -xzf "$RUNNER_TEMP/assets/starwalk-ca-$VERSION-$arch.tar.gz" -C "$RUNNER_TEMP/unpack/$arch"
+            src="$RUNNER_TEMP/unpack/$arch/starwalk-ca-$VERSION"
+            cp "$src/ca" "$dist/$platform/ca"
+            cp -R "$src/templates" "$src/node" "$src/LICENSE" "$dist/$platform/"
+          done
+          file "$dist"/*/ca
+          echo "RELEASE_DIST=$dist" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and test each architecture
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            t="starwalk-ca:test-${platform#linux/}"
+            docker buildx build --load --provenance=false --platform "$platform" -t "$t" \
+              -f packaging/docker/Dockerfile --build-arg CA_BINARY=release \
+              --build-context "release-dist=$RELEASE_DIST" .
+            got="$(docker run --rm --platform "$platform" "$t" version)"
+            [ "$got" = "ca v$VERSION" ] || { echo "::error::$platform: expected 'ca v$VERSION', got '$got'"; exit 1; }
+            [ "$(docker run --rm --platform "$platform" --entrypoint id "$t" -u)" = 1000 ]
+            docker run --rm --platform "$platform" --entrypoint curl "$t" --version >/dev/null
+            echo "$platform: $got, uid 1000, curl present"
+          done
+          # init, then the renewal loop until the healthcheck reports healthy (amd64)
+          docker volume create image-test >/dev/null
+          echo "correct horse battery staple" > "$RUNNER_TEMP/pass"
+          printf 'name = Image test CA\npassphrase-file = /tmp/pass\npassphrase-store = file\nno-timer = yes\n' > "$RUNNER_TEMP/answers"
+          docker run --rm -v image-test:/data -v "$RUNNER_TEMP/pass:/tmp/pass:ro" -v "$RUNNER_TEMP/answers:/tmp/answers:ro" \
+            starwalk-ca:test-amd64 init --answers /tmp/answers --yes >/dev/null
+          docker run -d --name image-test -v image-test:/data -e CA_TICK_INTERVAL=5 \
+            --health-interval 3s --health-start-period 1s starwalk-ca:test-amd64
+          for _ in $(seq 1 40); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' image-test)" = healthy ] && break
+            sleep 1
+          done
+          docker logs image-test
+          [ "$(docker inspect -f '{{.State.Health.Status}}' image-test)" = healthy ]
+          docker stop image-test >/dev/null
+          docker rm image-test >/dev/null
+          docker volume rm image-test >/dev/null
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.plan.outputs.images }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.plan.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.plan.outputs.tag }},enable=${{ steps.plan.outputs.floating }}
+            type=semver,pattern={{major}},value=${{ steps.plan.outputs.tag }},enable=${{ steps.plan.outputs.floating }}
+            type=raw,value=latest,enable=${{ steps.plan.outputs.floating }}
+          labels: |
+            org.opencontainers.image.title=StarWalk CA
+            org.opencontainers.image.description=Private certificate authority for internal Linux servers. Issues short-lived TLS certificates and installs and renews them over SSH.
+            org.opencontainers.image.vendor=StarWalk Datacentre
+            org.opencontainers.image.documentation=https://github.com/Starwalk-Datacentre/starwalk-ca#try-it-with-docker-compose
+            org.opencontainers.image.revision=${{ steps.plan.outputs.revision }}
+          annotations: |
+            org.opencontainers.image.title=StarWalk CA
+            org.opencontainers.image.description=Private certificate authority for internal Linux servers. Issues short-lived TLS certificates and installs and renews them over SSH.
+            org.opencontainers.image.vendor=StarWalk Datacentre
+            org.opencontainers.image.revision=${{ steps.plan.outputs.revision }}
+
+      - name: Log in to GitHub Container Registry
+        if: steps.plan.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Log in to Docker Hub
+        if: steps.plan.outputs.push == 'true' && env.HAVE_DOCKERHUB == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build multi-arch${{ steps.plan.outputs.push == 'true' && ' and push' || ' (no push)' }}
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          build-args: CA_BINARY=release
+          build-contexts: release-dist=${{ env.RELEASE_DIST }}
+          platforms: ${{ env.PLATFORMS }}
+          push: ${{ steps.plan.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          sbom: true
+          provenance: mode=max
+
+      - name: Sign the image (cosign, keyless)
+        if: steps.plan.outputs.push == 'true'
+        env:
+          IMAGES: ${{ steps.plan.outputs.images }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          while read -r image; do
+            [ -n "$image" ] || continue
+            cosign sign --yes "$image@$DIGEST"
+          done <<< "$IMAGES"
+
+      - name: Summary
+        env:
+          IMAGES: ${{ steps.plan.outputs.images }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PUSHED: ${{ steps.plan.outputs.push }}
+        run: |
+          {
+            if [ "$PUSHED" = true ]; then echo "### Published"; else echo "### Built and tested (not pushed)"; fi
+            echo
+            echo "Digest: \`$DIGEST\`"
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+            if [ "$PUSHED" = true ]; then
+              ghcr="$(head -n1 <<< "$IMAGES")"
+              echo
+              echo "Verify:"
+              echo
+              echo '```sh'
+              echo "cosign verify $ghcr@$DIGEST \\"
+              echo "  --certificate-identity-regexp '^https://github\\.com/$GITHUB_REPOSITORY/\\.github/workflows/image\\.yml@refs/' \\"
+              echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

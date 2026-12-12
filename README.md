@@ -220,24 +220,25 @@ Then work through the [hardening checklist](docs/security.md#hardening-checklist
 
 ## Try it with Docker Compose
 
-Good for trying StarWalk CA without installing anything on a host. It runs the same `ca` with all of
-its data in one volume, and a loop in the container does what the systemd timers do on a native
-install.
+Good for trying StarWalk CA without installing anything on a host. The official image runs the same
+`ca` with all of its data in one volume, and a loop in the container does what the systemd timers do
+on a native install.
 
 ```sh
-git clone https://github.com/Starwalk-Datacentre/starwalk-ca
-cd starwalk-ca
-docker compose build                                    # compiles ca and its node agent
+curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/docker-compose.yml
 docker compose run --rm ca init --name "Example CA"     # once: makes the CA
 docker compose up -d                                    # starts the renewal loop
+docker compose ps                                       # healthy once the loop has run
 ```
 
 Any `ca` command runs the same way, with `docker compose run --rm ca` in front of it. To enroll a
-server, run the node installer from your checkout on it (as in [step 3](#3-prepare-the-server)),
-then enroll from the container. The container must be able to reach the server on ports 22 and 2222.
+server, copy the node installer out of the image and run it on the server (as in
+[step 3](#3-prepare-the-server)), then enroll from the container. The container must be able to reach
+the server on ports 22 and 2222.
 
 ```sh
-scp node/install.sh you@10.0.0.20:ca-node-install.sh
+docker compose cp ca:/opt/starwalk-ca/current/node/install.sh ./ca-node-install.sh
+scp ca-node-install.sh you@10.0.0.20:
 ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
 
 docker compose run --rm ca node add web-1 --ip 10.0.0.20 --port 2222 --user bootstrap-xxxxxxxx
@@ -264,9 +265,37 @@ often it runs. `docker-compose.yml` lists the other settings.
 > or run `docker` on that host can use your CA. Run production on a host with the
 > [install script](#quick-start).
 
-Without Compose: `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`, then
-`docker run --rm -it -v ca-data:/data starwalk-ca init --name "Example CA"` and
-`docker run --rm -v ca-data:/data starwalk-ca status`.
+### The image
+
+| | |
+|---|---|
+| **Image** | `ghcr.io/starwalk-datacentre/starwalk-ca`, also on Docker Hub as `starwalkdatacentre/starwalk-ca` |
+| **Tags** | `2.0.0` (one release, used in `docker-compose.yml`), `2.0` (newest 2.0.x), `2` and `latest` |
+| **Platforms** | `linux/amd64`, `linux/arm64` |
+| **Contents** | The `ca` binary from the signed release tarball, on Alpine, running as uid 1000 |
+| **Data** | `/data` (mount a volume there) |
+| **Default command** | The renewal loop. With arguments it runs that `ca` command instead |
+
+Without Compose:
+
+```sh
+docker run --rm -it -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 init --name "Example CA"
+docker run -d --name starwalk-ca -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0
+docker exec starwalk-ca ca status
+```
+
+Every image is signed with [cosign](https://docs.sigstore.dev/) and comes with an SBOM and build
+provenance. To check the signature before you run it:
+
+```sh
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 \
+  --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+To build the image from a checkout instead:
+`docker compose -f docker-compose.yml -f docker-compose.build.yml build`, or
+`docker build -t starwalk-ca -f packaging/docker/Dockerfile .`.
 
 ## Run the binary directly
 
