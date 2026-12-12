@@ -35,6 +35,7 @@ id ca >/dev/null || fail "no 'ca' user"
 if command -v dpkg >/dev/null; then dpkg -L starwalk-ca | grep -q '/usr/share/doc/starwalk-ca/docs/security.md' || fail "no docs in the package"
 else [[ -f /usr/share/doc/starwalk-ca/docs/security.md ]] || fail "no docs"; fi
 [[ -f /usr/share/licenses/starwalk-ca/LICENSE ]] || fail "no licence"
+[[ -f /usr/share/licenses/starwalk-ca/THIRD_PARTY_LICENSES.md ]] || fail "no third party licences"
 ca completion bash | grep -q 'complete -F _ca ca' || fail "ca completion bash"
 say "files, account and completions ok"
 

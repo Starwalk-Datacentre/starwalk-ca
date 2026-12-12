@@ -14,7 +14,8 @@
 #   node/install.sh    opens a node's enrollment window (README: copied to each node)
 #   packaging/         systemd units, sysusers.d, tmpfiles.d, repair-credential.sh,
 #                      restore-timers.sh (install.sh and `ca doctor` use them)
-#   templates/, completions/, docs/, README.md, LICENSE, CHANGELOG.md, SECURITY.md
+#   templates/, completions/, docs/, README.md, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md,
+#                      CHANGELOG.md, SECURITY.md
 #
 # None of the 1.2.x Bash implementation (commands/, the rest of lib/, node/agent/)
 # and none of packaging/install-tools.sh (step and gum) goes in.
@@ -44,7 +45,7 @@ cp "$root/node/install.sh" "$stage/node/"
 cp -R "$root/packaging/systemd" "$root/packaging/sysusers.d" "$root/packaging/tmpfiles.d" "$stage/packaging/"
 cp "$root/packaging/repair-credential.sh" "$root/packaging/restore-timers.sh" "$stage/packaging/"
 cp -R "$root/templates" "$root/completions" "$root/docs" "$stage/"
-for f in README.md LICENSE CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
+for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
 
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +

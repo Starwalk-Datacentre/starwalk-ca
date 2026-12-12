@@ -71,7 +71,7 @@ RUN set -eu; \
     mkdir -p /out; \
     cp "target/$target/release/ca" /out/ca; \
     mkdir -p /out/node; \
-    cp -R templates LICENSE /out/; \
+    cp -R templates LICENSE NOTICE THIRD_PARTY_LICENSES.md /out/; \
     cp node/install.sh /out/node/
 
 FROM scratch AS source
