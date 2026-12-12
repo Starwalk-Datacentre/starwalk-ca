@@ -184,7 +184,7 @@ jobs:
             tar -xzf "$RUNNER_TEMP/assets/starwalk-ca-$VERSION-$arch.tar.gz" -C "$RUNNER_TEMP/unpack/$arch"
             src="$RUNNER_TEMP/unpack/$arch/starwalk-ca-$VERSION"
             cp "$src/ca" "$dist/$platform/ca"
-            cp -R "$src/templates" "$src/node" "$src/LICENSE" "$dist/$platform/"
+            cp -R "$src/templates" "$src/node" "$src/LICENSE" "$src/NOTICE" "$src/THIRD_PARTY_LICENSES.md" "$dist/$platform/"
           done
           file "$dist"/*/ca
           echo "RELEASE_DIST=$dist" >> "$GITHUB_ENV"
