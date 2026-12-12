@@ -1,13 +1,13 @@
 # StarWalk CA 2.0 — the Rust rewrite (see docs/rust/contract.md).
-# The Bash implementation (ca, lib/, commands/, node/) stays the shipped product
-# until the Rust one passes the full compatibility suite.
+# Since 2.0.0 the Rust binary is the shipped product. The Bash implementation (ca, lib/,
+# commands/, node/) stays in the tree for the 1.2.x line and the release layout.
 
 [workspace]
 resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.0.0-beta.1"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"

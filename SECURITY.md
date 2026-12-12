@@ -16,7 +16,7 @@ release notes unless you would rather not be named.
 
 | Version | Supported |
 |---|---|
-| 2.0.x (beta) | yes — the Rust rewrite, [docs/rust/contract.md](docs/rust/contract.md) |
+| 2.0.x | yes — the Rust rewrite, current stable, [docs/rust/contract.md](docs/rust/contract.md) |
 | 1.2.x | yes |
 | 1.1.x | yes |
 | < 1.1 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |

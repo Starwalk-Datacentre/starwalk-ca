@@ -24,10 +24,9 @@ reloads the services that use them, and keeps renewing them.
 - **mTLS in one command.** Both ends of a reverse proxy → app connection get matching certificates.
 
 > [!NOTE]
-> **2.0 is a rewrite in Rust, now in beta** ([2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1)).
-> It keeps the commands, files, node protocol, `--json` output and exit codes of 1.2.x. The stable
-> release is still **1.2.2**. This README describes 2.0; see [versions](#versions) for what that means
-> for you.
+> **2.0 is a rewrite in Rust** ([2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0)), now the
+> stable release. It keeps the commands, files, node protocol, `--json` output and exit codes of 1.2.x.
+> Coming from 1.2.x? See [upgrading](#upgrading-from-12x).
 
 ## What it looks like
 
@@ -112,14 +111,14 @@ Run every command **on the control plane** unless it says otherwise.
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
 less get.sh                       # read it first
-sudo bash get.sh 2.0.0-beta.1     # without a version it installs the stable 1.2.2
+sudo bash get.sh                  # the latest stable release, 2.0.0
 ```
 
 `get.sh` checks the download against the release's `SHA256SUMS` (and its sigstore signature, when
 `cosign` is installed) before anything runs. The installer then sets up the `ca` user, the
 directories and the systemd units. It never creates or changes a CA, and is safe to run again.
 
-The installer in this beta still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
+The 2.0.0 installer still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
 `step` and `gum` command line tools from pinned, checksum checked downloads), and stops if `step`
 cannot be installed. The 2.0 binary uses none of them. On Rocky or Alma, first run
 `sudo dnf install epel-release`; on RHEL, [enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/).
@@ -275,7 +274,7 @@ Without Compose: `docker build -t starwalk-ca -f packaging/docker/Dockerfile .`,
 architecture, check it and run it:
 
 ```sh
-v=2.0.0-beta.1
+v=2.0.0
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -331,8 +330,8 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 
 | Version | Status | Install |
 |---|---|---|
-| [2.0.0-beta.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1) | Beta. The Rust rewrite, one static binary | `sudo bash get.sh 2.0.0-beta.1` (tarballs only, no packages yet) |
-| [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Stable. The Bash version | `sudo bash get.sh`, or the `.deb` / `.rpm` |
+| [2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh` (tarballs only, no packages yet) |
+| [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` |
 
 2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
 [report it](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose). Both are supported, see the
@@ -345,12 +344,12 @@ Your CA, its files and your nodes stay as they are. Install 2.0 over the existin
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
-sudo bash get.sh 2.0.0-beta.1
+sudo bash get.sh
 sudo ca doctor
 ```
 
-`sudo ca upgrade --rollback` goes back to 1.2.2. Run from 1.2.2, `sudo ca upgrade 2.0.0-beta.1` does
-not work yet: it looks for a tarball name that 2.0 releases do not use. Use `get.sh` as above, or
+`sudo ca upgrade --rollback` goes back to 1.2.2. Run from 1.2.2, `sudo ca upgrade` (with or without
+a version) does not work yet: it looks for a tarball name that 2.0 releases do not use. Use `get.sh` as above, or
 `ca upgrade --file` with the downloaded tarball (see [docs/migration.md](docs/migration.md#from-12-to-20-the-rust-rewrite)).
 
 Nodes keep working with their 1.x agent. To move one to the 2.0 agent, which no longer needs openssl
@@ -361,15 +360,14 @@ on the node: `sudo ca node bundle > agent.sh`, run `sudo bash agent.sh` on the n
 
 | Method | How |
 |---|---|
-| **The stable 1.2.2** | `sudo bash get.sh`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0-beta.1 has no packages yet |
+| **The previous 1.2.2** | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0 has no packages yet |
 | **A specific version** | `sudo bash get.sh <version>` |
 | **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [Run the binary directly](#run-the-binary-directly) |
-| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (this beta's installer still checks for `step`) |
+| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (the 2.0.0 installer still checks for `step`) |
 | **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
 
 **Upgrade:** `sudo ca upgrade` finds the newest stable release, shows it and asks before installing
-it (`ca update --check` only looks). On 2.0.0-beta.1 it reports that you are ahead of 1.2.2 and
-changes nothing. `sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes
+it (`ca update --check` only looks). `sudo ca upgrade <version>` installs a given one; `sudo ca upgrade --rollback` undoes
 a tarball upgrade.
 
 **Uninstall:** `sudo ca uninstall` (`--dry-run` shows what goes). Your CA in `/etc/ca` and
@@ -408,7 +406,7 @@ a tarball upgrade.
 
 ### Known limits
 
-- **2.0 is a beta.** Enrollment and renewal through the 2.0 agent, and a mixed 2.0 and 1.2.x HA pair, are still being verified on real nodes outside CI.
+- **2.0 is new.** It runs on our own infrastructure and every release passes the full CI suite, but it has not yet been used widely. A mixed 2.0 and 1.2.x HA pair has only been tested in CI.
 - **No CRL or OCSP.** A replaced certificate is valid until it expires, so lifetimes are short.
 - **No ACME.** Certificates are pushed by the control plane, which must reach your servers over SSH.
 - **No HSM or TPM.** The CA keys are files on the control plane, encrypted with your passphrase.
@@ -417,8 +415,9 @@ a tarball upgrade.
 
 ## FAQ
 
-**Is it ready for production?** 1.2.2 is the stable release. 2.0 is a beta: try it in a lab or next
-to 1.2.2 first, and keep a `--format legacy` backup so you can roll back. Before you rely on either,
+**Is it ready for production?** 2.0.0 is the stable release and runs on our own infrastructure. It is
+new, so try it in a lab first, and when upgrading from 1.2.x keep a `--format legacy` backup so you can
+roll back. Before you rely on either,
 read the [known limits](#known-limits) and the [security model](docs/security.md).
 
 **Why push over SSH instead of ACME?** Your servers need nothing listening and no client running

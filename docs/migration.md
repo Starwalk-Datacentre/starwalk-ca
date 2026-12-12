@@ -5,25 +5,25 @@
 2.0 replaces the Bash `ca` with one static binary. Your CA does not change: configuration and data
 stay in `/etc/ca` and `/var/lib/ca`, the units are still `ca-renew.*` and `ca-ha.*`, and the commands,
 `--json` output and exit codes are the same. [What 2.0 keeps and changes](rust/contract.md) has the
-details. 2.0.0-beta.1 is a GitHub pre-release with per-architecture tarballs only; there are no
+details. 2.0.0 ships per-architecture tarballs only; there are no
 `.deb` or `.rpm` packages for it yet.
 
 **Control plane.** Install 2.0 over the existing install. Either run the installer:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
-sudo bash get.sh 2.0.0-beta.1
+sudo bash get.sh                  # the latest stable release, 2.0.0
 ```
 
 or download the tarball for your architecture with `SHA256SUMS` from the
-[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0-beta.1) and run:
+[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) and run:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-2.0.0-beta.1-$(uname -m).tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-2.0.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
-`sudo ca upgrade 2.0.0-beta.1` does not work from 1.2.2: 1.2.2 looks for
-`starwalk-ca-2.0.0-beta.1.tar.gz`, and 2.0 releases name each tarball by architecture. Then run
+`sudo ca upgrade` (with or without a version) does not work from 1.2.2 yet: 1.2.2 looks for
+`starwalk-ca-2.0.0.tar.gz`, and 2.0 releases name each tarball by architecture. Then run
 `sudo ca doctor`. `sudo ca upgrade --rollback` goes back to 1.2.2.
 
 **Backups.** 2.0 writes a new, authenticated backup format by default. 1.2.x cannot read it, so if

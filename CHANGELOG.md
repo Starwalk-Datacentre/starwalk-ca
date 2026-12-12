@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0 — the Rust rewrite is the stable release
+
+2.0.0 is 2.0.0-beta.1 promoted to stable, after running it on our own infrastructure. Everything in
+the beta notes below applies.
+
+- **Faster in day to day use.** Commands that shelled out to jq, openssl, ssh and step in 1.2.x now
+  run inside one binary. On our own servers the speed-up is clear in everyday work, not only in
+  benchmarks.
+- `sudo bash get.sh` with no version now installs 2.0.0, since it is the latest stable release.
+- Fix: `docker compose run --rm ca <command>` runs the command instead of failing on the entrypoint
+  (`docker-compose.yml`).
+- Docs: the README covers 2.0 (quick start, Docker, running the binary, versions, FAQ), and
+  `docs/migration.md` has the 1.2 to 2.0 steps.
+- Known gaps, tracked for 2.0.1: `ca upgrade` run from 1.2.2 cannot fetch a 2.0 release (use
+  `get.sh` or `ca upgrade --file`); the installer still sets up `step` and `gum`, which the 2.0 binary
+  does not use; there are no `.deb` or `.rpm` packages for 2.0 yet.
+
 ## 2.0.0-beta.1 — the Rust rewrite (beta)
 
 - **`ca` is now a single static binary (Rust), not Bash + jq/ssh/openssl/step.** Same command
