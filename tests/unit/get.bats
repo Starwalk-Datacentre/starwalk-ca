@@ -114,3 +114,27 @@ CURL
   '
   [ "$status" -ne 0 ]; [[ "$output" == *"No Starwalk CA 2.0 release for architecture 'riscv64'"* ]]
 }
+
+@test "CA_REQUIRE_SIGNATURE=1 without cosign: refused before anything runs; with cosign the signature is checked" {
+  # the plain, unsigned path still works without the setting (see the first test)
+  if command -v cosign >/dev/null; then skip "cosign is installed on this machine"; fi
+  CA_REQUIRE_SIGNATURE=1 run bash "$G" 1.9.9
+  [ "$status" -ne 0 ]; [[ "$output" == *"CA_REQUIRE_SIGNATURE=1 but cosign is not installed"* && "$output" != *INSTALLER-RAN* ]]
+  # with a (fake, accepting) cosign the same setting installs, after checking the signature
+  cat > "$BATS_TEST_TMPDIR/bin/curl" <<CURL
+#!/bin/bash
+out=""; url=""
+while (( \$# )); do case "\$1" in -o) out="\$2"; shift ;; -H) shift ;; -*) ;; *) url="\$1" ;; esac; shift; done
+case "\$url" in
+  */download/v1.9.9/SHA256SUMS.sigstore.json) echo '{}' > "\$out" ;;
+  */download/v1.9.9/starwalk-ca-1.9.9.tar.gz) cp "$R/starwalk-ca-1.9.9.tar.gz" "\$out" ;;
+  */download/v1.9.9/SHA256SUMS) cp "$R/SHA256SUMS" "\$out" ;;
+  *) exit 22 ;;
+esac
+CURL
+  printf '#!/bin/bash\necho "$*" >> "%s/cosign.log"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cosign"
+  chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
+  CA_REQUIRE_SIGNATURE=1 run bash "$G" 1.9.9
+  [ "$status" -eq 0 ]; [[ "$output" == *"Signature verified"* && "$output" == *INSTALLER-RAN* ]]
+  grep -q 'verify-blob' "$BATS_TEST_TMPDIR/cosign.log"
+}
