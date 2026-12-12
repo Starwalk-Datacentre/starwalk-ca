@@ -7,6 +7,11 @@
   the files 2.0 uses into the release directory. If 1.2.x left `step` or `gum` in
   `/usr/local/bin`, it says so and leaves them alone (#34).
 - `ca help` and `ca tui --help` no longer say the dashboard needs gum.
+- `.deb` and `.rpm` packages for 2.0, one per architecture (`amd64`/`x86_64` and `arm64`/`aarch64`),
+  built from the release tarball (`packaging/build-packages.sh`, `packaging/nfpm-2.0.yaml`). They
+  depend only on systemd, curl and ca-certificates, and install none of the 1.2.x code or tools. On a
+  package install, `ca upgrade` now picks the package for this machine's architecture. Upgrading
+  from the 1.2.2 packages with apt or dnf keeps the CA and removes the 1.2.x code (#35).
 
 - New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
   `ghcr.io/starwalk-datacentre/starwalk-ca`. They are built from the signed release tarballs, so
