@@ -50,6 +50,19 @@ if [[ "$VERSION" != 1.2.0 && "$(printf '%s\n' "$VERSION" 1.2.0 | sort -V | head 
   [[ "$REPO" != Starwalk-Datacentre/starwalk-ca ]] || signer="($REPO|Starwalk-Datacentre/CA-Control-Plane)"
 fi
 name="$product-$VERSION.tar.gz"
+# 2.0.0 and later: a compiled static binary, not interpreted Bash, so one tarball per
+# architecture (crates/ca-cli/src/cmd/upgrade.rs's is_rust_release/arch) — the same rule
+# `ca upgrade`/`ca update` use, so a fresh install here and an upgrade later agree on
+# what "the v$VERSION tarball" means. The directory the tarball unpacks to (used below,
+# $product-$VERSION) is not architecture-specific, only this downloaded file's own name is.
+if [[ "$VERSION" == 2.0.0 || "$(printf '%s\n' "$VERSION" 2.0.0 | sort -V | head -1)" != "$VERSION" ]]; then
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|aarch64) ;;
+    *) die "No Starwalk CA 2.0 release for architecture '$arch' (x86_64 and aarch64 only)" ;;
+  esac
+  name="$product-$VERSION-$arch.tar.gz"
+fi
 
 # fetch <asset name> — into $work. Public repositories are plain downloads; with a token the
 # asset goes through the API, which is the only way to read a private release.
