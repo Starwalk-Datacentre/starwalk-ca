@@ -205,11 +205,9 @@ with `systemd-creds` where the host supports it, and renews from a systemd timer
 
 Install it as in [the quick start](#or-install-it-on-a-host). The installer sets up the `ca` user,
 the directories and the systemd units. It never creates or changes a CA, and is safe to run again.
-The 2.0.0 installer still installs the tools that 1.2.x needed (jq, openssl, sshpass, and the
-`step` and `gum` command line tools from pinned, checksum checked downloads), and stops if `step`
-cannot be installed. The 2.0 binary uses none of them. On RHEL,
-[enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/) first. For an unattended
-`ca init`, add `--passphrase-file <file> --yes`.
+`ca` is one static binary, so the installer only adds `curl` if it is missing (`ca upgrade` and
+mail notifications use it) and copies the files 2.0 uses. For an unattended `ca init`, add
+`--passphrase-file <file> --yes`.
 
 ### Before you rely on it
 
@@ -317,7 +315,7 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 | **The previous 1.2.2** | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0 has no packages yet |
 | **A specific version** | `sudo bash get.sh <version>` |
 | **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [Run the binary directly](#run-the-binary-directly) below |
-| **No internet on the control plane** | Set `CA_SKIP_TOOLS=1` when installing and put [`step`](https://smallstep.com/docs/step-cli) and [`gum`](https://github.com/charmbracelet/gum) on `PATH` yourself (the 2.0.0 installer still checks for `step`) |
+| **No internet on the control plane** | Copy the release tarball over and run `sudo bash <unpacked folder>/install.sh --no-deps`. Nothing else is downloaded |
 | **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
 
 **Upgrade:** `sudo ca upgrade` finds the newest stable release, shows it and asks before installing

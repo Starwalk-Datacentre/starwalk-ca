@@ -1,5 +1,10 @@
 # Architecture
 
+This page describes the design through the 1.2.x Bash implementation, which named its pieces by
+file. 2.0 keeps the same design (registry and state, the push-only renewal engine, the node agent,
+HA) inside one Rust binary: `ca` signs with its own code instead of `step`, and the `lib/*.sh` rows
+are crates under `crates/`. [docs/rust/contract.md](rust/contract.md) maps one to the other.
+
 ## Components
 
 | Piece | Where | What it is |

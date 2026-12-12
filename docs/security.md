@@ -44,7 +44,7 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   (cosign). `get.sh` and `ca upgrade` verify the checksum, and the signature when cosign is
   installed, before running anything (`CA_REQUIRE_SIGNATURE=1` makes `get.sh` insist on it).
   Each tarball also has its own signature, SLSA build provenance and an SBOM; see
-  [verifying releases](verifying-releases.md). The installer (and the package postinstall) download `step` and `gum` pinned to a SHA-256 (`packaging/install-tools.sh`); a mismatch installs nothing.
+  [verifying releases](verifying-releases.md). The 2.0 installer downloads nothing else: `ca` is one static binary.
 
 ### Control plane → node
 
