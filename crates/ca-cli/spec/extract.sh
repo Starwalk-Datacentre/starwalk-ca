@@ -28,6 +28,9 @@ rs() {   # a Rust string literal
   printf '"%s"' "$s"
 }
 
+# shellcheck source=additions.sh
+source "$ROOT/crates/ca-cli/spec/additions.sh"
+
 # Values Bash fills in at run time become placeholders the Rust side fills in:
 # {yyyymmdd} (today, UTC), {tpl:<kind>} (template names), {template_dir}.
 runtime_stubs() {
@@ -53,7 +56,7 @@ dump_spec() {
       spec_additions "$CLI_CMD"
       printf '    CommandSpec {\n'
       printf '        path: %s,\n' "$(rs "$CLI_CMD")"
-      printf '        desc: %s,\n' "$(rs "$CLI_DESC")"
+      printf '        desc: %s,\n' "$(rs "$(spec_reword "$CLI_DESC")")"
       printf '        globals: %s,\n' "$(rs "$CLI_GLOBALS_SUPPORTED")"
       printf '        args: &['
       for i in "${CLI_POS_VARS[@]}"; do printf '%s, ' "$(rs "$i")"; done
@@ -63,7 +66,7 @@ dump_spec() {
         case "${t%!}" in list) def="" ;; *) def="${!var-}" ;; esac
         printf '            OptSpec { flag: %s, kind: Kind::%s, required: %s, var: %s, help: %s, default: %s },\n' \
           "$(rs "${CLI_FLAGS[$i]}")" "$(kind "${t%!}")" "$([[ "$t" == *! ]] && echo true || echo false)" \
-          "$(rs "$var")" "$(rs "${CLI_HELPS[$i]}")" "$(rs "$def")"
+          "$(rs "$var")" "$(rs "$(spec_reword "${CLI_HELPS[$i]}")")" "$(rs "$def")"
       done
       printf '        ],\n        examples: &[\n'
       for i in "${CLI_EXAMPLES[@]}"; do printf '            %s,\n' "$(rs "$i")"; done
@@ -109,12 +112,14 @@ paths() {
     grep -q "^${noun}_usage()" "$f" || continue
     # shellcheck source=/dev/null
     text="$( (source "$ROOT/lib/core.sh"; source "$f"; runtime_stubs; "${noun}_usage"); echo x)"
+    text="$(spec_reword "${text%x}"; echo x)"
     printf '    (%s, %s),\n' "$(rs "$noun")" "$(rs "${text%x}")"
   done
   echo '];'
   echo
   echo '/// `ca`, `ca help`: the overview. `{version}` is replaced at run time.'
   text="$(sed -n '/^  cat <<USAGE_EOF$/,/^USAGE_EOF$/p' "$ROOT/ca" | sed '1d;$d')"
+  text="$(spec_reword "$text")"
   printf 'pub(crate) static OVERVIEW: &str = %s;\n' "$(rs "${text//\$CA_VERSION/\{version\}}"$'\n\n')"
 } > "$tmp/spec_data.rs"
 

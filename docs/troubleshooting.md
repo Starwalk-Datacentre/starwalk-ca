@@ -10,8 +10,6 @@ sudo ca doctor
 
 | You see | Do this |
 |---|---|
-| `sshpass not found` (RHEL, Rocky, Alma) | [Enable EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/) (Rocky, Alma: `sudo dnf install epel-release`), then `sudo dnf install sshpass` |
-| `step` or `gum` missing | `sudo bash "$(dirname "$(readlink -f "$(command -v ca)")")/packaging/install-tools.sh"` |
 | `cosign not installed: verifying checksums only` | Not an error. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify the signature too |
 | `Clock is not NTP-synchronised` | Turn on chrony or systemd-timesyncd. Short-lived certificates need the right time |
 | `Run ca as root` | Put `sudo` in front |

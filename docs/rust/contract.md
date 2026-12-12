@@ -226,6 +226,10 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
   unpacked. The archive inside is 1.2.x's tar.gz, unchanged. `--format legacy` writes
   1.2.x's `openssl enc` envelope, which 1.2.x restores (for a rollback). `ca restore`
   reads both; 1.2.x refuses a v2 backup with its usual "Cannot decrypt" message.
+- **Help text no longer says `ca tui` needs gum** (`spec_reword` in
+  `crates/ca-cli/spec/additions.sh`; recordings `tests/golden/expected-2.0/001-help.txt`,
+  `003-no-args.txt`, `065-help-tui.txt`). 2.0 draws the TUI itself, so the overview drops
+  "(needs gum)" and `ca tui --help` drops it from the description and from `--once`.
 - **`ca restore` is stricter and safer.** It unpacks in memory and writes nothing until
   every check has passed (1.2.x unpacked into a temporary directory, passphrase
   included). It refuses archives with anything but regular files and directories
