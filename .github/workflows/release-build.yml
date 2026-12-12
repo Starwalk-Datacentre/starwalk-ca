@@ -1,0 +1,213 @@
+name: release-build
+
+# Builds, describes and attests a Rust release (2.0.0 and later). Called only by
+# release.yml, on a version tag; nothing here publishes anything.
+#
+# Why this is its own (reusable) workflow: the SLSA provenance it signs names THIS file
+# as the builder (https://github.com/<repo>/.github/workflows/release-build.yml@refs/tags/v…),
+# so a verifier can require it with `gh attestation verify --signer-workflow …`. GitHub
+# documents artifact attestations made from a reusable workflow as SLSA v1.0 Build Level 3.
+#
+# Isolation inside it: the jobs that run cargo (and so every dependency's build script)
+# get a read-only token and no OIDC token at all. Only the `attest` job, which runs no
+# project code (it downloads the finished files and hashes them), can ask GitHub for the
+# short-lived identity that signs the provenance. A compromised build step therefore
+# cannot forge an attestation.
+#
+# Outputs, as workflow artifacts for release.yml to publish:
+#   starwalk-ca-<v>-<arch>.tar.gz   the release tarball (install.sh layout, ca is a static binary)
+#   starwalk-ca-<v>-<arch>.spdx.json / .cdx.json   SBOMs of every binary in that tarball
+#   starwalk-ca-<v>.intoto.jsonl    SLSA v1 provenance for all of the above (a Sigstore bundle)
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The release version, without the leading v (2.0.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # cargo-auditable records the exact crate graph inside each binary (a small compressed
+  # section), so the SBOM below is read from the binary that ships, not guessed from
+  # Cargo.lock, and `cargo audit bin /usr/local/bin/ca` works on an installed system.
+  CARGO_AUDITABLE_VERSION: "0.7.8"
+  SYFT_VERSION: "v1.57.2"
+
+jobs:
+  agents:
+    # the node agent, static, built natively on each architecture: every ca carries both
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain, musl and cargo-auditable (pinned)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+          cargo install --locked "cargo-auditable@$CARGO_AUDITABLE_VERSION"
+      - name: release build (the release-agent profile, Cargo.toml)
+        run: cargo auditable build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ca-agent-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release-agent/ca-agent
+            target/${{ matrix.target }}/release-agent/ca-agent-priv
+          retention-days: 1
+
+  tarball:
+    needs: agents
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl,  arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain, musl and cargo-auditable (pinned)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+          cargo install --locked "cargo-auditable@$CARGO_AUDITABLE_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ca-agent-*
+          path: agents
+      - name: the agents to embed, by architecture
+        run: |
+          for a in x86_64 aarch64; do
+            mkdir -p "embed/$a"
+            cp "agents/ca-agent-$a-unknown-linux-musl/ca-agent" "agents/ca-agent-$a-unknown-linux-musl/ca-agent-priv" "embed/$a/"
+          done
+          chmod 755 embed/*/*
+      - name: release build
+        run: CA_AGENT_EMBED="$PWD/embed" cargo auditable build --locked --release --target ${{ matrix.target }}
+      - name: size, start-up and static linking budgets
+        run: |
+          mkdir -p check
+          cp target/${{ matrix.target }}/release/ca check/
+          cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv check/
+          bash tests/rust/budgets.sh check
+      - name: assemble the tarball (install.sh's own layout, ca swapped for the binary)
+        run: |
+          stage="staging/starwalk-ca-$VERSION"
+          mkdir -p "$stage"
+          cp -R install.sh commands lib node packaging templates completions "$stage/"
+          for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [ -f "$f" ] && cp "$f" "$stage/"; done
+          [ -d docs ] && cp -R docs "$stage/"
+          # install.sh and upgrade.rs's release_version() both read this line to confirm
+          # what was actually downloaded: a label for the release as a whole, not a claim
+          # that lib/core.sh's own (compiled out of a release ca) Bash code is 2.0.x.
+          sed -i "s/^CA_VERSION=\".*\"\$/CA_VERSION=\"$VERSION\"/" "$stage/lib/core.sh"
+          cp target/${{ matrix.target }}/release/ca "$stage/ca"
+          chmod 755 "$stage/ca" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
+          mkdir -p dist
+          tar -C staging -czf "dist/starwalk-ca-$VERSION-${{ matrix.arch }}.tar.gz" "starwalk-ca-$VERSION"
+
+      # The SBOM lists every crate compiled into every binary this tarball ships: ca
+      # itself and the agents for both architectures that ca carries inside it. Syft reads
+      # them from the cargo-auditable data in each binary.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+      - name: SBOMs (SPDX and CycloneDX)
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          mkdir -p sbom/embedded
+          cp target/${{ matrix.target }}/release/ca sbom/ca
+          cp -R embed/x86_64 embed/aarch64 sbom/embedded/
+          out="dist/starwalk-ca-$VERSION-${{ matrix.arch }}"
+          "$SYFT" scan dir:sbom --quiet \
+            --source-name starwalk-ca --source-version "$VERSION" \
+            -o "spdx-json=$out.spdx.json" -o "cyclonedx-json=$out.cdx.json"
+          # an SBOM with no crates in it means cargo-auditable data went missing: stop
+          # rather than publish an empty one
+          n="$(jq '[.packages[] | select(.name != "starwalk-ca")] | length' "$out.spdx.json")"
+          echo "SBOM lists $n packages"
+          [ "$n" -gt 50 ] || { echo "::error::SBOM has only $n packages"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.arch }}
+          path: dist/*
+          retention-days: 1
+
+  attest:
+    # Runs no project code: downloads the finished files, then signs statements about
+    # their SHA-256 digests with this workflow's GitHub OIDC identity (Sigstore, keyless).
+    # The attestations are also stored by GitHub, where `gh attestation verify` finds them.
+    needs: tarball
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write       # the short-lived Sigstore certificate
+      attestations: write   # store the attestations on GitHub
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+
+      # SLSA v1 build provenance for every tarball and SBOM, as one multi-subject
+      # attestation. The bundle is also shipped as a release asset (*.intoto.jsonl, the
+      # name OpenSSF Scorecard and slsa-verifier look for), so it can be checked offline.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
+            dist/*.cdx.json
+      - name: the provenance bundle as a release asset
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          mkdir -p out
+          jq -c . "$BUNDLE" > "out/starwalk-ca-$VERSION.intoto.jsonl"
+
+      # SBOM attestations: bind each SBOM to its tarball, so `gh attestation verify
+      # --predicate-type https://spdx.dev/Document/v2.3` returns the SBOM for a tarball.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/starwalk-ca-${{ inputs.version }}-x86_64.tar.gz
+          sbom-path: dist/starwalk-ca-${{ inputs.version }}-x86_64.spdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/starwalk-ca-${{ inputs.version }}-aarch64.tar.gz
+          sbom-path: dist/starwalk-ca-${{ inputs.version }}-aarch64.spdx.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-provenance
+          path: out/*
+          retention-days: 1
