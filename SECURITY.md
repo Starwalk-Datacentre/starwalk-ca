@@ -51,6 +51,9 @@ OpenSSH, OpenSSL or the Rust crates we depend on themselves (report those upstre
 
 ## Verifying releases
 
+[docs/verifying-releases.md](docs/verifying-releases.md) covers every check: signatures, SLSA
+build provenance and SBOMs. The short version, which works for every release, is below.
+
 Every release has `SHA256SUMS` and `SHA256SUMS.sigstore.json`. To check by hand:
 
 ```sh

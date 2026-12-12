@@ -9,6 +9,10 @@
 # against its sigstore signature when cosign is installed (recommended).
 # Nothing is executed until both checks pass.
 #
+# To refuse to install without a signature check (for example in a hardened image build),
+# set CA_REQUIRE_SIGNATURE=1: get.sh then stops when cosign is not installed.
+# docs/verifying-releases.md covers checking provenance and SBOMs as well.
+#
 # Private repository: set GITHUB_TOKEN (or GH_TOKEN) to a token that can read the repo's contents;
 # assets are then fetched through the API (needs jq). Fetch get.sh itself with the same token.
 
@@ -89,6 +93,8 @@ if command -v cosign >/dev/null 2>&1; then
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — aborting"
   echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"
+elif [[ "${CA_REQUIRE_SIGNATURE:-}" == 1 ]]; then
+  die "CA_REQUIRE_SIGNATURE=1 but cosign is not installed: install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and run again"
 else
   echo "[!] cosign not installed: verifying checksums only (install cosign to verify the signature)"
 fi

@@ -12,7 +12,6 @@
   depend only on systemd, curl and ca-certificates, and install none of the 1.2.x code or tools. On a
   package install, `ca upgrade` now picks the package for this machine's architecture. Upgrading
   from the 1.2.2 packages with apt or dnf keeps the CA and removes the 1.2.x code (#35).
-
 - New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
   `ghcr.io/starwalk-datacentre/starwalk-ca`. They are built from the signed release tarballs, so
   the `ca` inside is the released binary, and each one is signed
@@ -23,6 +22,18 @@
 - The image is now based on Alpine (under 40 MB) and includes `curl`, which webhook notifications
   need and the old image lacked. With no arguments it runs the renewal loop, with arguments the
   `ca` command given, and it has a health check that shows whether the loop is running.
+- **Every release is signed and attested.** From the next release on, each tarball has its own
+  Sigstore signature, SLSA v1 build provenance (`starwalk-ca-<v>.intoto.jsonl`, also stored as a
+  GitHub artifact attestation) and an SBOM in SPDX and CycloneDX formats. The provenance is signed by
+  a separate build workflow whose build steps never hold the signing identity (SLSA Build Level 3 as
+  GitHub defines it). The release workflow runs every check from `docs/verifying-releases.md` before
+  it publishes. `SHA256SUMS` and its signature are unchanged, so `get.sh` and `ca upgrade` work as
+  before.
+- Release binaries are built with cargo-auditable, so `cargo audit bin /usr/local/bin/ca` checks an
+  installed `ca` against the RustSec advisory database.
+- `get.sh`: set `CA_REQUIRE_SIGNATURE=1` to refuse to install when cosign is not available to check
+  the signature.
+- Docs: `docs/verifying-releases.md` explains how to check signatures, provenance and SBOMs.
 
 ## 2.0.0 — the Rust rewrite is the stable release
 
