@@ -32,7 +32,7 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 russh = { version = "0.66.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 tokio = { version = "1.48", default-features = false, features = ["rt", "net", "time", "io-util"] }
 # MD5, only to read 1.2.x's legacy encrypted PEM keys (OpenSSL's EVP_BytesToKey); never used to protect anything new
-md-5 = { version = "0.10", default-features = false }
+md-5 = { version = "0.11", default-features = false }
 # DEFLATE for the tar.gz inside backups and HA payloads (pure Rust, no unsafe in its API use here)
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # webhooks (notifications): TLS 1.2/1.3 on the same AWS-LC, the system trust store
