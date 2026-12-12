@@ -22,7 +22,8 @@
 services:
   ca:
     # Pinned to a release. The same image is also tagged 2.0 (newest 2.0.x),
-    # 2 (newest 2.x) and latest.
+    # 2 (newest 2.x) and latest, and is on Docker Hub as
+    # starwalkdatacentre/starwalk-ca.
     image: ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0
     init: true
     volumes:
