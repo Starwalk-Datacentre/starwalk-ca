@@ -21,7 +21,7 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: rustfmt
@@ -34,7 +34,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: unit tests
@@ -48,14 +48,14 @@ jobs:
     # the Rust command table is generated from the Bash declarations; it must be current
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: spec_data.rs matches commands/*.sh
         run: bash crates/ca-cli/spec/extract.sh --check
 
   supply-chain:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: install cargo-deny and cargo-audit (pinned)
@@ -75,7 +75,7 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain and musl
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
@@ -83,7 +83,7 @@ jobs:
           rustup target add ${{ matrix.target }}
       - name: release build (the release-agent profile, Cargo.toml)
         run: cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ca-agent-${{ matrix.target }}
           path: |
@@ -103,13 +103,13 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain and musl
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: ca-agent-*
           path: agents
@@ -128,7 +128,7 @@ jobs:
           cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv target/${{ matrix.target }}/release/
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: starwalk-ca-${{ matrix.target }}
           path: |
@@ -146,8 +146,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: starwalk-ca-x86_64-unknown-linux-musl
           path: rust-bin
@@ -180,7 +180,7 @@ jobs:
     # anything but the listed, documented differences fails (tests/rust/bats-with-rust.sh)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: test tools
@@ -211,7 +211,7 @@ jobs:
     # every parser of what a node is sent, seeded, for a minute each (tests/rust/fuzz.sh)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: nightly and cargo-fuzz
         run: |
           rustup toolchain install nightly --profile minimal
@@ -220,7 +220,7 @@ jobs:
         run: bash tests/rust/fuzz.sh 60
       - name: keep the inputs that failed
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts
@@ -231,8 +231,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: starwalk-ca-x86_64-unknown-linux-musl
           path: rust-bin
@@ -258,7 +258,7 @@ jobs:
     # not just reviewed, since neither can be tested where this PR was written
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: build the image
         run: docker build -t starwalk-ca -f packaging/docker/Dockerfile .
       - name: ca --help (the default command) and ca version

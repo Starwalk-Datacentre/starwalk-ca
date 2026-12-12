@@ -21,7 +21,7 @@ jobs:
       is_rust: ${{ steps.v.outputs.is_rust }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -45,7 +45,7 @@ jobs:
     if: needs.which.outputs.is_bash == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tarball
         run: |
@@ -99,7 +99,7 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain and musl
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
@@ -107,7 +107,7 @@ jobs:
           rustup target add ${{ matrix.target }}
       - name: release build (the release-agent profile, Cargo.toml)
         run: cargo build --locked --profile release-agent --target ${{ matrix.target }} -p ca-agent
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ca-agent-${{ matrix.target }}
           path: |
@@ -126,13 +126,13 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: toolchain and musl
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: ca-agent-*
           path: agents
@@ -168,7 +168,7 @@ jobs:
           chmod 755 "$stage/ca" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
           mkdir -p dist
           tar -C staging -czf "dist/starwalk-ca-$v-${{ matrix.arch }}.tar.gz" "starwalk-ca-$v"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rust-tarball-${{ matrix.arch }}
           path: dist/*.tar.gz
@@ -178,8 +178,8 @@ jobs:
     needs: [which, rust-tarball]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: rust-tarball-*
           path: dist
