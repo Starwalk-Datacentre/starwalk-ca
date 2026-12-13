@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.1 — packages, a 2.x-only installer and upgrade, container images
 
+- Each release ships `NOTICE` and `THIRD_PARTY_LICENSES.md`, the licence texts of every crate compiled
+  into `ca` and the agents (`packaging/licenses/generate.sh`), in the tarball, the packages
+  (`/usr/share/licenses/starwalk-ca/`) and the container image.
+- `SECURITY.md` names AWS-LC, not OpenSSL, as an upstream dependency. The README says that no third
+  party has audited the code yet, and that `ca` sends no telemetry.
 - Upgrading is for 2.x releases only, and complete. Each release now ships the `.deb` and `.rpm`
   for both architectures, which `ca upgrade` on a package install downloads (the release workflow
   did not build them before), and its tarballs come from `packaging/release-tarball.sh`, the

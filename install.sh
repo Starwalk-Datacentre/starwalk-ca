@@ -174,7 +174,7 @@ if [[ "$BINARY" == true ]]; then
 else
   cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/commands" "$SRC_DIR/lib" "$SRC_DIR/node" "$SRC_DIR/packaging" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
 fi
-for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [[ -f "$SRC_DIR/$f" ]] && cp "$SRC_DIR/$f" "$staging/"; done
+for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do [[ -f "$SRC_DIR/$f" ]] && cp "$SRC_DIR/$f" "$staging/"; done
 [[ -d "$SRC_DIR/docs" ]] && cp -R "$SRC_DIR/docs" "$staging/"
 chown -R root:root "$staging"
 find "$staging" -type d -exec chmod 755 {} +

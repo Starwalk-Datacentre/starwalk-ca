@@ -5,21 +5,21 @@
 2.0 replaces the Bash `ca` with one static binary. Your CA does not change: configuration and data
 stay in `/etc/ca` and `/var/lib/ca`, the units are still `ca-renew.*` and `ca-ha.*`, and the commands,
 `--json` output and exit codes are the same. [What 2.0 keeps and changes](rust/contract.md) has the
-details. 2.0.0 ships per-architecture tarballs only; there are no
-`.deb` or `.rpm` packages for it yet.
+details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each architecture
+([installing](install.md)).
 
 **Control plane.** Install 2.0 over the existing install. Either run the installer:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
-sudo bash get.sh                  # the latest stable release, 2.0.0
+sudo bash get.sh                  # the latest stable release, 2.0.1
 ```
 
 or download the tarball for your architecture with `SHA256SUMS` from the
-[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) and run:
+[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.1) and run:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-2.0.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-2.0.1-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
 `sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks

@@ -214,6 +214,7 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 ### Known limits
 
 - **2.0 is new.** It runs on our own infrastructure and every release passes the full CI suite, but it has not yet been used widely. A mixed 2.0 and 1.2.x HA pair has only been tested in CI.
+- **Not independently audited yet.** No third party has reviewed the code. Report anything you find privately, through the [security policy](SECURITY.md).
 - **No CRL or OCSP.** A replaced certificate is valid until it expires, so lifetimes are short.
 - **No ACME.** Certificates are pushed by the control plane, which must reach your servers over SSH.
 - **No HSM or TPM.** The CA keys are files on the control plane, encrypted with your passphrase.
@@ -231,10 +232,13 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 
 ## FAQ
 
-**Is it ready for production?** 2.0.0 is the stable release and runs on our own infrastructure. It is
+**Is it ready for production?** 2.0 is the stable release and runs on our own infrastructure. It is
 new, so try it in a lab first, and when upgrading from 1.2.x keep a `--format legacy` backup so you can
 roll back. Before you rely on it, read the [known limits](#known-limits), the
 [security model](docs/security.md) and [before you rely on it](docs/install.md#before-you-rely-on-it).
+
+**Does it send any data to you?** No. There is no telemetry. `ca` connects to your nodes over SSH,
+to the webhooks and mail server you configure, and to GitHub only when you run `ca upgrade`.
 
 **Why push over SSH instead of ACME?** Your servers need nothing listening and no client running
 all the time, and you already manage SSH to them. The cost is that the control plane must be able to
@@ -251,7 +255,7 @@ again. `ca status` shows the failure, and so do [alerts](docs/configuration.md#n
 
 | Version | Status | Install |
 |---|---|---|
-| [2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh` (tarballs only; packages from 2.0.1) |
+| [2.0.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.1) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh`, or the `.deb` / `.rpm` |
 | [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | The tarball or `.deb` / `.rpm` from its release page |
 
 2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
