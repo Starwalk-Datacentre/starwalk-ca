@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  # The tag must be Cargo.toml's workspace version, the version every binary reports. A
-  # hyphen marks a pre-release (2.1.0-beta.1).
+  # The tag must be on main and be Cargo.toml's workspace version, the version every
+  # binary reports. A hyphen marks a pre-release (2.1.0-beta.1).
   version:
     runs-on: ubuntu-24.04
     permissions:
@@ -23,9 +23,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0   # all of main's history, for the check below
       - id: v
         run: |
           tag="${GITHUB_REF_NAME#v}"
+          # A release is cut from main. A tag made on a stale local checkout would otherwise
+          # build whatever old tree it points at (v2.0.1 was first tagged on a 1.2.2 era commit).
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::tag v$tag points at $GITHUB_SHA, which is not on main. Delete the tag, pull main and tag again."; exit 1; }
           cargo_v="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           [ "$tag" = "$cargo_v" ] || { echo "::error::tag v$tag is not Cargo.toml's version ($cargo_v)"; exit 1; }
           prerelease=false
