@@ -10,7 +10,7 @@ anything below is a bug in the rewrite, unless this document is changed first.
 |---|---|
 | SSH | Built in (`russh`). No OpenSSH client, no `sshpass`, no `ssh_config` |
 | Crypto | AWS-LC (`aws-lc-rs`), statically linked; a FIPS 140-3 build is possible later |
-| Upgrades | Drop-in: `ca upgrade` takes 1.2.x to 2.0 in place; rollback to 1.2.x works; old and new agents work together |
+| Upgrades | Drop-in: 2.0 installs over 1.2.x in place (`get.sh`, or 1.2.x's `ca upgrade --file`); rollback to 1.2.x works; old and new agents work together. 2.x's `ca upgrade` installs 2.0.0 and later only |
 | Output | 2.0 prints what 1.2.2 prints; `--json` is identical. Redesigns come after 2.0 |
 
 ## What is frozen
@@ -320,6 +320,13 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
 - **`ca migrate --layout`'s step-PKI path rewrite** walks the copied `pki/config` tree and
   replaces every literal occurrence of the old step directory with the new one itself
   (1.2.x: `grep -rlF "$step_src" | xargs sed -i`), native, with the same effect.
+- **`ca upgrade` installs 2.0.0 and later only.** A version before 2.0.0 is refused before
+  anything is downloaded (exit 3), and so is a `--file` tarball whose `lib/core.sh` names one.
+  A tarball whose `ca` is not an ELF binary for this machine's architecture is refused before
+  anything is installed (exit 1), so `/usr/bin/ca` can never end up unable to start. 1.2.x's
+  paths for CA-Control-Plane releases (1.1.x and earlier) and for 1.2.x's single tarball and
+  `_all`/`noarch` packages are gone, as is the `CA_OLD_PREFIX`/`CA_OLD_SNAPSHOT_DIR` handling.
+  `--rollback` still runs whatever release `previous` points at, 1.2.x included.
 - **`ca uninstall`'s refusal and `ca upgrade`'s install kind** report the path this binary
   actually runs from (`code_dir`, canonicalized); 1.2.x always reports its own. Running
   the Bash and the Rust `ca` from different places (as the test suites do) can print a

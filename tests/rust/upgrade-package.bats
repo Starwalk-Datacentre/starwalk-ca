@@ -1,11 +1,10 @@
 #!/usr/bin/env bats
 # tests/rust/upgrade-package.bats — `ca update` / `ca upgrade` on a package install, against
-# releases named the way they are really published: 2.0 and later ship one package per
-# architecture (starwalk-ca_<v>_amd64.deb, starwalk-ca-<v>-1.x86_64.rpm, and the arm64 pair),
-# 1.2.x shipped one for all (_all.deb, .noarch.rpm). tests/unit/update.bats is the 1.2.x suite and
-# only serves the _all/noarch names, so its package tests cannot speak for 2.0 (see
-# tests/rust/bats-with-rust.sh). Fake GitHub (curl), dpkg, apt-get, rpm and dnf: nothing is
-# downloaded or installed for real.
+# releases named the way release-build.yml publishes them: one package per architecture
+# (starwalk-ca_<v>_amd64.deb, starwalk-ca-<v>-1.x86_64.rpm, and the arm64 pair).
+# tests/unit/update.bats is the 1.2.x suite and only serves 1.2.x's _all/noarch names, so its
+# package tests cannot speak for 2.x (see tests/rust/bats-with-rust.sh). Fake GitHub (curl),
+# dpkg, apt-get, rpm and dnf: nothing is downloaded or installed for real.
 #
 #   CA_BIN=<ca built with --features test-backend> bats tests/rust/upgrade-package.bats
 
@@ -60,11 +59,10 @@ Q
   export PATH="$B:$PATH" INSTALLED=deb CA_PACKAGE_DIR="$REPO_ROOT"
 }
 
-# release <version> [deb arch] [rpm arch] — its packages and SHA256SUMS under $R/v<version>;
-# 2.0 and later default to this machine's architecture, 1.x to all/noarch
+# release <version> [deb arch] [rpm arch] — its packages and SHA256SUMS under $R/v<version>,
+# for this machine's architecture unless named
 release() {
-  local v="$1" d="$R/v$1" da rpa
-  if [[ "$v" == 1.* ]]; then da="${2:-all}" rpa="${3:-noarch}"; else da="${2:-$DEB_ARCH}" rpa="${3:-$RPM_ARCH}"; fi
+  local v="$1" d="$R/v$1" da="${2:-$DEB_ARCH}" rpa="${3:-$RPM_ARCH}"
   rm -rf "$d"; mkdir -p "$d"
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca_${v}_${da}.deb"
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca-$v-1.$rpa.rpm"
@@ -110,9 +108,12 @@ release() {
   [ ! -e "$L/apt" ]; [ ! -e "$L/dnf" ]
 }
 
-@test "going back to a 1.2.x release takes its architecture-independent package" {
-  release 1.2.2
+@test "a release before 2.0.0 is refused before any download, on either kind of package" {
+  release 1.2.2 all noarch
   run "$CA" upgrade 1.2.2 --yes
-  [ "$status" -eq 0 ]; [[ "$output" == *"→ 1.2.2 (deb package)"* ]]
-  grep -q -- "install -y -q --allow-downgrades .*/starwalk-ca_1.2.2_all.deb$" "$L/apt"
+  [ "$status" -eq 3 ]; [[ "$output" == *"1.2.2 is older than 2.0.0: ca upgrade installs 2.0.0 and later"* ]]
+  INSTALLED=rpm run "$CA" upgrade 1.2.2 --yes
+  [ "$status" -eq 3 ]; [[ "$output" == *"1.2.2 is older than 2.0.0"* ]]
+  ! grep -q releases/download "$L/curl" 2>/dev/null
+  [ ! -e "$L/apt" ]; [ ! -e "$L/dnf" ]
 }

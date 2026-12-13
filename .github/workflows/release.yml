@@ -10,112 +10,54 @@ permissions:
   contents: read
 
 jobs:
-  # Which release this tag is: Bash (lib/core.sh's CA_VERSION) or Rust (Cargo.toml's
-  # workspace version, 2.0.0 or later — crates/ca-cli/src/cmd/upgrade.rs's
-  # `is_rust_release`). Exactly one must match; everything below is gated on this so an
-  # ordinary Bash tag never runs the Rust job and vice versa.
-  which:
+  # The tag must be Cargo.toml's workspace version, the version every binary reports. A
+  # hyphen marks a pre-release (2.1.0-beta.1).
+  version:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
-      is_bash: ${{ steps.v.outputs.is_bash }}
-      is_rust: ${{ steps.v.outputs.is_rust }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: v
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          bash_v="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' lib/core.sh)"
-          rust_v="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-          is_bash=false is_rust=false prerelease=false
-          [ "$tag" = "$bash_v" ] && is_bash=true
-          [ "$tag" = "$rust_v" ] && is_rust=true
-          # semver: a hyphen marks a pre-release (2.0.0-beta.1, not 2.0.0)
+          cargo_v="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [ "$tag" = "$cargo_v" ] || { echo "::error::tag v$tag is not Cargo.toml's version ($cargo_v)"; exit 1; }
+          prerelease=false
           case "$tag" in *-*) prerelease=true ;; esac
-          if [ "$is_bash" = false ] && [ "$is_rust" = false ]; then
-            echo "tag v$tag matches neither lib/core.sh ($bash_v) nor Cargo.toml ($rust_v)"; exit 1
-          fi
           echo "version=$tag" >> "$GITHUB_OUTPUT"
-          echo "is_bash=$is_bash" >> "$GITHUB_OUTPUT"
-          echo "is_rust=$is_rust" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
-  release:
-    needs: which
-    if: needs.which.outputs.is_bash == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write   # create the GitHub release
-      id-token: write   # keyless sigstore signing
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Tarball
-        run: |
-          mkdir -p dist
-          v="${{ needs.which.outputs.version }}"
-          git archive --format=tar.gz --prefix="starwalk-ca-$v/" -o "dist/starwalk-ca-$v.tar.gz" HEAD
-          # Installs of 1.1.x and earlier (the project was CA-Control-Plane) ask for this name:
-          # their `ca upgrade <version>`, and a get.sh somebody saved. Keep it through 1.x.
-          git archive --format=tar.gz --prefix="ca-control-plane-$v/" -o "dist/ca-control-plane-$v.tar.gz" HEAD
-
-      - name: Packages (.deb, .rpm)
-        env:
-          NFPM_VERSION: "2.41.1"
-          VERSION: ${{ needs.which.outputs.version }}
-        run: |
-          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
-          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
-          grep " nfpm_${NFPM_VERSION}_amd64.deb\$" checksums.txt | sha256sum -c -
-          sudo dpkg -i "nfpm_${NFPM_VERSION}_amd64.deb"
-          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
-          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
-
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
-
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign SHA256SUMS (keyless)
-        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
-
-  # A Rust release's `ca` is a compiled static binary (one tarball per architecture,
-  # crates/ca-cli/src/cmd/upgrade.rs's `is_rust_release`/`arch`), not interpreted Bash.
-  # release-build.yml builds the tarballs, their SBOMs and their SLSA provenance; this
-  # workflow then signs and publishes them. Everything else in the tarball (the directory
-  # layout install.sh already copies, `lib/core.sh`'s version line that install.sh and
-  # `release_version()` both read) stays exactly what a Bash release ships.
-  rust-build:
-    needs: which
-    if: needs.which.outputs.is_rust == 'true'
+  # release-build.yml builds the tarballs (one per architecture: `ca` is a static
+  # binary), the .deb and .rpm built from them, their SBOMs and their SLSA provenance;
+  # this workflow then signs and publishes them.
+  build:
+    needs: version
     permissions:
       contents: read
       id-token: write       # used only by release-build.yml's attest job
       attestations: write   # likewise
     uses: ./.github/workflows/release-build.yml
     with:
-      version: ${{ needs.which.outputs.version }}
+      version: ${{ needs.version.outputs.version }}
 
   # Signs and publishes. SHA256SUMS is signed here, in release.yml, on purpose: get.sh and
   # `ca upgrade` (upgrade.rs) check that signature against this file's identity
   # (`.github/workflows/release.yml@refs/tags/v…`), so it must not move.
-  release-rust:
-    needs: [which, rust-build]
-    if: needs.which.outputs.is_rust == 'true'
+  release:
+    needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write       # create the GitHub release
       id-token: write       # keyless sigstore signing
       attestations: read    # check the attestations before publishing
     env:
-      VERSION: ${{ needs.which.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
       REPO: ${{ github.repository }}
       ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -132,10 +74,10 @@ jobs:
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign SHA256SUMS and each tarball (keyless)
+      - name: Sign SHA256SUMS, each tarball and each package (keyless)
         run: |
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          for f in dist/*.tar.gz; do
+          for f in dist/*.tar.gz dist/*.deb dist/*.rpm; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
 
@@ -174,6 +116,17 @@ jobs:
               --signer-workflow "$REPO/.github/workflows/release-build.yml" \
               --predicate-type https://spdx.dev/Document/v2.3 --source-ref "refs/tags/$TAG"
           done
+          # both architectures' packages, each signed and covered by the provenance
+          n=0
+          for f in *.deb *.rpm; do
+            n=$((n + 1))
+            cosign verify-blob --bundle "$f.sigstore.json" \
+              --certificate-identity "$release_id" --certificate-oidc-issuer "$ISSUER" "$f"
+            gh attestation verify "$f" --repo "$REPO" --bundle "starwalk-ca-$VERSION.intoto.jsonl" \
+              --signer-workflow "$REPO/.github/workflows/release-build.yml" \
+              --source-ref "refs/tags/$TAG" --deny-self-hosted-runners
+          done
+          [ "$n" -eq 4 ] || { echo "::error::expected 4 packages (.deb and .rpm for two architectures), found $n"; exit 1; }
           for f in *.spdx.json *.cdx.json; do
             gh attestation verify "$f" --repo "$REPO" --bundle "starwalk-ca-$VERSION.intoto.jsonl" \
               --signer-workflow "$REPO/.github/workflows/release-build.yml" --source-ref "refs/tags/$TAG"
@@ -184,7 +137,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.which.outputs.prerelease }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           flags=(--title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
@@ -192,11 +145,9 @@ jobs:
 
   # The official container image (ghcr.io, and Docker Hub when it is set up), built from
   # the release just published: image.yml downloads its tarballs, verifies them like
-  # get.sh does, and pushes signed multi-arch images. Rust releases only, since a 1.x
-  # release has no per-architecture binary to put in an image.
+  # get.sh does, and pushes signed multi-arch images.
   image:
-    needs: [which, release-rust]
-    if: needs.which.outputs.is_rust == 'true'
+    needs: [version, release]
     permissions:
       contents: read     # download the release assets
       packages: write    # push to ghcr.io

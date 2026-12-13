@@ -251,8 +251,8 @@ again. `ca status` shows the failure, and so do [alerts](docs/configuration.md#n
 
 | Version | Status | Install |
 |---|---|---|
-| [2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh` (tarballs only, no packages yet) |
-| [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` |
+| [2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh` (tarballs only; packages from 2.0.1) |
+| [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | The tarball or `.deb` / `.rpm` from its release page |
 
 2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
 [report it](https://github.com/Starwalk-Datacentre/starwalk-ca/issues/new/choose). Which versions get
