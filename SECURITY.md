@@ -47,7 +47,8 @@ interesting:
 
 Out of scope: attacks that already require root on the control plane or on a node (see
 [docs/security.md](docs/security.md) for the threat model), and vulnerabilities in
-OpenSSH, OpenSSL or the Rust crates we depend on themselves (report those upstream).
+AWS-LC, OpenSSH on your nodes, or the Rust crates we depend on themselves (report those
+upstream). We still want to hear about how StarWalk CA uses them.
 
 ## Verifying releases
 
