@@ -164,7 +164,7 @@ A new parser of node input needs a fuzz target.
 ### The Bash reference
 
 ```sh
-shellcheck -x -S warning ca install.sh node/install.sh node/agent/* lib/*.sh lib/remote/*.sh \
+shellcheck -x -S warning ca install.sh node/install.sh node/get.sh node/agent/* lib/*.sh lib/remote/*.sh \
   commands/*.sh packaging/*.sh packaging/scripts/*.sh
 bats tests/unit              # fast; fake ssh/step/curl/gum, the real agent run locally
 bats tests/integration       # docker lab: 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)

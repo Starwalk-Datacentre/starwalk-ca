@@ -76,7 +76,22 @@ says otherwise.
 
 ### 1. Prepare the server
 
-Copy the node installer to the server, then run it there:
+Run this **on the server** (`10.0.0.20`), not on the control plane:
+
+```sh
+curl -fsSL https://getca.starwalk.tech/node | sudo bash
+```
+
+It downloads `node-install.sh` from the latest release, checks its signature when `cosign` is
+installed, then runs it. Add `-s -- 2.0.2` to pin a release. To read the script first:
+
+```sh
+curl -fsSLO https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest/download/node-install.sh
+less node-install.sh
+sudo bash node-install.sh
+```
+
+A server with no internet gets the same file from the control plane:
 
 ```sh
 scp /opt/starwalk-ca/current/node/install.sh you@10.0.0.20:ca-node-install.sh

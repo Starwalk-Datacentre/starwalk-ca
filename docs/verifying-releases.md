@@ -20,6 +20,8 @@ From 2.0.1 on, a release has these files (`<v>` is the version, `<arch>` is `x86
 | `starwalk-ca-<v>-<arch>.spdx.json` | SBOM (SPDX 2.3) of every binary in that tarball |
 | `starwalk-ca-<v>-<arch>.cdx.json` | The same SBOM in CycloneDX format |
 | `starwalk-ca-<v>.intoto.jsonl` | SLSA v1 build provenance for all tarballs, packages and SBOMs (a Sigstore bundle) |
+| `node-install.sh` | The node installer, which `getca.starwalk.tech/node` downloads and runs on a server |
+| `node-install.sh.sigstore.json` | Sigstore signature bundle for the node installer |
 | `SHA256SUMS` | SHA-256 of every file above except the `.sigstore.json` bundles |
 | `SHA256SUMS.sigstore.json` | Sigstore signature bundle for `SHA256SUMS` |
 
@@ -28,7 +30,8 @@ The provenance and the SBOMs are also stored as
 so `gh attestation verify` finds them from the tarball alone.
 
 Releases 2.0.0 and earlier have only `SHA256SUMS` and `SHA256SUMS.sigstore.json` (plus the
-tarballs), so only the first check applies to them.
+tarballs), so only the first check applies to them. 2.0.1 also has no `node-install.sh`: the
+node installer is published from the release after it.
 
 ## Tools
 
@@ -77,6 +80,20 @@ cosign verify-blob --bundle "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
   --certificate-identity "https://github.com/Starwalk-Datacentre/starwalk-ca/.github/workflows/release.yml@refs/tags/v$v" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "starwalk-ca-$v-$arch.tar.gz"
+```
+
+## 2b. The node installer
+`node/get.sh` runs `node-install.sh` on a server, and checks it the same way first:
+
+```sh
+v=2.0.1
+base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
+curl -fsSLO "$base/node-install.sh" "$base/node-install.sh.sigstore.json"
+cosign verify-blob --bundle node-install.sh.sigstore.json \
+  --certificate-identity "https://github.com/Starwalk-Datacentre/starwalk-ca/.github/workflows/release.yml@refs/tags/v$v" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  node-install.sh
+bash node-install.sh      # as root, on the server
 ```
 
 ## 3. Build provenance (SLSA)
