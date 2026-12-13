@@ -9,7 +9,7 @@ To try it without installing anything on the host, use [Docker](docker.md).
 ## The installer
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
+curl -fsSL https://getca.starwalk.tech -o get.sh
 less get.sh                       # read it first
 sudo bash get.sh                  # installs the latest stable release
 sudo ca init --name "My CA"       # create your CA and turn on the renewal timer

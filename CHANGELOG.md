@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The installer has a short address: `curl -fsSL https://getca.starwalk.tech -o get.sh`. It redirects to
+  `packaging/get.sh`, which still checks the download against the signed `SHA256SUMS`. The README and
+  the install and migration guides use it.
+
 ## 2.0.1 — packages, a 2.x-only installer and upgrade, container images
 
 - Each release ships `NOTICE` and `THIRD_PARTY_LICENSES.md`, the licence texts of every crate compiled
