@@ -549,7 +549,8 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
   Then take the root key offline (it is not needed for renewals):
     sudo ca pki root export --output <file on offline media> --remove
 
-  Next: run node/install.sh on each node, then
+  Next: on each node, run: curl -fsSL https://getca.starwalk.tech/node | sudo bash
+  Then, here:
     sudo ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>
 ════════════════════════════════════════════════════════
 ",
