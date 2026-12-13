@@ -1,5 +1,5 @@
 # StarWalk CA with Docker Compose, from the official image. For trying it out:
-# run production natively (the README says why).
+# run production natively (docs/docker.md says why).
 #
 #   docker compose run --rm ca init --name "Example CA"   # once: makes the CA
 #   docker compose up -d                                   # starts the renewal loop
