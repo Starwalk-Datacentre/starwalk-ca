@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Upgrading is for 2.x releases only, and complete. Each release now ships the `.deb` and `.rpm`
+  for both architectures, which `ca upgrade` on a package install downloads (the release workflow
+  did not build them before), and its tarballs come from `packaging/release-tarball.sh`, the
+  script CI installs, upgrades and rolls back. `ca upgrade` refuses a version before 2.0.0 before
+  downloading anything, and a tarball whose `ca` is built for another architecture before
+  installing anything. `get.sh` installs 2.0.0 and later. The 1.x paths are gone: the
+  CA-Control-Plane rename handling in `ca upgrade` and `install.sh`, 1.2.x's single tarball and
+  `_all`/`noarch` packages, and the Bash release job. Moving from 1.2.2 to 2.x stays as
+  `docs/migration.md` describes (#33).
 - Docs: a shorter README with real terminal screenshots and badges in StarWalk's monochrome style.
   Installing, upgrading and running the binary moved to `docs/install.md`, and Docker to
   `docs/docker.md`. `CONTRIBUTING.md` now covers the Rust workspace (building, checks, the
@@ -15,8 +24,7 @@
 - `.deb` and `.rpm` packages for 2.0, one per architecture (`amd64`/`x86_64` and `arm64`/`aarch64`),
   built from the release tarball (`packaging/build-packages.sh`, `packaging/nfpm-2.0.yaml`). They
   depend only on systemd, curl and ca-certificates, and install none of the 1.2.x code or tools. On a
-  package install, `ca upgrade` now picks the package for this machine's architecture. Upgrading
-  from the 1.2.2 packages with apt or dnf keeps the CA and removes the 1.2.x code (#35).
+  package install, `ca upgrade` now picks the package for this machine's architecture (#35).
 - New: official container images for every release, for `linux/amd64` and `linux/arm64`, at
   `ghcr.io/starwalk-datacentre/starwalk-ca`. They are built from the signed release tarballs, so
   the `ca` inside is the released binary, and each one is signed

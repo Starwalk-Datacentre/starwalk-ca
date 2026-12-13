@@ -15,7 +15,11 @@ name: release-build
 # cannot forge an attestation.
 #
 # Outputs, as workflow artifacts for release.yml to publish:
-#   starwalk-ca-<v>-<arch>.tar.gz   the release tarball (install.sh layout, ca is a static binary)
+#   starwalk-ca-<v>-<arch>.tar.gz   the release tarball (packaging/release-tarball.sh, the
+#                                   layout CI installs and every 2.x `ca upgrade` unpacks)
+#   starwalk-ca_<v>_<amd64|arm64>.deb, starwalk-ca-<v>-1.<arch>.rpm   the packages, built from
+#                                   that tarball (packaging/build-packages.sh); `ca upgrade` on a
+#                                   package install downloads these names
 #   starwalk-ca-<v>-<arch>.spdx.json / .cdx.json   SBOMs of every binary in that tarball
 #   starwalk-ca-<v>.intoto.jsonl    SLSA v1 provenance for all of the above (a Sigstore bundle)
 
@@ -38,6 +42,7 @@ env:
   # Cargo.lock, and `cargo audit bin /usr/local/bin/ca` works on an installed system.
   CARGO_AUDITABLE_VERSION: "0.7.8"
   SYFT_VERSION: "v1.57.2"
+  NFPM_VERSION: "2.41.1"
 
 jobs:
   agents:
@@ -79,8 +84,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl,  arch: x86_64 }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64 }
+          - { runner: ubuntu-24.04,     target: x86_64-unknown-linux-musl,  arch: x86_64,  nfpm: amd64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: aarch64, nfpm: arm64 }
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ inputs.version }}
@@ -113,21 +118,21 @@ jobs:
           cp target/${{ matrix.target }}/release/ca check/
           cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv check/
           bash tests/rust/budgets.sh check
-      - name: assemble the tarball (install.sh's own layout, ca swapped for the binary)
+      # The same script CI's install and packages jobs use (rust.yml), so the tarball a
+      # release ships is the one those jobs installed, upgraded and rolled back. Every 2.x
+      # `ca upgrade` relies on its shape: starwalk-ca-<v>/install.sh, and lib/core.sh's
+      # CA_VERSION line naming the release.
+      - name: the release tarball (packaging/release-tarball.sh)
+        run: bash packaging/release-tarball.sh "$VERSION" ${{ matrix.arch }} target/${{ matrix.target }}/release/ca dist
+      - name: nfpm (pinned, checksum checked)
         run: |
-          stage="staging/starwalk-ca-$VERSION"
-          mkdir -p "$stage"
-          cp -R install.sh commands lib node packaging templates completions "$stage/"
-          for f in README.md LICENSE CHANGELOG.md SECURITY.md; do [ -f "$f" ] && cp "$f" "$stage/"; done
-          [ -d docs ] && cp -R docs "$stage/"
-          # install.sh and upgrade.rs's release_version() both read this line to confirm
-          # what was actually downloaded: a label for the release as a whole, not a claim
-          # that lib/core.sh's own (compiled out of a release ca) Bash code is 2.0.x.
-          sed -i "s/^CA_VERSION=\".*\"\$/CA_VERSION=\"$VERSION\"/" "$stage/lib/core.sh"
-          cp target/${{ matrix.target }}/release/ca "$stage/ca"
-          chmod 755 "$stage/ca" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
-          mkdir -p dist
-          tar -C staging -czf "dist/starwalk-ca-$VERSION-${{ matrix.arch }}.tar.gz" "starwalk-ca-$VERSION"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/checksums.txt"
+          grep " nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb\$" checksums.txt | sha256sum -c -
+          sudo dpkg -i "nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb"
+          rm -f "nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.deb" checksums.txt
+      - name: the .deb and .rpm, built from that tarball (packaging/build-packages.sh)
+        run: bash packaging/build-packages.sh "dist/starwalk-ca-$VERSION-${{ matrix.arch }}.tar.gz" dist
 
       # The SBOM lists every crate compiled into every binary this tarball ships: ca
       # itself and the agents for both architectures that ca carries inside it. Syft reads
@@ -178,7 +183,7 @@ jobs:
           merge-multiple: true
       - run: ls -l dist
 
-      # SLSA v1 build provenance for every tarball and SBOM, as one multi-subject
+      # SLSA v1 build provenance for every tarball, package and SBOM, as one multi-subject
       # attestation. The bundle is also shipped as a release asset (*.intoto.jsonl, the
       # name OpenSSF Scorecard and slsa-verifier look for), so it can be checked offline.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -186,6 +191,8 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
             dist/*.spdx.json
             dist/*.cdx.json
       - name: the provenance bundle as a release asset

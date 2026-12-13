@@ -15,9 +15,11 @@ From 2.0.1 on, a release has these files (`<v>` is the version, `<arch>` is `x86
 |---|---|
 | `starwalk-ca-<v>-<arch>.tar.gz` | The release tarball: the static `ca` binary and the installer |
 | `starwalk-ca-<v>-<arch>.tar.gz.sigstore.json` | Sigstore signature bundle for that tarball |
+| `starwalk-ca_<v>_<amd64\|arm64>.deb`, `starwalk-ca-<v>-1.<x86_64\|aarch64>.rpm` | The packages, built from that tarball |
+| `<package>.sigstore.json` | Sigstore signature bundle for each package |
 | `starwalk-ca-<v>-<arch>.spdx.json` | SBOM (SPDX 2.3) of every binary in that tarball |
 | `starwalk-ca-<v>-<arch>.cdx.json` | The same SBOM in CycloneDX format |
-| `starwalk-ca-<v>.intoto.jsonl` | SLSA v1 build provenance for all tarballs and SBOMs (a Sigstore bundle) |
+| `starwalk-ca-<v>.intoto.jsonl` | SLSA v1 build provenance for all tarballs, packages and SBOMs (a Sigstore bundle) |
 | `SHA256SUMS` | SHA-256 of every file above except the `.sigstore.json` bundles |
 | `SHA256SUMS.sigstore.json` | Sigstore signature bundle for `SHA256SUMS` |
 
@@ -164,6 +166,12 @@ The image also carries an SBOM and build provenance, which you can read with
 `docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 --format '{{ json .SBOM }}'`
 (or `.Provenance`).
 
+## Packages
+
+A `.deb` or `.rpm` is checked the same way as a tarball: put the package's file name in place of
+the tarball's in the checksum, `cosign verify-blob` and `gh attestation verify` commands above.
+Packages have no SBOM of their own. The `ca` inside is the tarball's, so use the tarball's SBOM.
+
 ## What this does and does not prove
 
 - **It does prove** that a file was built by this repository's release workflow on GitHub
@@ -172,5 +180,3 @@ The image also carries an SBOM and build provenance, which you can read with
   as GitHub defines it for artifact attestations made from a reusable workflow.
 - **It does not prove** that the source code is free of bugs. Starwalk CA has not had an
   external security audit yet. How we handle reports is in [SECURITY.md](../SECURITY.md).
-- **.deb/.rpm packages** for 2.0 are not covered here yet. They will get their own signatures
-  and provenance when they ship.
