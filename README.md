@@ -50,7 +50,7 @@ Install it on one Linux machine with systemd (x86_64 or aarch64; Debian, Ubuntu,
 Fedora or Arch). This machine becomes your control plane.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
+curl -fsSL https://getca.starwalk.tech -o get.sh
 less get.sh                       # read it first
 sudo bash get.sh                  # installs the latest stable release
 sudo ca init --name "My CA"       # create your CA and turn on the renewal timer

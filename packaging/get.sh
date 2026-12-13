@@ -1,7 +1,7 @@
 #!/bin/bash
 # get.sh — download a verified Starwalk CA release and run its installer.
 #
-#   curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
+#   curl -fsSL https://getca.starwalk.tech -o get.sh
 #   less get.sh            # read it first
 #   sudo bash get.sh       # latest release   (or: sudo bash get.sh 2.0.1)
 #
