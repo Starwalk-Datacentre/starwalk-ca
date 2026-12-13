@@ -10,6 +10,9 @@
 
 - [ ] One topic
 - [ ] A test covers the change (or it only changes documentation)
+- [ ] Rust: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` and `cargo test --locked --workspace --all-features` pass
+- [ ] Output, files and protocols still match 1.2.x, or `docs/rust/contract.md` changes in this PR
+- [ ] `cargo deny --locked check` passes, if a dependency changed
 - [ ] A line in the top section of `CHANGELOG.md`, if users will notice
 - [ ] Documentation and `--help` match the new behaviour
 - [ ] `bash packaging/gen-completions.sh` was run, if a command or flag changed
