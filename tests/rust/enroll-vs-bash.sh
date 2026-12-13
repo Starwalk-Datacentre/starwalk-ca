@@ -118,7 +118,9 @@ export CA_HOME="$W/home-rust"
 check "enrolled" grep -qx 'exit 0' "$W/final.rust.out"
 check "the window is closed" bash -c '! (exec 3<>/dev/tcp/127.0.0.1/2222) 2>/dev/null'
 check "a native agent on the node" bash -c '[[ "$(head -c 4 /usr/local/lib/ca-agent/ca-agent)" == $'"'"'\x7fELF'"'"' ]]'
-check "the bootstrap account is gone" bash -c '! grep -q "^bootstrap-" /etc/passwd'
+# the window's cleanup stops its sshd first and removes the account a moment later (userdel -r
+# is not instant on a busy runner), so wait for it rather than look once
+check "the bootstrap account is gone" bash -c 'for _ in $(seq 1 20); do grep -q "^bootstrap-" /etc/passwd || exit 0; sleep 0.5; done; exit 1'
 check "the CA key is the agent's forced command" grep -q '^command="/usr/local/lib/ca-agent/ca-agent",restrict ssh-ed25519 ' /home/cert/.ssh/authorized_keys
 check "OpenSSH reads the generated key" bash -c "ssh-keygen -y -f '$CA_HOME/keys/web-01_ed25519' | cmp -s - <(cut -d' ' -f1,2,3 '$CA_HOME/keys/web-01_ed25519.pub')"
 
