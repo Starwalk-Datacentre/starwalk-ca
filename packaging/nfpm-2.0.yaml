@@ -80,6 +80,10 @@ contents:
     dst: /usr/share/doc/starwalk-ca/SECURITY.md
   - src: ./LICENSE
     dst: /usr/share/licenses/starwalk-ca/LICENSE
+  - src: ./NOTICE
+    dst: /usr/share/licenses/starwalk-ca/NOTICE
+  - src: ./THIRD_PARTY_LICENSES.md
+    dst: /usr/share/licenses/starwalk-ca/THIRD_PARTY_LICENSES.md
   - src: /usr/lib/starwalk-ca/ca
     dst: /usr/bin/ca
     type: symlink

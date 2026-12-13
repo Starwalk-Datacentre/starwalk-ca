@@ -1,0 +1,8 @@
+StarWalk CA
+Copyright 2026 The StarWalk CA authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The ca, ca-agent and ca-agent-priv binaries include third party open source software.
+Their licences and copyright notices are in THIRD_PARTY_LICENSES.md, shipped with every
+release, package and container image.

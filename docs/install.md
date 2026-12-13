@@ -43,7 +43,7 @@ For an unattended `ca init`, add `--passphrase-file <file> --yes`. See
 architecture, check it and run it:
 
 ```sh
-v=2.0.0
+v=2.0.1
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
