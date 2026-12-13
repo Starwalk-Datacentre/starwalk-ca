@@ -75,14 +75,20 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # node/get.sh (getca.starwalk.tech/node) downloads this one name from the release and
+      # runs it on a server, instead of the README's copy-it-with-scp step. It is checksummed
+      # with the rest, and signed below.
+      - name: Node installer
+        run: install -m 755 node/install.sh dist/node-install.sh
+
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign SHA256SUMS, each tarball and each package (keyless)
+      - name: Sign SHA256SUMS, each tarball, each package and the node installer (keyless)
         run: |
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          for f in dist/*.tar.gz dist/*.deb dist/*.rpm; do
+          for f in dist/*.tar.gz dist/*.deb dist/*.rpm dist/node-install.sh; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
 
@@ -132,6 +138,9 @@ jobs:
               --source-ref "refs/tags/$TAG" --deny-self-hosted-runners
           done
           [ "$n" -eq 4 ] || { echo "::error::expected 4 packages (.deb and .rpm for two architectures), found $n"; exit 1; }
+          # the node installer, the one file that node/get.sh runs on a server
+          cosign verify-blob --bundle node-install.sh.sigstore.json \
+            --certificate-identity "$release_id" --certificate-oidc-issuer "$ISSUER" node-install.sh
           for f in *.spdx.json *.cdx.json; do
             gh attestation verify "$f" --repo "$REPO" --bundle "starwalk-ca-$VERSION.intoto.jsonl" \
               --signer-workflow "$REPO/.github/workflows/release-build.yml" --source-ref "refs/tags/$TAG"

@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 2.0.2 — a short install address, and the node install is one command
 
 - The installer has a short address: `curl -fsSL https://getca.starwalk.tech -o get.sh`. It redirects to
   `packaging/get.sh`, which still checks the download against the signed `SHA256SUMS`. The README and
   the install and migration guides use it.
+- **Preparing a server no longer means copying a file to it.** Each release now carries
+  `node-install.sh`, the node installer, as a signed asset, and the new `node/get.sh` downloads it,
+  checks its signature and runs it:
+  `curl -fsSL https://getca.starwalk.tech/node | sudo bash`. The README quick start uses it, and
+  `docs/verifying-releases.md` shows the check by hand. `scp node/install.sh` is still there for a
+  server with no internet.
 
 ## 2.0.1 — packages, a 2.x-only installer and upgrade, container images
 
