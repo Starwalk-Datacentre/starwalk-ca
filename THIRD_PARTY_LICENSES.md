@@ -3577,7 +3577,7 @@ limitations under the License.
 
 ### Apache License 2.0
 
-Used by: ca-agent 2.0.0, ca-cli 2.0.0, ca-core 2.0.0, ca-pki 2.0.0, ca-proto 2.0.0, ca-ssh 2.0.0, allocator-api2 0.2.22, aws-lc-sys 0.47.0, delegate 0.13.5, document-features 0.2.12, enum_dispatch 0.3.13, ident_case 1.0.1, indoc 2.0.8, itoa 1.0.19, kem 0.3.0, libc 0.2.191, litrs 1.1.0, miniz_oxide 0.9.1, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rand 0.10.5, russh-cryptovec 0.66.0, russh-util 0.66.0, russh 0.66.1, rustversion 1.0.23, ryu 1.0.23, serde_core 1.0.230, serde_json 1.0.157, simdutf8 0.1.5, syn 2.0.119, syn 3.0.10, thiserror-impl 2.0.21, thiserror 2.0.21, unicode-ident 1.0.27
+Used by: ca-agent 2.0.1, ca-cli 2.0.1, ca-core 2.0.1, ca-pki 2.0.1, ca-proto 2.0.1, ca-ssh 2.0.1, allocator-api2 0.2.22, aws-lc-sys 0.47.0, delegate 0.13.5, document-features 0.2.12, enum_dispatch 0.3.13, ident_case 1.0.1, indoc 2.0.8, itoa 1.0.19, kem 0.3.0, libc 0.2.191, litrs 1.1.0, miniz_oxide 0.9.1, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rand 0.10.5, russh-cryptovec 0.66.0, russh-util 0.66.0, russh 0.66.1, rustversion 1.0.23, ryu 1.0.23, serde_core 1.0.230, serde_json 1.0.157, simdutf8 0.1.5, syn 2.0.119, syn 3.0.10, thiserror-impl 2.0.21, thiserror 2.0.21, unicode-ident 1.0.27
 
 ```text
 Apache License

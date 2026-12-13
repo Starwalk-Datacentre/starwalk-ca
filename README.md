@@ -232,7 +232,7 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 
 ## FAQ
 
-**Is it ready for production?** 2.0.0 is the stable release and runs on our own infrastructure. It is
+**Is it ready for production?** 2.0 is the stable release and runs on our own infrastructure. It is
 new, so try it in a lab first, and when upgrading from 1.2.x keep a `--format legacy` backup so you can
 roll back. Before you rely on it, read the [known limits](#known-limits), the
 [security model](docs/security.md) and [before you rely on it](docs/install.md#before-you-rely-on-it).
@@ -255,7 +255,7 @@ again. `ca status` shows the failure, and so do [alerts](docs/configuration.md#n
 
 | Version | Status | Install |
 |---|---|---|
-| [2.0.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh` (tarballs only; packages from 2.0.1) |
+| [2.0.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.1) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh`, or the `.deb` / `.rpm` |
 | [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | The tarball or `.deb` / `.rpm` from its release page |
 
 2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
