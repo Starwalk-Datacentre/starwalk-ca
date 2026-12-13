@@ -35,7 +35,11 @@ id ca >/dev/null || fail "no 'ca' user"
 if command -v dpkg >/dev/null; then dpkg -L starwalk-ca | grep -q '/usr/share/doc/starwalk-ca/docs/security.md' || fail "no docs in the package"
 else [[ -f /usr/share/doc/starwalk-ca/docs/security.md ]] || fail "no docs"; fi
 [[ -f /usr/share/licenses/starwalk-ca/LICENSE ]] || fail "no licence"
-[[ -f /usr/share/licenses/starwalk-ca/THIRD_PARTY_LICENSES.md ]] || fail "no third party licences"
+# NOTICE and the third party licences are in the 2.x packages (packaging/nfpm-2.0.yaml), not 1.2.x's
+if [[ "$want" != 1.* ]]; then
+  [[ -f /usr/share/licenses/starwalk-ca/NOTICE ]] || fail "no NOTICE"
+  [[ -f /usr/share/licenses/starwalk-ca/THIRD_PARTY_LICENSES.md ]] || fail "no third party licences"
+fi
 ca completion bash | grep -q 'complete -F _ca ca' || fail "ca completion bash"
 say "files, account and completions ok"
 
