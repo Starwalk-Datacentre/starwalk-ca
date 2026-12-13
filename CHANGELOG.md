@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: a shorter README with real terminal screenshots and badges in StarWalk's monochrome style.
+  Installing, upgrading and running the binary moved to `docs/install.md`, and Docker to
+  `docs/docker.md`. `CONTRIBUTING.md` now covers the Rust workspace (building, checks, the
+  compatibility suites, fuzzing). New `GOVERNANCE.md` and `MAINTAINERS.md`. The code of conduct
+  follows Contributor Covenant 3.0 and takes reports by email.
 - The installer no longer sets up the tools 1.2.x needed (jq, openssl, sshpass, `step`, `gum`)
   when it installs a 2.0 release. It adds `curl` if it is missing and nothing else, and copies only
   the files 2.0 uses into the release directory. If 1.2.x left `step` or `gum` in
