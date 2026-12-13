@@ -221,9 +221,11 @@ Maintainers cut releases ([GOVERNANCE.md](GOVERNANCE.md#releases)).
    at the new version.
 2. Merge to `main`, then push a tag `v<version>` that matches it. Sign the tag
    (`git tag -s v<version>`), so the tag itself shows as verified on GitHub.
-3. `.github/workflows/release.yml` calls `.github/workflows/release-build.yml`, which builds the
-   tarballs for x86_64 and aarch64 and their SBOMs, and signs SLSA provenance for them in a job
-   that runs no project code. `release.yml` then signs `SHA256SUMS` and each tarball with sigstore
+3. `.github/workflows/release.yml` checks the tag against `Cargo.toml` and calls
+   `.github/workflows/release-build.yml`, which builds the tarballs for x86_64 and aarch64
+   (`packaging/release-tarball.sh`), the `.deb` and `.rpm` from each (`packaging/build-packages.sh`)
+   and their SBOMs, and signs SLSA provenance for all of them in a job that runs no project code.
+   `release.yml` then signs `SHA256SUMS`, each tarball and each package with sigstore
    (keyless, tied to that workflow and tag), runs every check in
    [docs/verifying-releases.md](docs/verifying-releases.md) against the result, and only then
    publishes the GitHub release. Keep `SHA256SUMS` signed in `release.yml`: `get.sh`,
@@ -233,7 +235,9 @@ Maintainers cut releases ([GOVERNANCE.md](GOVERNANCE.md#releases)).
    provenance, to `ghcr.io/starwalk-datacentre/starwalk-ca`. To build the image for a
    release that is already out, run the `image` workflow by hand on `main` with that tag.
 
-A tag that matches `CA_VERSION` in `lib/core.sh` instead releases the 1.2.x Bash line.
+Every 2.x install upgrades by downloading these files, so their names and the tarball's layout
+(`starwalk-ca-<v>/` with `ca`, `install.sh` and `lib/core.sh`'s `CA_VERSION` line) must not change
+while 2.x installs exist. The comment at the top of `crates/ca-cli/src/cmd/upgrade.rs` lists them.
 
 ## Licence
 

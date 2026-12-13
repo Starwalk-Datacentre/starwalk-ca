@@ -2,7 +2,9 @@
 # tests/rust/install-release.sh — a 2.0 release tarball installed the way a user installs it,
 # on a bare host: install.sh must add curl (if missing) and nothing else, copy only the files
 # 2.0 uses, and leave a working `ca` behind. Then the installed release's own install.sh is run
-# again, as `ca upgrade --rollback` runs it, and must work from the installed copy alone.
+# again, as `ca upgrade --rollback` runs it, and must work from the installed copy alone. Last,
+# a real upgrade and rollback: the same release relabelled 9.9.9 goes in with `ca upgrade --file`
+# (the real installer, current and previous, the state snapshot) and comes out with --rollback.
 #
 #   bash tests/rust/install-release.sh <starwalk-ca-<version>-<arch>.tar.gz>
 #
@@ -70,5 +72,30 @@ bash "$rel/install.sh" --no-deps
 ca version | grep -qx "ca v$version" || fail "ca version after re-running the installed install.sh"
 ca pki status >/dev/null || fail "the CA is gone after re-running the installed install.sh"
 pass "the installed release reinstalls itself (rollback path)"
+
+# upgrade to another release and back: the same tarball relabelled 9.9.9 (lib/core.sh names
+# the release; its ca is still this machine's binary, which `ca upgrade` checks)
+mkdir -p "$work/next"
+cp -a "$src" "$work/next/starwalk-ca-9.9.9"
+sed -i 's/^CA_VERSION=".*"$/CA_VERSION="9.9.9"/' "$work/next/starwalk-ca-9.9.9/lib/core.sh"
+tar -C "$work/next" -czf "$work/starwalk-ca-9.9.9.tar.gz" starwalk-ca-9.9.9
+sha="$(sha256sum "$work/starwalk-ca-9.9.9.tar.gz" | cut -d' ' -f1)"
+ca upgrade --file "$work/starwalk-ca-9.9.9.tar.gz" --sha256 "$sha" --yes > "$work/upgrade" 2>&1 \
+  || { cat "$work/upgrade"; fail "ca upgrade --file"; }
+grep -q "Upgraded $version → 9.9.9" "$work/upgrade" || { cat "$work/upgrade"; fail "ca upgrade did not report the upgrade"; }
+[[ "$(readlink /opt/starwalk-ca/current)" == releases/9.9.9 ]] || fail "current is not releases/9.9.9 after the upgrade"
+[[ "$(readlink /opt/starwalk-ca/previous)" == "releases/$version" ]] || fail "previous is not releases/$version after the upgrade"
+[[ "$(readlink -f /usr/bin/ca)" == /opt/starwalk-ca/releases/9.9.9/ca ]] || fail "/usr/bin/ca → $(readlink -f /usr/bin/ca)"
+compgen -G "/var/backups/starwalk-ca/pre-upgrade-$version-to-9.9.9-*.tar" >/dev/null || fail "no state snapshot before the upgrade"
+ca pki status >/dev/null || fail "the CA after the upgrade"
+pass "ca upgrade --file installs another release with its own installer"
+
+ca upgrade --rollback --yes > "$work/rollback" 2>&1 || { cat "$work/rollback"; fail "ca upgrade --rollback"; }
+grep -q "Rolled back to $version" "$work/rollback" || { cat "$work/rollback"; fail "ca upgrade did not report the rollback"; }
+[[ "$(readlink /opt/starwalk-ca/current)" == "releases/$version" ]] || fail "current is not releases/$version after the rollback"
+[[ "$(readlink /opt/starwalk-ca/previous)" == releases/9.9.9 ]] || fail "previous is not releases/9.9.9 after the rollback"
+[[ "$(readlink -f /usr/bin/ca)" == "/opt/starwalk-ca/releases/$version/ca" ]] || fail "/usr/bin/ca → $(readlink -f /usr/bin/ca)"
+ca pki status >/dev/null || fail "the CA after the rollback"
+pass "ca upgrade --rollback goes back"
 
 echo "install-release: all checks passed for $version"

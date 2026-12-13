@@ -31,7 +31,7 @@ For an unattended `ca init`, add `--passphrase-file <file> --yes`. See
 | Method | How |
 |---|---|
 | **A specific version** | `sudo bash get.sh <version>` |
-| **The previous 1.2.2** | `sudo bash get.sh 1.2.2`, or the `.deb` / `.rpm` from the [1.2.2 release](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2). 2.0.0 has no packages yet |
+| **A `.deb` or `.rpm`** | From 2.0.1, each release has both for `amd64`/`x86_64` and `arm64`/`aarch64`: `sudo apt install ./starwalk-ca_<version>_amd64.deb` or `sudo dnf install ./starwalk-ca-<version>-1.x86_64.rpm`. 2.0.0 has tarballs only |
 | **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [run the binary directly](#run-the-binary-directly) |
 | **No internet on the control plane** | Copy the release tarball over and run `sudo bash <unpacked folder>/install.sh --no-deps`. Nothing else is downloaded |
 | **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
@@ -58,10 +58,24 @@ by hand too, see [verifying releases](verifying-releases.md).
 ## Upgrade
 
 `sudo ca upgrade` finds the newest stable release, shows it and asks before installing it.
-`ca update --check` only looks. `sudo ca upgrade <version>` installs a given one, and
-`sudo ca upgrade --rollback` undoes a tarball upgrade.
+`ca update --check` only looks. `sudo ca upgrade <version>` installs a given one (2.0.0 or later),
+and `sudo ca upgrade --rollback` undoes a tarball upgrade.
 
-Coming from 1.2.x, or from CA-Control-Plane 1.1.x, follow [migrating between releases](migration.md).
+What it downloads depends on how StarWalk CA was installed:
+
+| Installed with | `ca upgrade` installs | Going back |
+|---|---|---|
+| `get.sh` or a tarball | `starwalk-ca-<version>-<arch>.tar.gz`, through that release's own `install.sh` | `sudo ca upgrade --rollback` |
+| a `.deb` | `starwalk-ca_<version>_<amd64\|arm64>.deb`, with `apt-get` | `sudo ca upgrade <older version>` |
+| an `.rpm` | `starwalk-ca-<version>-1.<arch>.rpm`, with `dnf` or `yum` | `sudo ca upgrade <older version>` |
+
+Either way the file is checked against the release's signed `SHA256SUMS` before anything runs (and
+the signature too when `cosign` is installed), and a tarball's `ca` must be built for this machine.
+Your configuration and data are snapshotted to `/var/backups/starwalk-ca` first. There is no
+package repository yet, so `apt upgrade` and `dnf upgrade` do not see new releases: use
+`ca upgrade`.
+
+Coming from 1.2.x, follow [migrating between releases](migration.md).
 
 ## Uninstall
 

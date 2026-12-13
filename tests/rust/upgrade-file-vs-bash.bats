@@ -24,6 +24,9 @@ setup() {
   mkdir -p "$REL/starwalk-ca-9.9.9/lib"
   printf 'CA_VERSION="9.9.9"\n' > "$REL/starwalk-ca-9.9.9/lib/core.sh"
   printf '#!/bin/bash\ntouch "%s/installed-9.9.9"\n' "$BATS_TEST_TMPDIR" > "$REL/starwalk-ca-9.9.9/install.sh"
+  # a 2.x release carries its compiled ca, which the Rust port checks runs on this machine
+  # before installing anything (the Bash ca does not look at it)
+  cp "$CA_BIN" "$REL/starwalk-ca-9.9.9/ca"
   tar -czf "$REL/starwalk-ca-9.9.9.tar.gz" -C "$REL" starwalk-ca-9.9.9
   # not alongside the tarball: both bash and the Rust port auto-pick up a sibling
   # SHA256SUMS, which would mask the "no --sha256/--checksums given" refusal test below
