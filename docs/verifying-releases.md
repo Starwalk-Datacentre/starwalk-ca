@@ -157,13 +157,13 @@ above, after the image workflow has checked `SHA256SUMS` and its signature the s
 tarballs':
 
 ```sh
-cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 \
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.0.1 \
   --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 The image also carries an SBOM and build provenance, which you can read with
-`docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.0.0 --format '{{ json .SBOM }}'`
+`docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.0.1 --format '{{ json .SBOM }}'`
 (or `.Provenance`).
 
 ## Packages
