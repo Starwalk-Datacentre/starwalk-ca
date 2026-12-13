@@ -26,6 +26,30 @@ if it is missing (`ca upgrade` and mail notifications use it) and copies the fil
 For an unattended `ca init`, add `--passphrase-file <file> --yes`. See
 [unattended setup](cli.md#unattended-setup).
 
+## Prepare each server (a node)
+
+A server needs nothing installed ahead of time, but each one needs its enrollment window first.
+Run this **on the server**:
+
+```sh
+curl -fsSL https://getca.starwalk.tech/node | sudo bash
+```
+
+It downloads the `node-install.sh` asset of the latest release, checks its sigstore signature when
+`cosign` is installed, and runs it. Add `-s -- 2.0.2` to use a given release. The script creates the
+`cert` user and `/etc/certs`, then opens a temporary SSH window on port 2222 for 15 minutes. It does
+not touch the server's own sshd or its ports. `ca node add` uses that window, and the window closes
+when the server is enrolled.
+
+A server with no internet gets the same file from the control plane:
+
+```sh
+scp /opt/starwalk-ca/current/node/install.sh you@10.0.0.20:ca-node-install.sh
+ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
+```
+
+The full walkthrough is in the [README](../README.md#1-prepare-the-server).
+
 ## Other ways to install
 
 | Method | How |
