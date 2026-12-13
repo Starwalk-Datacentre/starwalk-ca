@@ -14,8 +14,6 @@
 # and gum as checksum-pinned downloads).
 #
 # It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
-# Up to 1.1.x the project was called CA-Control-Plane: an install of that name is moved to the new
-# paths, with links left at the old ones.
 # A v0.1/0.2 install in /opt/ca keeps working; move it with:  sudo ca migrate --layout
 #
 # Usage: sudo bash install.sh [--no-deps] [--yes]
@@ -24,9 +22,6 @@ set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="/opt/starwalk-ca"
-OLD_PREFIX="/opt/ca-control-plane"            # 1.1.x and earlier
-SNAPSHOTS="/var/backups/starwalk-ca"
-OLD_SNAPSHOTS="/var/backups/ca-control-plane"
 BIN_LINK="/usr/bin/ca"
 LEGACY_LINK="/usr/local/bin/ca"
 
@@ -35,7 +30,7 @@ for a in "$@"; do
   case "$a" in
     --no-deps) INSTALL_DEPS=false ;;
     --yes|-y)  ;;   # accepted for scripts; the installer never prompts
-    --help|-h) sed -n '2,22p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 64 ;;
   esac
 done
@@ -163,22 +158,6 @@ fi
 # ── Code ────────────────────────────────────────────────────────────────────
 heading "Install v$VERSION"
 
-# move_renamed <old> <new> — a directory that carried the project's former name moves to the new
-# one. The link left behind keeps a running `ca upgrade` (it started under the old path), cron lines
-# and scripts working.
-move_renamed() {
-  local old="$1" new="$2"
-  [[ -d "$old" && ! -L "$old" ]] || return 0
-  # after `ca upgrade --rollback` to 1.1.x the new path is the link and the old one the directory
-  if [[ -L "$new" && "$(readlink "$new")" == "$old" ]]; then rm -f "$new"; fi
-  [[ ! -e "$new" && ! -L "$new" ]] || fail "Both $old and $new exist — move one of them away, then run this again"
-  mv -T "$old" "$new" || fail "Could not move $old to $new — nothing was changed"
-  ln -s "$new" "$old"
-  ok "Moved $old → $new (the old path now links to it)"
-}
-move_renamed "$OLD_PREFIX" "$PREFIX"
-move_renamed "$OLD_SNAPSHOTS" "$SNAPSHOTS"
-
 mkdir -p "$PREFIX/releases"
 staging="$PREFIX/releases/.$VERSION.new"
 rm -rf "$staging"
@@ -224,18 +203,12 @@ ok "Release $RELEASE_DIR is current; $BIN_LINK → $PREFIX/current/ca"
 install -d /usr/share/bash-completion/completions /usr/local/share/zsh/site-functions
 ln -sfn "$PREFIX/current/completions/ca.bash" /usr/share/bash-completion/completions/ca
 ln -sfn "$PREFIX/current/completions/_ca" /usr/local/share/zsh/site-functions/_ca
-# 1.0.0 release candidates linked it here, where Debian's zsh never looks
-rc_link="$(readlink /usr/share/zsh/site-functions/_ca 2>/dev/null || true)"
-if [[ "$rc_link" == "$PREFIX"/* || "$rc_link" == "$OLD_PREFIX"/* ]]; then
-  rm -f /usr/share/zsh/site-functions/_ca
-fi
 
 # ── System integration ──────────────────────────────────────────────────────
 heading "System integration"
 
 install -D -m 644 "$SRC_DIR/packaging/sysusers.d/starwalk-ca.conf" /etc/sysusers.d/starwalk-ca.conf
 install -D -m 644 "$SRC_DIR/packaging/tmpfiles.d/starwalk-ca.conf" /etc/tmpfiles.d/starwalk-ca.conf
-rm -f /etc/sysusers.d/ca-control-plane.conf /etc/tmpfiles.d/ca-control-plane.conf
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.service" /etc/systemd/system/ca-renew.service
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/system/ca-renew.timer
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.service"    /etc/systemd/system/ca-ha.service

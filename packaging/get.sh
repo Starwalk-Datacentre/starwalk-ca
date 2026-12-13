@@ -3,9 +3,10 @@
 #
 #   curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/packaging/get.sh
 #   less get.sh            # read it first
-#   sudo bash get.sh       # latest release   (or: sudo bash get.sh 0.3.0)
+#   sudo bash get.sh       # latest release   (or: sudo bash get.sh 2.0.1)
 #
-# The tarball is checked against the release's SHA256SUMS, and SHA256SUMS
+# It installs 2.0.0 or later: the tarball for this machine's architecture
+# (x86_64 or aarch64), checked against the release's SHA256SUMS, and SHA256SUMS
 # against its sigstore signature when cosign is installed (recommended).
 # Nothing is executed until both checks pass.
 #
@@ -41,32 +42,21 @@ if [[ -z "$VERSION" ]]; then
 fi
 VERSION="${VERSION#v}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "Not a version: $VERSION"
+# 2.0.0 and later only, the same rule as `ca upgrade` (crates/ca-cli/src/cmd/upgrade.rs, supported)
+[[ "$VERSION" == 2.0.0 || "$(printf '%s\n' "$VERSION" 2.0.0 | sort -V | head -1)" != "$VERSION" ]] \
+  || die "$VERSION is older than 2.0.0: get.sh installs 2.0.0 and later"
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|aarch64) ;;
+  *) die "No Starwalk CA release for architecture '$arch' (x86_64 and aarch64 only)" ;;
+esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 base="https://github.com/$REPO/releases/download/v$VERSION"
-
-# Releases before 1.2.0 came out while the project was called CA-Control-Plane: they keep their file
-# names, and their signatures name the repository as it was then.
-product="starwalk-ca" signer="$REPO"
-if [[ "$VERSION" != 1.2.0 && "$(printf '%s\n' "$VERSION" 1.2.0 | sort -V | head -1)" == "$VERSION" ]]; then
-  product="ca-control-plane"
-  [[ "$REPO" != Starwalk-Datacentre/starwalk-ca ]] || signer="($REPO|Starwalk-Datacentre/CA-Control-Plane)"
-fi
-name="$product-$VERSION.tar.gz"
-# 2.0.0 and later: a compiled static binary, not interpreted Bash, so one tarball per
-# architecture (crates/ca-cli/src/cmd/upgrade.rs's is_rust_release/arch) — the same rule
-# `ca upgrade`/`ca update` use, so a fresh install here and an upgrade later agree on
-# what "the v$VERSION tarball" means. The directory the tarball unpacks to (used below,
-# $product-$VERSION) is not architecture-specific, only this downloaded file's own name is.
-if [[ "$VERSION" == 2.0.0 || "$(printf '%s\n' "$VERSION" 2.0.0 | sort -V | head -1)" != "$VERSION" ]]; then
-  arch="$(uname -m)"
-  case "$arch" in
-    x86_64|aarch64) ;;
-    *) die "No Starwalk CA 2.0 release for architecture '$arch' (x86_64 and aarch64 only)" ;;
-  esac
-  name="$product-$VERSION-$arch.tar.gz"
-fi
+# `ca` is a compiled static binary, so one tarball per architecture; it unpacks to
+# starwalk-ca-$VERSION/ whatever the architecture
+name="starwalk-ca-$VERSION-$arch.tar.gz"
 
 # fetch <asset name> — into $work. Public repositories are plain downloads; with a token the
 # asset goes through the API, which is the only way to read a private release.
@@ -89,7 +79,7 @@ fetch SHA256SUMS   || die "Could not download SHA256SUMS"
 if command -v cosign >/dev/null 2>&1; then
   fetch SHA256SUMS.sigstore.json || die "Could not download the signature"
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-    --certificate-identity-regexp "^https://github.com/$signer/\.github/workflows/release\.yml@refs/tags/v" \
+    --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — aborting"
   echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"
@@ -103,4 +93,4 @@ fi
 echo "[✓] Checksum verified"
 
 tar -xzf "$work/$name" -C "$work"
-exec bash "$work/$product-$VERSION/install.sh"
+exec bash "$work/starwalk-ca-$VERSION/install.sh"

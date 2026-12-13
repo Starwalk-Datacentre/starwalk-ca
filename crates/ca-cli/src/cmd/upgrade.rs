@@ -1,13 +1,24 @@
 //! `ca upgrade` / `ca update` (commands/upgrade.sh, commands/update.sh): move
-//! an install to another release.
+//! an install to another release, 2.0.0 or later.
 //!
 //! Tarball installs switch to another release directory. Package installs
 //! (.deb/.rpm) get that release's package from GitHub, installed with
-//! `apt-get` or `dnf`/`yum` — there is no package repository yet. Either way
-//! the download is checked against `SHA256SUMS` (and its sigstore signature
-//! when `cosign` is installed) before anything runs, and state is
-//! snapshotted first. With no version named, `ca update` finds the newest
-//! release and comes back through here.
+//! `apt-get` or `dnf`/`yum`: there is no package repository yet, and this is
+//! the part a repository would replace. Either way the download is checked
+//! against `SHA256SUMS` (and its sigstore signature when `cosign` is
+//! installed) before anything runs, and state is snapshotted first. With no
+//! version named, `ca update` finds the newest release and comes back
+//! through here.
+//!
+//! What a release must look like for this to work, and so what every release
+//! keeps shipping while 2.x installs exist (packaging/release-tarball.sh,
+//! packaging/build-packages.sh):
+//!
+//! - `starwalk-ca-<v>-<arch>.tar.gz`, unpacking to `starwalk-ca-<v>/` with
+//!   `install.sh`, `lib/core.sh` (its `CA_VERSION="<v>"` line names the
+//!   release) and `ca`, the static binary for that architecture;
+//! - `starwalk-ca_<v>_<amd64|arm64>.deb` and `starwalk-ca-<v>-1.<arch>.rpm`;
+//! - `SHA256SUMS` listing them, signed by `.github/workflows/release.yml`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,8 +32,9 @@ use super::{confirm, die, flag, print_json, usage};
 use crate::Ctx;
 use crate::spec::{CommandSpec, Parsed};
 
-const RENAMED_IN: &str = "1.2.0"; // the first release called Starwalk CA
-const RUST_FROM: &str = "2.0.0"; // the first release built from this workspace, not Bash
+/// The oldest release `ca upgrade` installs: the first one built from this
+/// workspace. Earlier releases were Bash, with other file names and layouts.
+const OLDEST: &str = "2.0.0";
 
 fn env_path(key: &str, default: &str) -> PathBuf {
     std::env::var(key)
@@ -34,9 +46,6 @@ fn env_path(key: &str, default: &str) -> PathBuf {
 fn prefix() -> PathBuf {
     env_path("CA_PREFIX", "/opt/starwalk-ca")
 }
-fn old_prefix() -> PathBuf {
-    env_path("CA_OLD_PREFIX", "/opt/ca-control-plane")
-}
 fn release_repo() -> String {
     std::env::var("CA_RELEASE_REPO")
         .ok()
@@ -45,9 +54,6 @@ fn release_repo() -> String {
 }
 fn snapshot_dir() -> PathBuf {
     env_path("CA_SNAPSHOT_DIR", "/var/backups/starwalk-ca")
-}
-fn old_snapshot_dir() -> PathBuf {
-    env_path("CA_OLD_SNAPSHOT_DIR", "/var/backups/ca-control-plane")
 }
 fn package_dir() -> PathBuf {
     env_path("CA_PACKAGE_DIR", "/usr/lib/starwalk-ca")
@@ -148,22 +154,49 @@ fn newer(a: &str, b: &str) -> bool {
     a != b && version_cmp(a, b) == std::cmp::Ordering::Greater
 }
 
-/// `_upgrade_before_rename`: released while the project was still CA-Control-Plane.
-fn before_rename(v: &str) -> bool {
-    v != RENAMED_IN && version_cmp(v, RENAMED_IN) == std::cmp::Ordering::Less
+/// Can `ca upgrade` install `v`? 2.0.0 and later only (a pre-release of a
+/// later version too: `sort -V` puts 2.0.1-beta.1 after 2.0.0).
+fn supported(v: &str) -> bool {
+    v == OLDEST || version_cmp(v, OLDEST) != std::cmp::Ordering::Less
 }
 
-/// Is `v` a Rust build (2.0.0 or later)? Bash releases ship one
-/// architecture-independent tarball; a Rust release's `ca` is a compiled
-/// static binary, so its tarball is one per architecture.
-fn is_rust_release(v: &str) -> bool {
-    v == RUST_FROM || version_cmp(v, RUST_FROM) != std::cmp::Ordering::Less
+fn require_supported(v: &str) -> Result<(), Fail> {
+    if supported(v) {
+        Ok(())
+    } else {
+        Err(die(
+            exit::PRECOND,
+            format!("{v} is older than {OLDEST}: ca upgrade installs {OLDEST} and later"),
+        ))
+    }
 }
 
 /// `uname -m`'s own spelling of the architecture this binary was built for
 /// (matches the embedded agent's and the release workflow's own naming).
 fn arch() -> &'static str {
     std::env::consts::ARCH
+}
+
+/// ELF `e_machine` for an architecture releases are built for.
+fn elf_machine(arch: &str) -> Option<u16> {
+    match arch {
+        "x86_64" => Some(62),
+        "aarch64" => Some(183),
+        _ => None,
+    }
+}
+
+/// Is `bin` a compiled `ca` this machine can run? Installing one built for
+/// another architecture would leave `/usr/bin/ca` unable to start, and with it
+/// `ca upgrade --rollback`, so an unpacked release is checked before anything
+/// is installed.
+fn runs_here(bin: &Path, arch: &str) -> bool {
+    let mut head = [0u8; 20];
+    let read = std::fs::File::open(bin)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .is_ok();
+    read && head[..4] == *b"\x7fELF"
+        && elf_machine(arch) == Some(u16::from_le_bytes([head[18], head[19]]))
 }
 
 // ── curl ─────────────────────────────────────────────────────────────────────
@@ -231,15 +264,9 @@ fn latest(repo: &str) -> Option<String> {
     valid_version(&tag).then_some(tag)
 }
 
-/// `_upgrade_fetch_sums <version> <dir> [signer]`: the release's SHA256SUMS
-/// into `dir`, its sigstore signature checked when cosign is installed.
-fn fetch_sums(
-    ctx: &Ctx,
-    repo: &str,
-    version: &str,
-    dir: &Path,
-    signer: Option<&str>,
-) -> Result<(), Fail> {
+/// `_upgrade_fetch_sums <version> <dir>`: the release's SHA256SUMS into
+/// `dir`, its sigstore signature checked when cosign is installed.
+fn fetch_sums(ctx: &Ctx, repo: &str, version: &str, dir: &Path) -> Result<(), Fail> {
     let base = format!("https://github.com/{repo}/releases/download/v{version}");
     let sums_path = dir.join("SHA256SUMS");
     if !curl_download(&[
@@ -263,14 +290,13 @@ fn fetch_sums(
         ]) {
             return Err(die(exit::FAIL, "Release has no signature bundle"));
         }
-        let signer = signer.unwrap_or(repo);
         let ok = std::process::Command::new("cosign")
             .arg("verify-blob")
             .arg("--bundle")
             .arg(&sig_path)
             .arg("--certificate-identity-regexp")
             .arg(format!(
-                "^https://github.com/{signer}/\\.github/workflows/release\\.yml@refs/tags/v"
+                "^https://github.com/{repo}/\\.github/workflows/release\\.yml@refs/tags/v"
             ))
             .arg("--certificate-oidc-issuer")
             .arg("https://token.actions.githubusercontent.com")
@@ -363,16 +389,12 @@ fn install_kind(ctx: &Ctx) -> &'static str {
     let pkg_s = std::fs::canonicalize(&pkg)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| pkg.to_string_lossy().into_owned());
-    let (prefix, old_prefix) = (prefix(), old_prefix());
-    if real_s.starts_with(&format!("{}/releases/", prefix.display()))
-        || real_s.starts_with(&format!("{}/releases/", old_prefix.display()))
-    {
+    if real_s.starts_with(&format!("{}/releases/", prefix().display())) {
         return "tarball";
     }
     if real_s == pkg_s
         || real_s.starts_with(&format!("{pkg_s}/"))
         || real_s.starts_with("/usr/lib/starwalk-ca")
-        || real_s.starts_with("/usr/lib/ca-control-plane")
     {
         if dpkg_installed() {
             return "deb";
@@ -389,14 +411,10 @@ fn require_tarball_install(ctx: &Ctx) -> Result<(), Fail> {
     let real =
         std::fs::canonicalize(&ctx.paths.code_dir).unwrap_or_else(|_| ctx.paths.code_dir.clone());
     let real_s = real.to_string_lossy().into_owned();
-    let (prefix, old_prefix) = (prefix(), old_prefix());
-    if real_s.starts_with(&format!("{}/releases/", prefix.display()))
-        || real_s.starts_with(&format!("{}/releases/", old_prefix.display()))
-    {
+    if real_s.starts_with(&format!("{}/releases/", prefix().display())) {
         return Ok(());
     }
-    if real_s.starts_with("/usr/lib/starwalk-ca") || real_s.starts_with("/usr/lib/ca-control-plane")
-    {
+    if real_s.starts_with("/usr/lib/starwalk-ca") {
         return Err(die(
             exit::PRECOND,
             "Installed from a package that neither dpkg nor rpm knows — reinstall it",
@@ -410,104 +428,17 @@ fn require_tarball_install(ctx: &Ctx) -> Result<(), Fail> {
     ))
 }
 
-// ── links, swapping releases, running an installer ──────────────────────────
+// ── running a release's installer ───────────────────────────────────────────
 
-fn remove_link_under(link: &Path, prefix: &Path, old_prefix: &Path) {
-    let Ok(target) = std::fs::read_link(link) else {
-        return;
-    };
-    if target.starts_with(prefix) || target.starts_with(old_prefix) {
-        let _ = std::fs::remove_file(link);
-    }
-}
-
-fn completion_links() {
-    let prefix = prefix();
-    if prefix.join("current/completions").is_dir() {
-        return;
-    }
-    let old_prefix = old_prefix();
-    for link in [
-        "/usr/share/bash-completion/completions/ca",
-        "/usr/local/share/zsh/site-functions/_ca",
-    ] {
-        remove_link_under(Path::new(link), &prefix, &old_prefix);
-    }
-}
-
-/// `_upgrade_swap <from> <to>`: move a real directory and leave a link where it was.
-fn swap(from: &Path, to: &Path) -> Result<(), Fail> {
-    let from_is_plain_dir =
-        std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-    if !from_is_plain_dir {
-        return Ok(());
-    }
-    if std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = std::fs::remove_file(to);
-    }
-    if std::fs::symlink_metadata(to).is_ok() {
-        return Err(die(
-            exit::PRECOND,
-            format!(
-                "Both {} and {} exist — move one of them away, then run this again",
-                from.display(),
-                to.display()
-            ),
-        ));
-    }
-    let fail = || {
-        die(
-            exit::FAIL,
-            format!("Could not move {} to {}", from.display(), to.display()),
-        )
-    };
-    std::fs::rename(from, to).map_err(|_| fail())?;
-    std::os::unix::fs::symlink(to, from).map_err(|_| fail())?;
-    Ok(())
-}
-
-fn run_bash_script(script: &Path, args: &[&str]) -> bool {
+/// `_upgrade_install <release dir>`: run that release's own installer, which
+/// copies it into `releases/<version>` and flips `current` (and `previous`).
+fn install_release(dir: &Path) -> bool {
     std::process::Command::new("bash")
-        .arg(script)
-        .args(args)
+        .arg(dir.join("install.sh"))
+        .arg("--no-deps")
         .stdout(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
-}
-
-/// `_upgrade_install <release dir>`: run that release's installer. One from
-/// before the rename only knows the old paths, so the directories move back
-/// first; the links left at the new paths keep this running command working.
-fn install_release(dir: &Path) -> bool {
-    let text = std::fs::read_to_string(dir.join("install.sh")).unwrap_or_default();
-    let is_old = text
-        .lines()
-        .any(|l| l == "PREFIX=\"/opt/ca-control-plane\"");
-    if !is_old {
-        return run_bash_script(&dir.join("install.sh"), &["--no-deps"]);
-    }
-    let (prefix, old_prefix) = (prefix(), old_prefix());
-    let (snap, old_snap) = (snapshot_dir(), old_snapshot_dir());
-    if swap(&prefix, &old_prefix).is_err() {
-        return false;
-    }
-    let _ = swap(&snap, &old_snap);
-    let mut dir = dir.to_path_buf();
-    if let Ok(rest) = dir.strip_prefix(&prefix) {
-        dir = old_prefix.join(rest);
-    }
-    if !run_bash_script(&dir.join("install.sh"), &["--no-deps"]) {
-        let _ = swap(&old_prefix, &prefix);
-        let _ = swap(&old_snap, &snap);
-        return false;
-    }
-    let sys_etc = std::env::var("CA_SYSTEM_ETC")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/etc".to_owned());
-    let _ = std::fs::remove_file(format!("{sys_etc}/sysusers.d/starwalk-ca.conf"));
-    let _ = std::fs::remove_file(format!("{sys_etc}/tmpfiles.d/starwalk-ca.conf"));
-    true
 }
 
 // ── snapshot, prune ──────────────────────────────────────────────────────────
@@ -735,12 +666,7 @@ fn install_package(
     if !valid_version(&version) {
         return Err(die(exit::USAGE, format!("Not a version: {version}")));
     }
-    if before_rename(&version) {
-        return Err(die(
-            exit::PRECOND,
-            "Releases before 1.2.0 were packaged as ca-control-plane, and installing one would replace this package and leave the renewal timer disabled. Install it by hand if you must (docs/migration.md), then: sudo systemctl enable --now ca-renew.timer",
-        ));
-    }
+    require_supported(&version)?;
     if version == current && !force {
         ctx.out
             .ok(&format!("Already on {version} (use --force to reinstall)"));
@@ -777,13 +703,13 @@ fn install_package(
     ctx.out.info(&format!(
         "Downloading the v{version} {kind} package from {repo}..."
     ));
-    fetch_sums(ctx, &repo, &version, &work, None)?;
+    fetch_sums(ctx, &repo, &version, &work)?;
     let sums_text = std::fs::read_to_string(work.join("SHA256SUMS")).unwrap_or_default();
     let asset = sums_text
         .lines()
         .filter_map(|l| l.split_whitespace().nth(1))
         .map(|f| f.strip_prefix('*').unwrap_or(f))
-        .find(|f| package_asset_matches(f, kind, &version, arch()))
+        .find(|f| package_asset_matches(f, kind, arch()))
         .map(str::to_owned);
     let Some(asset) = asset else {
         return Err(die(
@@ -906,20 +832,14 @@ fn install_package(
     Ok(exit::OK)
 }
 
-/// Is `name` the release's package for this install? 1.2.x shipped one
-/// architecture-independent package (`starwalk-ca_<v>_all.deb`,
-/// `starwalk-ca-<v>-1.noarch.rpm`). 2.0 and later ship a compiled `ca`, so one
-/// package per architecture, named the way nfpm names them
-/// (`starwalk-ca_<v>_amd64.deb`, `starwalk-ca-<v>-1.x86_64.rpm`).
-fn package_asset_matches(name: &str, kind: &str, version: &str, arch: &str) -> bool {
-    let (deb_arch, rpm_arch) = if is_rust_release(version) {
-        match arch {
-            "x86_64" => ("amd64", "x86_64"),
-            "aarch64" => ("arm64", "aarch64"),
-            _ => return false,
-        }
-    } else {
-        ("all", "noarch")
+/// Is `name` the release's package for this install? `ca` is a compiled
+/// binary, so there is one package per architecture, named the way nfpm names
+/// them (`starwalk-ca_<v>_amd64.deb`, `starwalk-ca-<v>-1.x86_64.rpm`).
+fn package_asset_matches(name: &str, kind: &str, arch: &str) -> bool {
+    let (deb_arch, rpm_arch) = match arch {
+        "x86_64" => ("amd64", "x86_64"),
+        "aarch64" => ("arm64", "aarch64"),
+        _ => return false,
     };
     let (prefix, suffix) = if kind == "deb" {
         ("starwalk-ca_", format!("_{deb_arch}.deb"))
@@ -1112,7 +1032,6 @@ fn upgrade_core(
         if !install_release(&prefix.join("releases").join(&previous)) {
             return Err(die(exit::FAIL, "Rollback installer failed"));
         }
-        completion_links();
         ctx.out.ok(&format!(
             "Rolled back to {previous} (snapshot: {})",
             snap.display()
@@ -1153,19 +1072,11 @@ fn upgrade_core(
         if !valid_version(v) {
             return Err(die(exit::USAGE, format!("Not a version: {v}")));
         }
+        require_supported(v)?;
         require_cmd(&["curl"])?;
         let repo = release_repo();
         let base = format!("https://github.com/{repo}/releases/download/v{v}");
-        let (asset, signer) = if before_rename(v) {
-            let signer = (repo == "Starwalk-Datacentre/starwalk-ca").then(|| {
-                "(Starwalk-Datacentre/starwalk-ca|Starwalk-Datacentre/CA-Control-Plane)".to_owned()
-            });
-            (format!("ca-control-plane-{v}.tar.gz"), signer)
-        } else if is_rust_release(v) {
-            (format!("starwalk-ca-{v}-{}.tar.gz", arch()), None)
-        } else {
-            (format!("starwalk-ca-{v}.tar.gz"), None)
-        };
+        let asset = format!("starwalk-ca-{v}-{}.tar.gz", arch());
         let tb = work.join(&asset);
         ctx.out.info(&format!("Downloading v{v} from {repo}..."));
         if !curl_download(&[
@@ -1176,7 +1087,7 @@ fn upgrade_core(
         ]) {
             return Err(die(exit::FAIL, format!("Download failed: {base}/{asset}")));
         }
-        fetch_sums(ctx, &repo, v, &work, signer.as_deref())?;
+        fetch_sums(ctx, &repo, v, &work)?;
         checksums_path = work.join("SHA256SUMS").to_string_lossy().into_owned();
         tarball = tb;
     }
@@ -1192,6 +1103,17 @@ fn upgrade_core(
     let Some(new) = release_version(&top) else {
         return Err(die(exit::FAIL, "Cannot read the release version"));
     };
+    require_supported(&new)?;
+    if !runs_here(&top.join("ca"), arch()) {
+        return Err(die(
+            exit::FAIL,
+            format!(
+                "The {new} tarball's ca does not run on this machine ({}): use starwalk-ca-{new}-{}.tar.gz",
+                arch(),
+                arch()
+            ),
+        ));
+    }
     if new == current && !force {
         ctx.out
             .ok(&format!("Already on {new} (use --force to reinstall)"));
@@ -1218,7 +1140,6 @@ fn upgrade_core(
             ),
         ));
     }
-    completion_links();
     prune(&prefix);
     ctx.out.ok(&format!(
         "Upgraded {current} → {new} (rollback: sudo ca upgrade --rollback)"
@@ -1362,119 +1283,69 @@ fn update_with_force(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_rust_release, package_asset_matches};
+    use super::{package_asset_matches, runs_here, supported};
 
     #[test]
-    fn package_asset_is_per_architecture_from_2_0_0() {
-        // 1.2.x: one package for every architecture
-        assert!(package_asset_matches(
-            "starwalk-ca_1.2.2_all.deb",
-            "deb",
-            "1.2.2",
-            "x86_64"
-        ));
-        assert!(package_asset_matches(
-            "starwalk-ca-1.2.2-1.noarch.rpm",
-            "rpm",
-            "1.2.2",
-            "aarch64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_1.2.2_amd64.deb",
-            "deb",
-            "1.2.2",
-            "x86_64"
-        ));
-        // 2.0 and later: the package built for this machine, never another architecture's
-        assert!(package_asset_matches(
-            "starwalk-ca_2.0.1_amd64.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(package_asset_matches(
-            "starwalk-ca_2.0.1_arm64.deb",
-            "deb",
-            "2.0.1",
-            "aarch64"
-        ));
-        assert!(package_asset_matches(
-            "starwalk-ca-2.0.1-1.x86_64.rpm",
-            "rpm",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(package_asset_matches(
-            "starwalk-ca-2.0.1-1.aarch64.rpm",
-            "rpm",
-            "2.0.1",
-            "aarch64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_2.0.1_arm64.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca-2.0.1-1.aarch64.rpm",
-            "rpm",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_2.0.1_all.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_2.0.1_amd64.deb",
-            "deb",
-            "2.0.1",
-            "riscv64"
-        ));
-        // other release files, and names with a path or a space in them
-        assert!(!package_asset_matches(
-            "starwalk-ca-2.0.1-x86_64.tar.gz",
-            "rpm",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_2.0.1_amd64.deb",
-            "rpm",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_x/y_amd64.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca_ _amd64.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
-        assert!(!package_asset_matches(
-            "starwalk-ca__amd64.deb",
-            "deb",
-            "2.0.1",
-            "x86_64"
-        ));
+    fn package_asset_is_the_one_for_this_architecture() {
+        for (name, kind, arch) in [
+            ("starwalk-ca_2.0.1_amd64.deb", "deb", "x86_64"),
+            ("starwalk-ca_2.0.1_arm64.deb", "deb", "aarch64"),
+            ("starwalk-ca-2.0.1-1.x86_64.rpm", "rpm", "x86_64"),
+            ("starwalk-ca-2.0.1-1.aarch64.rpm", "rpm", "aarch64"),
+        ] {
+            assert!(package_asset_matches(name, kind, arch), "{name}");
+        }
+        for (name, kind, arch) in [
+            // another architecture's package, never this one's
+            ("starwalk-ca_2.0.1_arm64.deb", "deb", "x86_64"),
+            ("starwalk-ca-2.0.1-1.aarch64.rpm", "rpm", "x86_64"),
+            ("starwalk-ca_2.0.1_amd64.deb", "deb", "riscv64"),
+            // 1.2.x's architecture-independent packages
+            ("starwalk-ca_1.2.2_all.deb", "deb", "x86_64"),
+            ("starwalk-ca-1.2.2-1.noarch.rpm", "rpm", "aarch64"),
+            // other release files, and names with a path or a space in them
+            ("starwalk-ca-2.0.1-x86_64.tar.gz", "rpm", "x86_64"),
+            ("starwalk-ca_2.0.1_amd64.deb", "rpm", "x86_64"),
+            ("starwalk-ca_x/y_amd64.deb", "deb", "x86_64"),
+            ("starwalk-ca_ _amd64.deb", "deb", "x86_64"),
+            ("starwalk-ca__amd64.deb", "deb", "x86_64"),
+        ] {
+            assert!(!package_asset_matches(name, kind, arch), "{name} on {arch}");
+        }
     }
 
     #[test]
-    fn is_rust_release_gates_on_2_0_0() {
-        assert!(!is_rust_release("1.2.2"));
-        assert!(!is_rust_release("1.9.9"));
-        assert!(is_rust_release("2.0.0"));
-        // a pre-release still fetches the per-architecture asset: it is a Rust build
-        assert!(is_rust_release("2.0.0-beta.1"));
-        assert!(is_rust_release("2.0.1"));
-        assert!(is_rust_release("3.0.0"));
+    fn only_2_0_0_and_later_are_installed() {
+        for v in ["0.3.0", "1.1.2", "1.2.2", "1.99.0"] {
+            assert!(!supported(v), "{v}");
+        }
+        for v in ["2.0.0", "2.0.1", "2.0.1-beta.1", "2.10.0", "3.0.0"] {
+            assert!(supported(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn a_binary_runs_here_only_if_it_is_elf_for_this_architecture() {
+        let dir = std::env::temp_dir().join(format!("ca-upgrade-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let elf = |machine: u16| {
+            let mut h = vec![0u8; 64];
+            h[..4].copy_from_slice(b"\x7fELF");
+            h[18..20].copy_from_slice(&machine.to_le_bytes());
+            h
+        };
+        let write = |name: &str, data: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, data).unwrap();
+            p
+        };
+        let x86 = write("x86", &elf(62));
+        let arm = write("arm", &elf(183));
+        let script = write("script", b"#!/bin/bash\necho a Bash ca\n");
+        assert!(runs_here(&x86, "x86_64") && !runs_here(&x86, "aarch64"));
+        assert!(runs_here(&arm, "aarch64") && !runs_here(&arm, "x86_64"));
+        assert!(!runs_here(&script, "x86_64") && !runs_here(&dir.join("missing"), "x86_64"));
+        assert!(!runs_here(&x86, "riscv64"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

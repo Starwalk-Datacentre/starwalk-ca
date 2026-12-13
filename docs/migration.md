@@ -22,9 +22,10 @@ or download the tarball for your architecture with `SHA256SUMS` from the
 sudo ca upgrade --file ./starwalk-ca-2.0.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
-`sudo ca upgrade` (with or without a version) does not work from 1.2.2 yet: 1.2.2 looks for
-`starwalk-ca-2.0.0.tar.gz`, and 2.0 releases name each tarball by architecture. Then run
-`sudo ca doctor`. `sudo ca upgrade --rollback` goes back to 1.2.2.
+`sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks
+for `starwalk-ca-<version>.tar.gz`, and 2.0 releases name each tarball by architecture. Use one of
+the two ways above. Then run `sudo ca doctor`. `sudo ca upgrade --rollback` goes back to 1.2.2.
+From 2.0 on, `ca upgrade` and `get.sh` install 2.0.0 and later only.
 
 **Backups.** 2.0 writes a new, authenticated backup format by default. 1.2.x cannot read it, so if
 you may roll back, also keep a backup made with `sudo ca backup --output <file> --format legacy`.
