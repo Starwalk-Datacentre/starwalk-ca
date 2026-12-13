@@ -214,6 +214,7 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 ### Known limits
 
 - **2.0 is new.** It runs on our own infrastructure and every release passes the full CI suite, but it has not yet been used widely. A mixed 2.0 and 1.2.x HA pair has only been tested in CI.
+- **Not independently audited yet.** No third party has reviewed the code. Report anything you find privately, through the [security policy](SECURITY.md).
 - **No CRL or OCSP.** A replaced certificate is valid until it expires, so lifetimes are short.
 - **No ACME.** Certificates are pushed by the control plane, which must reach your servers over SSH.
 - **No HSM or TPM.** The CA keys are files on the control plane, encrypted with your passphrase.
@@ -235,6 +236,9 @@ Paste each snippet on its server and reload nginx. `--outreach` is the proxy sid
 new, so try it in a lab first, and when upgrading from 1.2.x keep a `--format legacy` backup so you can
 roll back. Before you rely on it, read the [known limits](#known-limits), the
 [security model](docs/security.md) and [before you rely on it](docs/install.md#before-you-rely-on-it).
+
+**Does it send any data to you?** No. There is no telemetry. `ca` connects to your nodes over SSH,
+to the webhooks and mail server you configure, and to GitHub only when you run `ca upgrade`.
 
 **Why push over SSH instead of ACME?** Your servers need nothing listening and no client running
 all the time, and you already manage SSH to them. The cost is that the control plane must be able to
