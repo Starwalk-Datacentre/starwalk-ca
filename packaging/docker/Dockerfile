@@ -31,7 +31,10 @@ ARG CA_BINARY=source
 # ---- source: build the node agent (embedded in ca; this image's own
 #      architecture only, a node of another architecture still works via
 #      `ca node bundle`) ----
-FROM debian:trixie-slim AS agent-builder
+# Pinned by digest, so the build stage cannot change under us. The runtime image
+# below is pinned the same way. Dependabot (.github/dependabot.yml, docker)
+# updates both digests.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS agent-builder
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
       ca-certificates curl build-essential musl-tools cmake perl pkg-config \
     && rm -rf /var/lib/apt/lists/*
