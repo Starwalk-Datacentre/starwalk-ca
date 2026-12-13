@@ -9,7 +9,8 @@ yourself, from a quick checksum to the full provenance.
 
 ## What each release ships
 
-From 2.0.1 on, a release has these files (`<v>` is the version, `<arch>` is `x86_64` or `aarch64`):
+From 2.0.1 on, a release has these files (`<v>` is the version, `<arch>` is `x86_64` or `aarch64`).
+The node installer is there from 2.0.2 on:
 
 | File | What it is |
 |---|---|
@@ -30,8 +31,8 @@ The provenance and the SBOMs are also stored as
 so `gh attestation verify` finds them from the tarball alone.
 
 Releases 2.0.0 and earlier have only `SHA256SUMS` and `SHA256SUMS.sigstore.json` (plus the
-tarballs), so only the first check applies to them. 2.0.1 also has no `node-install.sh`: the
-node installer is published from the release after it.
+tarballs), so only the first check applies to them. 2.0.1 has no `node-install.sh` either: that file
+starts with 2.0.2.
 
 ## Tools
 
@@ -86,7 +87,7 @@ cosign verify-blob --bundle "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
 `node/get.sh` runs `node-install.sh` on a server, and checks it the same way first:
 
 ```sh
-v=2.0.1
+v=2.0.2
 base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
 curl -fsSLO "$base/node-install.sh" "$base/node-install.sh.sigstore.json"
 cosign verify-blob --bundle node-install.sh.sigstore.json \
