@@ -54,6 +54,17 @@ STATE='cd /; for f in /var/lib/ca/registry.json /var/lib/ca/registry.json.bak /v
 PRE=":"
 # JQ: when set, only stdout is compared, through this jq filter (it takes out what differs on purpose)
 JQ=""
+# metrics_sorted — the metrics text in a fixed order. 1.2.x leaves the node-keyed series
+# in whatever order its live probe's race produced (state.json's key order), and 2.0 sorts
+# them by node name (docs/rust/contract.md); the text format gives a series' order no
+# meaning, so `metrics` is compared sorted. The state dump after it ("## <file>") is not.
+metrics_sorted() {
+  local t h
+  t="$(cat)"
+  h="${t%%## /*}"
+  printf '%s' "$h" | sort
+  printf '%s' "${t:${#h}}"
+}
 pass=0 fail=0
 run() {  # <label> <ca arguments...> — under the current $PRE setup
   local label="$1"; shift
@@ -71,6 +82,9 @@ run() {  # <label> <ca arguments...> — under the current $PRE setup
   norm+=(-e 's/"clock_skew_s": -?1(,?)$/"clock_skew_s": 0\1/' -e 's/clock within -[0-9]+s/clock within <SKEW>s/' -e 's/[0-9]+ MB free/<N> MB free/')
   # openssl before 3.2 prints "O = x, CN = y" (the lab's prints "O=x, CN=y", as recorded)
   [[ -z "${LOCAL:-}" ]] || norm+=(-e 's/(^|[ "])(C|O|OU|CN) = /\1\2=/g' -e 's/, (C|O|OU|CN) = /, \1=/g')
+  if [[ "$label" == *metrics* ]]; then
+    a="$(metrics_sorted <<< "$a")" b="$(metrics_sorted <<< "$b")"
+  fi
   a="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$a" | sed -E "${norm[@]}")"
   b="$(bash "$ROOT/tests/golden/normalize.sh" <<< "$b" | sed -E "${norm[@]}")"
   if [[ "$a" == "$b" ]]; then

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.3 — the 2.0 `ca init` gives the node one-liner too
+
+- The 2.0 binary's `ca init` now prints the same next step as the Bash `ca init`: run
+  `curl -fsSL https://getca.starwalk.tech/node | sudo bash` on each node, then `ca node add` here.
+  2.0.2's binary still said `node/install.sh`, which the side-by-side test caught.
+- `docker-compose.yml` names the 2.0.3 image.
+
 ## 2.0.2 — a short install address, and the node install is one command
 
 - The installer has a short address: `curl -fsSL https://getca.starwalk.tech -o get.sh`. It redirects to
