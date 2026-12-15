@@ -46,3 +46,10 @@ services:
     hostname: cp2
     volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.13 } }
+
+  # a bare control plane for the 1.2.2 fixtures: a backup written by the real 1.2.2 restores here
+  cp3:
+    build: ./cp
+    hostname: cp3
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
+    networks: { lab: { ipv4_address: 172.30.0.16 } }

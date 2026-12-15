@@ -272,6 +272,10 @@ jobs:
           path: rust-bin
       - name: test tools
         run: sudo apt-get update -q && sudo apt-get install -y -q bats jq
+      - name: the Rust PKI with the keys of a real 1.2.2 CA (tests/fixtures/ca-1.2.2), checked with openssl
+        run: |
+          chmod +x rust-bin/examples/pkitool
+          PKITOOL="$PWD/rust-bin/examples/pkitool" bash tests/rust/pki-fixtures.sh
       - name: build the release tarball
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"

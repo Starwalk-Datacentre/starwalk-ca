@@ -482,6 +482,41 @@ nginx -t -q && nginx -s reload'
   [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
 }
 
+# ── What a 1.2.2 user has ───────────────────────────────────────────────────
+# tests/fixtures/ca-1.2.2: a CA and a backup written by the real 1.2.2 (Bash ca and step), restored on a
+# bare control plane running this release; and what 2.x writes, opened with plain openssl as 1.2.x does.
+
+@test "a backup written by the real 1.2.2 verifies, a wrong passphrase is refused" {
+  install_release cp3 > "$BATS_FILE_TMPDIR/install-cp3.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install-cp3.log"; false; }
+  on cp3 "printf 'fixture-backup-passphrase\\n' > /root/bpass && printf 'not the passphrase\\n' > /root/wrong"
+  run on cp3 'ca restore --input /src/tests/fixtures/ca-1.2.2/backup.cabackup --passphrase-file /root/bpass --verify-only'
+  [ "$status" -eq 0 ]; [[ "$output" == *"Archive verified"* && "$output" == *"2 nodes"* ]]
+  run on cp3 'ca restore --input /src/tests/fixtures/ca-1.2.2/backup.cabackup --passphrase-file /root/wrong --verify-only'
+  [ "$status" -ne 0 ]; [[ "$output" == *"Cannot decrypt"* ]]
+}
+
+@test "a 1.2.2 backup restores into a working CA: nodes, route, cert and the PKI" {
+  run on cp3 'ca restore --input /src/tests/fixtures/ca-1.2.2/backup.cabackup --passphrase-file /root/bpass --yes'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(on cp3 'ca node ls --json' | jq -c 'map(.name)')" = '["node1","node2"]' ]
+  [ "$(on cp3 'ca route ls --json' | jq -c 'map(.name)')" = '["api"]' ]
+  [[ "$(on cp3 'ca cert ls --json' | jq -r 'map(.id) | join(" ")')" == *web* ]]
+  run on cp3 'ca pki status'
+  [ "$status" -eq 0 ]; [[ "$output" == *"Fixture CA"* ]]
+  on cp3 'ca doctor --offline >/dev/null 2>&1 || true; test "$(stat -c %U /var/lib/ca/registry.json)" = ca'
+}
+
+@test "2.x writes a backup 1.2.x can read: plain openssl opens it, and it restores here again" {
+  run on cp3 'ca backup --format legacy --output /root/legacy.cabackup --passphrase-file /root/bpass'
+  [ "$status" -eq 0 ]
+  [ "$(on cp3 'head -c 8 /root/legacy.cabackup')" = "Salted__" ]
+  # exactly the command 1.2.x's restore runs on it
+  run on cp3 'openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in /root/legacy.cabackup -pass file:/root/bpass | tar -tzf -'
+  [ "$status" -eq 0 ]; [[ "$output" == *registry.json* ]]
+  run on cp3 'ca restore --input /root/legacy.cabackup --passphrase-file /root/bpass --verify-only'
+  [ "$status" -eq 0 ]; [[ "$output" == *"Archive verified"* ]]
+}
+
 # ── High availability ───────────────────────────────────────────────────────
 # These run last: taking over fences the first control plane, which must not be needed afterwards.
 
