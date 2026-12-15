@@ -33,6 +33,15 @@ glog() { cat "$GUM_DIR/log"; }
   run --separate-stderr "$CA" audit --verb tui --json; [ "$(jq length <<< "$output")" = 0 ]
 }
 
+@test "the dashboard heads the date: EXPIRES is the time left, LAST RENEWED is the date" {
+  "$CA" renew --all -q
+  run "$CA" tui --once </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"EXPIRES"*"LAST RENEWED"* ]]
+  # a cert row: the time left, then the day it was renewed
+  [[ "$output" =~ in\ [0-9]+[dh]\ +[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2} ]]
+}
+
 @test "the dashboard puts failures first and says why" {
   "$CA" renew --all -q
   touch "$FAKE/down.10.0.0.1"; "$CA" renew --all -q || true
