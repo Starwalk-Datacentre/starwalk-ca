@@ -1327,6 +1327,9 @@ fn recv_sync(ctx: &Ctx, epoch: i64, seq: &str, want: &str) -> Result<usize, (Str
             }
             apply_dir(m.logical, &tree, &m.path)
                 .map_err(|_| (format!("cannot write {}", m.path.display()), 1))?;
+            // `ca ha recv` runs as root: what it lays down must belong to the `ca` user, or a
+            // promoted standby cannot read the CA key or its node keys (lib/ha.sh `_ha_own_tree`)
+            ha::own_tree(&ctx.paths, &m.path);
         } else {
             let Some(e) = tree.get(m.logical) else {
                 continue;
