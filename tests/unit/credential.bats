@@ -38,5 +38,5 @@ setup() {
 @test "install.sh and the package run it, and the package ships it" {
   grep -q 'repair-credential.sh' "$REPO_ROOT/install.sh"
   grep -q 'repair-credential.sh' "$REPO_ROOT/packaging/scripts/postinstall.sh"
-  grep -q 'packaging/repair-credential.sh' "$REPO_ROOT/packaging/nfpm.yaml"
+  grep -q 'packaging/repair-credential.sh' "$REPO_ROOT/packaging/nfpm-2.0.yaml"
 }

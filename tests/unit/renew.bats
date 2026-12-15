@@ -154,45 +154,8 @@ crt_count() { grep -c 'BEGIN CERTIFICATE' "$1"; }
   [ ! -e "$FAKE/calls" ]
 }
 
-@test "retry_transient retries only on exit 255" {
-  load_libs
-  CA_RETRY_DELAY=0 CA_RETRIES=2
-  n=0; flaky() { n=$((n + 1)); (( n >= 3 )) && return 0; return 255; }
-  run retry_transient flaky; [ "$status" -eq 0 ]
-  n=0; refused() { n=$((n + 1)); return 1; }
-  run retry_transient refused; [ "$status" -eq 1 ]
-  n=0; always() { n=$((n + 1)); return 255; }
-  run retry_transient always;  [ "$status" -eq 255 ]
-}
-
-@test "renew_plan: nodes sharing a group are one job, in registry order" {
-  load_libs; source "$REPO_ROOT/lib/renew.sh"
-  certs='[{"id":"a","node":"n1","service":"s","group":"g"},{"id":"b","node":"n2","service":"s","group":"g"},
-          {"id":"c","node":"n3","service":"s","group":null},{"id":"d","node":"n1","service":"t","group":null},
-          {"id":"e","node":"n4","service":"s","group":"h"},{"id":"f","node":"n3","service":"s","group":"h"}]'
-  plan="$(renew_plan "$certs" '["n4","n3","n2","n1"]')"
-  # g joins n1+n2; h joins n3+n4; each job lists its nodes in registry order
-  [ "$(jq -c 'map(.nodes | map(.node))' <<< "$plan")" = '[["n4","n3"],["n2","n1"]]' ]
-  [ "$(jq -c '.[1].nodes[1].batches | map([.service, (.certs | map(.id))])' <<< "$plan")" = '[["s",["a"]],["t",["d"]]]' ]
-}
-
-@test "renew_plan: nodes on the same host and login are one job (they share an agent)" {
-  load_libs; source "$REPO_ROOT/lib/renew.sh"
-  certs='[{"id":"a","node":"web","service":"s"},{"id":"b","node":"db","service":"s"},{"id":"c","node":"other","service":"s"}]'
-  targets='{"web":"10.0.0.5:22:cert","db":"10.0.0.5:22:cert","other":"10.0.0.6:22:cert"}'
-  plan="$(renew_plan "$certs" '["web","db","other"]' "$targets")"
-  [ "$(jq -c 'map(.nodes | map(.node))' <<< "$plan")" = '[["web","db"],["other"]]' ]
-  # a different port or login is a different agent
-  targets='{"web":"10.0.0.5:22:cert","db":"10.0.0.5:2222:cert","other":"10.0.0.6:22:cert"}'
-  [ "$(renew_plan "$certs" '["web","db","other"]' "$targets" | jq -c 'map(.nodes | map(.node))')" = '[["web"],["db"],["other"]]' ]
-}
-
 @test "two nodes on one host do not share an ssh connection" {
   jq '.nodes[1].ip = "10.0.0.1"' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
   run --separate-stderr "$CA" renew --all --dry-run --json
   [ "$(jq -c '.jobs | map(.nodes)' <<< "$output")" = '[["outreach-01","app-01"]]' ]
-  load_libs
-  _ssh_opts accept-new yes outreach-01; a="${SSH_OPTS[*]}"
-  _ssh_opts accept-new yes app-01;      b="${SSH_OPTS[*]}"
-  [ "$a" != "$b" ]; [[ "$a" == *"ControlPath=$CA_RUN_DIR/ssh-%C-"* ]]
 }

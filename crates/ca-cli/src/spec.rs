@@ -7,8 +7,7 @@
 //! - the global flags `--json --dry-run --yes/-y --quiet/-q --no-color --help/-h`
 //!   are accepted everywhere, except `--dry-run` where a command cannot honour it.
 //!
-//! The command table itself is generated from the Bash declarations
-//! (spec_data.rs, by spec/extract.sh).
+//! The command table itself is spec_data.rs.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

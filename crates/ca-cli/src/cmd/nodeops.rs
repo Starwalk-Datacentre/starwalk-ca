@@ -19,8 +19,8 @@ use crate::bundle;
 use crate::remote::{self, Link, agent_raw, hello_json};
 use crate::spec::{CommandSpec, Parsed};
 
-const DETECT_SH: &str = include_str!("../../../../lib/remote/detect.sh");
-const CLOSE_BOOTSTRAP_SH: &str = include_str!("../../../../lib/remote/close-bootstrap.sh");
+const DETECT_SH: &str = include_str!("../../scripts/remote/detect.sh");
+const CLOSE_BOOTSTRAP_SH: &str = include_str!("../../scripts/remote/close-bootstrap.sh");
 
 // ── host keys ───────────────────────────────────────────────────────────────
 

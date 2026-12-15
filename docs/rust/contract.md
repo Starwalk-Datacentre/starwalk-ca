@@ -29,7 +29,7 @@ anything below is a bug in the rewrite, unless this document is changed first.
    | 64 | usage error |
 
    The command table is generated from those declarations
-   (`crates/ca-cli/spec/extract.sh`, checked in CI). `ca ha recv`, the standby's
+   (`crates/ca-cli/src/spec_data.rs`, now the source of truth). `ca ha recv`, the standby's
    forced command, has no declaration and is added by hand in phase 5.
 
 2. **Output.** `--json` output is identical after normalization (same keys, same order,

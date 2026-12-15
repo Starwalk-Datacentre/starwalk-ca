@@ -5,18 +5,6 @@ load helpers
 
 setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
 
-@test "core_conf_set replaces or appends one key and keeps the rest" {
-  load_libs
-  printf '# c\nCA_NAME="x"\nCA_CERT="/a/b"\n' > "$CA_HOME/config/ca.conf"
-  core_conf_set CA_CERT /c/d
-  core_conf_set CA_INTERMEDIATE_CERT /e/f
-  [ "$(cat "$CA_HOME/config/ca.conf")" = $'# c\nCA_NAME="x"\nCA_CERT="/c/d"\nCA_INTERMEDIATE_CERT="/e/f"' ]
-  core_conf_unset CA_INTERMEDIATE_CERT
-  [ "$(cat "$CA_HOME/config/ca.conf")" = $'# c\nCA_NAME="x"\nCA_CERT="/c/d"' ]
-  run core_conf_set NOT_A_KEY x;          [ "$status" -eq 3 ]
-  run core_conf_set CA_CERT '/a b;rm';     [ "$status" -eq 3 ]
-}
-
 @test "pki status: root signing, then intermediate" {
   make_pki root
   run --separate-stderr "$CA" pki status --json

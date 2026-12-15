@@ -5,7 +5,7 @@ bats_require_minimum_version 1.5.0
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
 # CA_BIN: the ca under test (the Rust build with the test-backend feature, which takes the
 # suites' fake ssh and curl)
-CA="${CA_BIN:-$REPO_ROOT/ca}"
+CA="${CA_BIN:?set CA_BIN to the ca under test}"
 
 setup_ca_home() {
   export CA_HOME="$BATS_TEST_TMPDIR/ca"
@@ -30,24 +30,6 @@ seed_nodes() {
 }
 
 registry() { jq -c "$@" "$CA_HOME/config/nodes.json"; }
-
-# load_libs — source the libraries into the test shell
-# Same shell options as the real CLI, so pipefail/nounset bugs show up here
-load_libs() {
-  set -o pipefail -o nounset
-  # shellcheck source=../../lib/core.sh
-  source "$REPO_ROOT/lib/core.sh"
-  source "$REPO_ROOT/lib/cli.sh"
-  source "$REPO_ROOT/lib/registry.sh"
-  source "$REPO_ROOT/lib/ssh.sh"
-  source "$REPO_ROOT/lib/templates.sh"
-  source "$REPO_ROOT/lib/state.sh"
-  source "$REPO_ROOT/lib/agent.sh"
-  source "$REPO_ROOT/lib/notify.sh"
-  source "$REPO_ROOT/lib/report.sh"
-  source "$REPO_ROOT/lib/audit.sh"
-  source "$REPO_ROOT/lib/ha.sh"
-}
 
 state() { jq -c "$@" "$CA_HOME/config/state.json"; }
 
@@ -81,7 +63,7 @@ make_pki() {
 # ca-agent-priv from CA_AGENT_RUST=<dir> (default: next to CA_BIN, e.g. target/debug)
 install_test_agent() {
   local from="${CA_AGENT_RUST:-$(dirname "${CA_BIN:?set CA_BIN to the ca under test}")}"
-  cp "$from/ca-agent" "$from/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$1/"
+  cp "$from/ca-agent" "$from/ca-agent-priv" "$REPO_ROOT/crates/ca-cli/scripts/remote/activate.sh" "$1/"
 }
 
 # ── fake nodes for engine tests: the real agent behind a fake ssh, and a fake step ──
@@ -128,7 +110,7 @@ if [[ "$target" == standby.test ]]; then
   unset REGISTRY CA_CONF CA_KNOWN_HOSTS CA_RUN_DIR CA_KEYS_DIR CA_CONFIG_DIR CA_DATA_DIR CA_REGISTRY_LOCK CA_RENEW_LOCK \
         CA_STATE_FILE CA_STATE_LOCK CA_TEMPLATE_DIR CA_CREDSTORE CA_HA_DIR CA_LOCAL_CONF REGISTRY_LOCK
   if [[ "${key##*/}" == ha_ed25519 ]]; then
-    SSH_ORIGINAL_COMMAND="$cmd" exec "${CA_BIN:-$REPO_ROOT/ca}" ha recv
+    SSH_ORIGINAL_COMMAND="$cmd" exec "$CA_BIN" ha recv
   fi
   PATH="$FAKE/stbbin:$PATH" exec bash -c "$cmd"
 fi
@@ -177,7 +159,7 @@ exit 0
 STEP
   chmod +x "$FAKE/bin/ssh" "$FAKE/bin/scp" "$FAKE/bin/step"
   mkdir -p "$FAKE/stbbin"
-  printf '#!/bin/bash\nexec "%s" "$@"\n' "${CA_BIN:-$REPO_ROOT/ca}" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$CA_BIN" > "$FAKE/stbbin/ca"; chmod +x "$FAKE/stbbin/ca"
   export FAKE PATH="$FAKE/bin:$PATH" CA_RETRY_DELAY=0 CA_SKIP_TCP_PROBE=1
   # the Rust ca (test build) calls the fake ssh the way lib/ssh.sh calls ssh
   export CA_SSH_TEST_BACKEND="$FAKE/bin/ssh"

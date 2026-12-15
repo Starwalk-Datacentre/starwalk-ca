@@ -20,8 +20,8 @@ use ca_core::{VERSION, b64};
 
 include!(concat!(env!("OUT_DIR"), "/agents.rs"));
 
-const INSTALL_AGENT: &str = include_str!("../../../node/agent/install-agent.sh");
-const ACTIVATE_SH: &str = include_str!("../../../lib/remote/activate.sh");
+const INSTALL_AGENT: &str = include_str!("../scripts/install-agent.sh");
+const ACTIVATE_SH: &str = include_str!("../scripts/remote/activate.sh");
 
 /// One architecture's agent: (uname -m, ca-agent, ca-agent-priv).
 type Arch = (String, Cow<'static, [u8]>, Cow<'static, [u8]>);
