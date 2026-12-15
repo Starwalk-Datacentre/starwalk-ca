@@ -1,6 +1,4 @@
-//! The commands ported so far. Each one is a port of its Bash function (named
-//! in its doc comment) and prints exactly what that function prints; the
-//! golden recordings in tests/golden/expected/ hold them to it.
+//! The commands. Each one's doc comment names the 1.2.x function it was ported from.
 
 mod audit;
 mod backup;
@@ -107,9 +105,6 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         Ok(code) => code,
         Err(f) if f.code == NOT_PORTED => {
             ctx.not_ported = true;
-            if let Some(code) = crate::fallback() {
-                return Some(code);
-            }
             ctx.out.err(&f.msg);
             exit::USAGE
         }
