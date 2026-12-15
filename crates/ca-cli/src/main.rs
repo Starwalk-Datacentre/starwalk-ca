@@ -305,16 +305,17 @@ fn completion(ctx: &Ctx, spec: &spec::CommandSpec, p: &spec::Parsed) -> u8 {
     match p.get("SHELL_NAME") {
         "bash" => ctx.out.stdout(&completion::bash()),
         "zsh" => ctx.out.stdout(&completion::zsh()),
+        "fish" => ctx.out.stdout(&completion::fish()),
         "" => {
             let spec::Stop::Exit(code) =
-                spec::usage_error(&ctx.out, spec, "Say which shell: bash or zsh");
+                spec::usage_error(&ctx.out, spec, "Say which shell: bash, zsh or fish");
             return code;
         }
         other => {
             let spec::Stop::Exit(code) = spec::usage_error(
                 &ctx.out,
                 spec,
-                &format!("No completion script for '{other}' (bash and zsh are provided)"),
+                &format!("No completion script for '{other}' (bash, zsh and fish are provided)"),
             );
             return code;
         }

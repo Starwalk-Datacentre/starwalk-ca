@@ -130,7 +130,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "completion",
-        desc: "Print the shell completion script for bash or zsh.",
+        desc: "Print the shell completion script for bash, zsh or fish.",
         globals: "",
         args: &["SHELL_NAME", ],
         opts: &[
@@ -138,6 +138,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         examples: &[
             "source <(ca completion bash)",
             "ca completion zsh > \"${fpath[1]}/_ca\"",
+            "ca completion fish | source",
         ],
     },
     CommandSpec {

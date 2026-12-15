@@ -31,6 +31,7 @@ id ca >/dev/null || fail "no 'ca' user"
 [[ "$(ca version)" == "ca v$want" ]] || fail "ca version says '$(ca version)', want $want"
 [[ -f /usr/share/bash-completion/completions/ca ]] || fail "no bash completion"
 [[ -f "$zsh_file" ]] || fail "no zsh completion at $zsh_file"
+[[ -f /usr/share/fish/vendor_completions.d/ca.fish ]] || fail "no fish completion"
 # (slim Debian images drop /usr/share/doc on purpose: ask the package database what it ships)
 if command -v dpkg >/dev/null; then dpkg -L starwalk-ca | grep -q '/usr/share/doc/starwalk-ca/docs/security.md' || fail "no docs in the package"
 else [[ -f /usr/share/doc/starwalk-ca/docs/security.md ]] || fail "no docs"; fi

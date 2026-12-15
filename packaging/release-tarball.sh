@@ -50,6 +50,7 @@ mkdir -p "$stage/completions"
 # need not have one); the scripts do not read it
 CA_HOME="$tmp/ca-home" "$bin" completion bash > "$stage/completions/ca.bash"
 CA_HOME="$tmp/ca-home" "$bin" completion zsh > "$stage/completions/_ca"
+CA_HOME="$tmp/ca-home" "$bin" completion fish > "$stage/completions/ca.fish"
 for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
 
 find "$stage" -type d -exec chmod 755 {} +
