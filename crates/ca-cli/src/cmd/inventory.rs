@@ -2,21 +2,20 @@
 //! (commands/list.sh, node.sh, cert.sh, route.sh).
 
 use ca_core::conf::Config;
-use ca_core::json::{self, Value, get, get_or, json, tostring, truthy, tsv};
+use ca_core::json::{self, Value, get, get_or, json, tostring, truthy};
 use ca_core::registry::{Registry, route_apps, route_outreach, route_roles, with};
+use ca_core::render::{Cell, Column, Mark, Status, Style, Table, Tone, relative, shorten};
 use ca_core::state::State;
-use ca_core::table::{column, header};
 use ca_core::{Fail, exit};
 use ca_pki::x509::Cert;
 
-use super::{load, print_json, templates, with_state};
+use super::view::{self, Listing};
+use super::{classify, load, print_json, templates, with_state};
 use crate::Ctx;
 use crate::spec::Parsed;
 
-const DIVIDER: &str =
-    "────────────────────────────────────────────────────────────────────────────────";
-
-/// `cmd_list`
+/// `cmd_list`: the inventory. A summary line, then the certs, the nodes and the routes as the
+/// same tables `ca cert ls`, `ca node ls` and `ca route ls` print, and what needs attention.
 pub(super) fn list(ctx: &mut Ctx) -> Result<u8, Fail> {
     let (reg, st) = load(ctx)?;
     if ctx.out.json {
@@ -24,30 +23,130 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<u8, Fail> {
         print_json(ctx, &v);
         return Ok(exit::OK);
     }
+    let now = ca_core::time::now();
+    let certs = reg.all_certs();
+    let classified = classify(&certs, &st, &templates(ctx), now);
+    let listing = Listing::table();
+    let style = view::style(ctx);
+
+    let name = Config::load(&ctx.paths, &|_| {})
+        .map(|c| c.get("CA_NAME").to_owned())
+        .ok()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "CA".to_owned());
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     let o = &ctx.out;
     o.say("");
-    o.say(DIVIDER);
-    o.say(&format!("  NODES ({})", reg.nodes().len()));
-    o.say(DIVIDER);
-    node_table(ctx, &reg);
+    let summary = format!(
+        "{name} · {} · {}, {}, {}",
+        ca_core::ha::role(&ctx.paths),
+        plural(certs.len(), "cert"),
+        plural(reg.nodes().len(), "node"),
+        plural(reg.routes().len(), "route")
+    );
+    o.say(&style.paint(Tone::Structure, &summary));
+
     o.say("");
-    o.say(DIVIDER);
-    o.say(&format!("  ROUTES ({})", reg.routes().len()));
-    o.say(DIVIDER);
-    route_table(ctx, &routes_with_state(reg.routes(), &st));
-    o.say("");
-    o.say(DIVIDER);
-    let certs = reg.all_certs();
-    o.say(&format!("  CERTS ({})", certs.len()));
-    o.say(DIVIDER);
-    cert_table(ctx, &with_state(certs, &st));
-    o.say(DIVIDER);
+    cert_table(ctx, &classified, &listing);
+    // the tables are the answer, so the space between them stays with --quiet
+    ctx.out.data("\n");
+    node_table(ctx, &reg, &st, &listing);
+    ctx.out.data("\n");
+    route_table(
+        ctx,
+        &routes_with_state(reg.routes(), &st),
+        &classified,
+        &listing,
+    );
+
+    let needs = attention(&classified, &reg, &st, now, &style);
+    let o = &ctx.out;
+    if !needs.is_empty() {
+        o.say("");
+        let shown: Vec<&str> = needs
+            .iter()
+            .take(MAX_ATTENTION)
+            .map(String::as_str)
+            .collect();
+        let more = needs.len().saturating_sub(MAX_ATTENTION);
+        o.say(&format!(
+            "{} {} need{} attention: {}{}",
+            style.mark(Mark::Warning),
+            needs.len(),
+            if needs.len() == 1 { "s" } else { "" },
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more (ca status has them all)")
+            } else {
+                String::new()
+            }
+        ));
+    } else if !certs.is_empty() {
+        o.say("");
+        o.say(&format!(
+            "{} nothing needs attention",
+            style.mark(Mark::Success)
+        ));
+    }
     Ok(exit::OK)
 }
 
+/// How many things `ca list` names before it says "and N more".
+const MAX_ATTENTION: usize = 5;
+
+/// What needs a person: certs that are expired, failing, close to expiry or never issued, and
+/// nodes that could not be reached, each with the reason, worst first.
+fn attention(certs: &[Value], reg: &Registry, st: &State, now: i64, style: &Style) -> Vec<String> {
+    let mut found: Vec<(Status, String)> = Vec::new();
+    let mut never = Vec::new();
+    for c in certs {
+        let id = tostring(get(c, "id").unwrap_or(&Value::Null));
+        let when = |key: &str| {
+            get(c, key)
+                .and_then(Value::as_str)
+                .and_then(ca_core::time::parse_iso)
+                .map(|t| relative(t - now))
+        };
+        let status = view::cert_status(c);
+        let text = match status {
+            Status::Expired => format!("{id} expired {}", when("not_after").unwrap_or_default()),
+            Status::Failing => {
+                let why = tostring(get(c, "last_error").unwrap_or(&Value::Null));
+                format!("{id} fails to renew ({})", shorten(&why, 40, style))
+            }
+            Status::Expiring => format!("{id} expires {}", when("not_after").unwrap_or_default()),
+            // a new datacentre has all of them: one line, not one each
+            Status::NeverIssued => {
+                never.push(id);
+                continue;
+            }
+            _ => continue,
+        };
+        found.push((status, text));
+    }
+    match never.as_slice() {
+        [] => {}
+        [one] => found.push((Status::NeverIssued, format!("{one} was never issued"))),
+        many => found.push((
+            Status::NeverIssued,
+            format!("{} certs were never issued (ca renew --all)", many.len()),
+        )),
+    }
+    let seen = st.nodes();
+    for n in reg.nodes() {
+        let name = tostring(get(n, "name").unwrap_or(&Value::Null));
+        if node_status(&seen, &name) == Status::Unreachable {
+            found.push((Status::Unreachable, format!("node {name} is unreachable")));
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    found.into_iter().map(|(_, text)| text).collect()
+}
+
 /// `node_ls`
-pub(super) fn node_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
-    let (reg, _) = load(ctx)?;
+pub(super) fn node_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
+    let (reg, st) = load(ctx)?;
     if ctx.out.json {
         let nodes: Vec<Value> = reg
             .nodes()
@@ -65,21 +164,52 @@ pub(super) fn node_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
         print_json(ctx, &Value::Array(nodes));
         return Ok(exit::OK);
     }
-    node_table(ctx, &reg);
+    node_table(ctx, &reg, &st, &listing);
     Ok(exit::OK)
 }
 
-fn node_table(ctx: &Ctx, reg: &Registry) {
+/// What the control plane last learned about a node: reachable, not, or never asked.
+fn node_status(st: &Value, name: &str) -> Status {
+    match get(st, name).and_then(|n| get(n, "reachable")) {
+        Some(Value::Bool(true)) => Status::Ok,
+        Some(Value::Bool(false)) => Status::Unreachable,
+        _ => Status::Unchecked,
+    }
+}
+
+fn node_table(ctx: &Ctx, reg: &Registry, st: &State, listing: &Listing) {
     if reg.nodes().is_empty() {
-        ctx.out
-            .say("  No nodes enrolled yet — see: ca node add --help");
+        listing.empty(ctx, "No nodes enrolled yet — see: ca node add --help");
         return;
     }
     let certs = reg.all_certs();
-    let mut rows = vec![header(
-        "NAME\tIP\tSSH\tDISTRO\tAGENT\tSERVICES\tROUTES\tCERTS\tENROLLED",
-    )];
-    for n in reg.nodes() {
+    let seen = st.nodes();
+    let mut t = Table::new(vec![
+        Column::new("STATUS", 10).keep(),
+        Column::new("NODE", 10).keep().shrink(),
+        Column::new("ADDRESS", 8),
+        Column::new("AGENT", 5),
+        Column::new("CERTS", 6),
+        Column::new("DISTRO", 1).wide(),
+        Column::new("SERVICES", 1).wide(),
+        Column::new("ROUTES", 1).wide(),
+        Column::new("ENROLLED", 1).wide(),
+    ]);
+    let mut nodes: Vec<(Status, &Value)> = reg
+        .nodes()
+        .iter()
+        .map(|n| {
+            let name = get(n, "name").and_then(Value::as_str).unwrap_or("");
+            (node_status(&seen, name), n)
+        })
+        .collect();
+    nodes.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            tostring(get(a.1, "name").unwrap_or(&Value::Null))
+                .cmp(&tostring(get(b.1, "name").unwrap_or(&Value::Null)))
+        })
+    });
+    for (status, n) in nodes {
         let name = get(n, "name").and_then(Value::as_str).unwrap_or("");
         let services: Vec<String> = get(n, "services")
             .and_then(Value::as_array)
@@ -89,24 +219,35 @@ fn node_table(ctx: &Ctx, reg: &Registry) {
                     .collect()
             })
             .unwrap_or_default();
-        let services = services.join(",");
         let ncerts = certs
             .iter()
             .filter(|c| get(c, "node").and_then(Value::as_str) == Some(name))
             .count();
-        rows.push(vec![
-            tsv(get(n, "name").unwrap_or(&Value::Null)),
-            tsv(get(n, "ip").unwrap_or(&Value::Null)),
-            json::tsv_str(&get_or(n, "ssh_port", "22")),
-            json::tsv_str(&get_or(n, "distro_family", "-")),
-            json::tsv_str(&get_or(n, "agent", "legacy")),
-            json::tsv_str(if services.is_empty() { "-" } else { &services }),
-            reg.routes_using(name).len().to_string(),
-            ncerts.to_string(),
-            json::tsv_str(&get_or(n, "enrolled_at", "-")),
+        let or_dash = |s: String| {
+            if s.is_empty() {
+                Cell::none()
+            } else {
+                Cell::plain(s)
+            }
+        };
+        t.row(vec![
+            status.cell(),
+            name.into(),
+            format!(
+                "{}:{}",
+                tostring(get(n, "ip").unwrap_or(&Value::Null)),
+                get_or(n, "ssh_port", "22")
+            )
+            .into(),
+            Cell::plain(get_or(n, "agent", "legacy")),
+            view::count(ncerts),
+            or_dash(get_or(n, "distro_family", "")),
+            or_dash(services.join(",")),
+            view::count(reg.routes_using(name).len()),
+            or_dash(get_or(n, "enrolled_at", "")),
         ]);
     }
-    ctx.out.data(&column(&rows));
+    listing.print(ctx, &t, 1);
 }
 
 /// `node_show`
@@ -242,6 +383,7 @@ pub(super) fn node_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
 /// `cert_ls`
 pub(super) fn cert_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
     let (reg, st) = load(ctx)?;
     let (node, service) = (p.get("NODE"), p.get("SERVICE"));
     let certs: Vec<Value> = reg
@@ -253,54 +395,94 @@ pub(super) fn cert_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
                     || get(c, "service").and_then(Value::as_str) == Some(service))
         })
         .collect();
-    let certs = with_state(certs, &st);
     if ctx.out.json {
-        print_json(ctx, &Value::Array(certs));
+        print_json(ctx, &Value::Array(with_state(certs, &st)));
         return Ok(exit::OK);
     }
-    cert_table(ctx, &certs);
+    let shown = classify(&certs, &st, &templates(ctx), ca_core::time::now());
+    cert_table(ctx, &shown, &listing);
     Ok(exit::OK)
 }
 
-fn cert_table(ctx: &Ctx, certs: &[Value]) {
+/// The certs, worst first, then the ones that expire soonest.
+fn cert_rows(certs: &[Value]) -> Vec<(Status, &Value)> {
+    let mut rows: Vec<(Status, &Value)> = certs.iter().map(|c| (view::cert_status(c), c)).collect();
+    rows.sort_by_key(|(status, c)| {
+        (
+            *status,
+            get(c, "hours_left")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX),
+            tostring(get(c, "id").unwrap_or(&Value::Null)),
+        )
+    });
+    rows
+}
+
+/// `certs` are classified (`classify`: stored facts, `status`, `hours_left`).
+fn cert_table(ctx: &Ctx, certs: &[Value], listing: &Listing) {
     if certs.is_empty() {
-        ctx.out
-            .say("  No certs — see: ca cert add --help, ca route add --help");
+        listing.empty(
+            ctx,
+            "No certs yet — see: ca cert add --help, ca route add --help",
+        );
         return;
     }
-    let mut rows = vec![header(
-        "ID\tNODE\tSERVICE\tTYPE\tPROFILE\tROUTE\tGROUP\tRENEWED\tEXPIRES",
-    )];
-    for c in certs {
-        let f = |k: &str| tostring(get(c, k).unwrap_or(&Value::Null));
-        let null = Value::Null;
-        let s = get(c, "state").unwrap_or(&null);
-        let disabled = if truthy(get(c, "enabled")) {
-            ""
-        } else {
-            " (disabled)"
+    let now = ca_core::time::now();
+    let mut t = Table::new(vec![
+        Column::new("STATUS", 10).keep(),
+        Column::new("CERT", 10).keep().shrink(),
+        Column::new("NODE/SERVICE", 8),
+        Column::new("EXPIRES", 9),
+        Column::new("RENEWED", 6),
+        Column::new("TYPE", 1).wide(),
+        Column::new("PROFILE", 1).wide(),
+        Column::new("ROUTE", 1).wide(),
+        Column::new("GROUP", 1).wide(),
+        Column::new("FAILS", 1).wide(),
+        Column::new("NOT AFTER", 1).wide(),
+        Column::new("LAST RENEWED", 1).wide(),
+        Column::new("LAST ERROR", 1).wide(),
+    ]);
+    for (status, c) in cert_rows(certs) {
+        let f = |k: &str| {
+            get(c, k)
+                .filter(|v| !v.is_null())
+                .map(tostring)
+                .unwrap_or_default()
         };
-        let failing = if truthy(get(s, "last_error")) {
-            format!(
-                "  ✗ {}x failed",
-                tostring(get(s, "failures").unwrap_or(&null))
-            )
-        } else {
-            String::new()
+        let or_dash = |v: String| {
+            if v.is_empty() {
+                Cell::none()
+            } else {
+                Cell::plain(v)
+            }
         };
-        rows.push(vec![
-            json::tsv_str(&format!("{}{disabled}", f("id"))),
-            tsv(get(c, "node").unwrap_or(&null)),
-            tsv(get(c, "service").unwrap_or(&null)),
-            tsv(get(c, "type").unwrap_or(&null)),
-            tsv(get(c, "profile").unwrap_or(&null)),
-            json::tsv_str(&get_or(c, "route", "-")),
-            json::tsv_str(&get_or(c, "group", "-")),
-            json::tsv_str(&get_or(s, "last_success", "never")),
-            json::tsv_str(&format!("{}{failing}", get_or(s, "not_after", "-"))),
+        let fails = get(c, "failures").and_then(Value::as_i64).unwrap_or(0);
+        t.row(vec![
+            status.cell(),
+            f("id").into(),
+            format!("{}/{}", f("node"), f("service")).into(),
+            if status == Status::Disabled {
+                Cell::none()
+            } else {
+                view::when(get(c, "not_after"), now)
+            },
+            match get(c, "last_success").filter(|v| truthy(Some(v))) {
+                Some(v) => view::when(Some(v), now),
+                None => Cell::toned("never", Tone::Secondary),
+            },
+            f("type").into(),
+            f("profile").into(),
+            or_dash(f("route")),
+            or_dash(f("group")),
+            view::count(usize::try_from(fails).unwrap_or(0)),
+            view::exact(get(c, "not_after")),
+            view::exact(get(c, "last_success")),
+            or_dash(f("last_error")),
         ]);
     }
-    ctx.out.data(&column(&rows));
+    listing.print(ctx, &t, 1);
 }
 
 /// `cert_show`
@@ -520,50 +702,75 @@ fn join_nodes(v: &Value, key: &str, sep: &str) -> String {
 }
 
 /// `route_ls`
-pub(super) fn route_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
+pub(super) fn route_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
     let (reg, st) = load(ctx)?;
     let routes = routes_with_state(reg.routes(), &st);
     if ctx.out.json {
         print_json(ctx, &Value::Array(routes));
         return Ok(exit::OK);
     }
-    route_table(ctx, &routes);
+    let classified = classify(&reg.all_certs(), &st, &templates(ctx), ca_core::time::now());
+    route_table(ctx, &routes, &classified, &listing);
     Ok(exit::OK)
 }
 
-fn route_table(ctx: &Ctx, routes: &[Value]) {
+/// A route is as well as its worst cert; a route that is switched off is disabled.
+fn route_status(r: &Value, certs: &[Value]) -> Status {
+    if matches!(get(r, "enabled"), Some(Value::Bool(false))) {
+        return Status::Disabled;
+    }
+    let name = tostring(get(r, "name").unwrap_or(&Value::Null));
+    view::worst(
+        certs
+            .iter()
+            .filter(|c| tostring(get(c, "route").unwrap_or(&Value::Null)) == name)
+            .map(view::cert_status),
+    )
+}
+
+/// `certs` are classified (`classify`), for the status of each route.
+fn route_table(ctx: &Ctx, routes: &[Value], certs: &[Value], listing: &Listing) {
     if routes.is_empty() {
-        ctx.out.say("  No routes yet — see: ca route add --help");
+        listing.empty(ctx, "No routes yet — see: ca route add --help");
         return;
     }
-    let mut rows = vec![header(
-        "NAME\tDOMAIN\tOUTREACH\tAPP\tSERVICE\tPROFILE\tLAST RENEWED",
-    )];
-    for r in routes {
+    let now = ca_core::time::now();
+    let mut t = Table::new(vec![
+        Column::new("STATUS", 10).keep(),
+        Column::new("ROUTE", 10).keep().shrink(),
+        Column::new("DOMAIN", 8).shrink(),
+        Column::new("OUTREACH", 7),
+        Column::new("APP", 7),
+        Column::new("RENEWED", 6),
+        Column::new("SERVICE", 1).wide(),
+        Column::new("PROFILE", 1).wide(),
+        Column::new("LAST RENEWED", 1).wide(),
+    ]);
+    let mut rows: Vec<(Status, &Value)> =
+        routes.iter().map(|r| (route_status(r, certs), r)).collect();
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            tostring(get(a.1, "name").unwrap_or(&Value::Null))
+                .cmp(&tostring(get(b.1, "name").unwrap_or(&Value::Null)))
+        })
+    });
+    for (status, r) in rows {
         let null = Value::Null;
-        let disabled = if matches!(get(r, "enabled"), Some(Value::Bool(false))) {
-            " (disabled)"
-        } else {
-            ""
-        };
-        rows.push(vec![
-            json::tsv_str(&format!(
-                "{}{disabled}",
-                tostring(get(r, "name").unwrap_or(&null))
-            )),
-            tsv(get(r, "domain").unwrap_or(&null)),
-            json::tsv_str(&join_nodes(r, "outreach_nodes", ",")),
-            json::tsv_str(&format!(
-                "{} (:{})",
-                join_nodes(r, "app_nodes", ","),
-                tostring(get(r, "app_port").unwrap_or(&null))
-            )),
-            json::tsv_str(&get_or(r, "service", "nginx")),
-            json::tsv_str(&get_or(r, "profile", "default")),
-            json::tsv_str(&get_or(r, "last_renewed", "never")),
+        let port = tostring(get(r, "app_port").unwrap_or(&null));
+        t.row(vec![
+            status.cell(),
+            tostring(get(r, "name").unwrap_or(&null)).into(),
+            tostring(get(r, "domain").unwrap_or(&null)).into(),
+            join_nodes(r, "outreach_nodes", ",").into(),
+            format!("{}:{port}", join_nodes(r, "app_nodes", ",")).into(),
+            view::when(get(r, "last_renewed"), now),
+            Cell::plain(get_or(r, "service", "nginx")),
+            Cell::plain(get_or(r, "profile", "default")),
+            view::exact(get(r, "last_renewed")),
         ]);
     }
-    ctx.out.data(&column(&rows));
+    listing.print(ctx, &t, 1);
 }
 
 /// jq's `(. + "        ")[0:n]`: pad with spaces, then cut to n characters.

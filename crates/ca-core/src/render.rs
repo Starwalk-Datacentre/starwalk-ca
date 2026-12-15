@@ -53,10 +53,11 @@ impl Mark {
     /// The symbol, in UTF-8 or in plain ASCII.
     pub fn symbol(self, unicode: bool) -> &'static str {
         match (self, unicode) {
-            (Self::Success, true) => "✓",
+            (Self::Success, true) => "✔",
             (Self::Success, false) => "+",
-            (Self::Warning, _) => "!",
-            (Self::Error, true) => "✗",
+            (Self::Warning, true) => "▲",
+            (Self::Warning, false) => "!",
+            (Self::Error, true) => "✖",
             (Self::Error, false) => "x",
             (Self::Progress, true) => "●",
             (Self::Progress, false) => "*",
@@ -610,10 +611,11 @@ mod tests {
         // the first of LC_ALL, LC_CTYPE, LANG that is set decides
         assert!(!u(&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")]));
         assert!(u(&[("LC_CTYPE", "en_US.UTF-8"), ("LANG", "C")]));
-        assert_eq!(Mark::Success.symbol(true), "✓");
+        assert_eq!(Mark::Success.symbol(true), "✔");
         assert_eq!(Mark::Success.symbol(false), "+");
-        assert_eq!(Mark::Warning.symbol(true), "!");
-        assert_eq!(Mark::Error.symbol(true), "✗");
+        assert_eq!(Mark::Warning.symbol(true), "▲");
+        assert_eq!(Mark::Warning.symbol(false), "!");
+        assert_eq!(Mark::Error.symbol(true), "✖");
         assert_eq!(Mark::Error.symbol(false), "x");
         for m in [Mark::Success, Mark::Warning, Mark::Error, Mark::Progress] {
             assert!(m.symbol(false).is_ascii(), "{m:?}");
@@ -646,7 +648,7 @@ mod tests {
         assert_eq!(on.paint(Tone::Broken, "x"), "\x1b[31mx\x1b[0m");
         assert_eq!(on.paint(Tone::Good, ""), "", "nothing to colour");
         assert_eq!(Style::PLAIN.paint(Tone::Good, "ok"), "ok");
-        assert_eq!(Style::PLAIN.mark(Mark::Error), "✗");
+        assert_eq!(Style::PLAIN.mark(Mark::Error), "✖");
     }
 
     #[test]

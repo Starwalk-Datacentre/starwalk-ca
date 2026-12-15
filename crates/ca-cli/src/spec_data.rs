@@ -87,6 +87,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         opts: &[
             OptSpec { flag: "--node", kind: Kind::Name, required: false, var: "NODE", help: "Only this node", default: "" },
             OptSpec { flag: "--service", kind: Kind::Name, required: false, var: "SERVICE", help: "Only this service", default: "" },
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
@@ -349,6 +351,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         globals: "json",
         args: &[],
         opts: &[
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
@@ -506,6 +510,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         globals: "json",
         args: &[],
         opts: &[
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
@@ -649,6 +655,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         globals: "json",
         args: &[],
         opts: &[
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
@@ -741,6 +749,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         args: &[],
         opts: &[
             OptSpec { flag: "--node", kind: Kind::Name, required: false, var: "NODE", help: "Only this node", default: "" },
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
@@ -795,6 +805,8 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         globals: "json",
         args: &[],
         opts: &[
+            OptSpec { flag: "--output", kind: Kind::Str, required: false, var: "OUTPUT_MODE", help: "-o: wide (every column, exact times) or name (one name per line)", default: "" },
+            OptSpec { flag: "--no-headers", kind: Kind::Bool, required: false, var: "NO_HEADERS", help: "Print the rows only", default: "false" },
         ],
         examples: &[
         ],
