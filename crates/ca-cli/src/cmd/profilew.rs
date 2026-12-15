@@ -6,7 +6,7 @@ use ca_core::store::{self, Lock};
 use ca_core::templates::Templates;
 use ca_core::{Fail, exit};
 
-use super::{cert_get, confirm, die, flag, print_json, templates, wopts};
+use super::{cert_get, confirm, die, flag, print_json, profile_arg, templates, wopts};
 use crate::Ctx;
 use crate::spec::Parsed;
 
@@ -156,7 +156,7 @@ pub(super) fn new(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (name, from) = (p.get("NAME"), p.get("FROM"));
     if tpl.find("profiles", from).is_none() {
         return Err(die(
-            exit::USAGE,
+            exit::PRECOND,
             format!("No profile '{from}' to copy from (see: ca profile ls)"),
         ));
     }
@@ -210,7 +210,7 @@ pub(super) fn set(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     if tpl.find("profiles", name).is_none() {
         return Err(die(
-            exit::USAGE,
+            exit::PRECOND,
             format!("No cert profile '{name}' (see: ca profile ls)"),
         ));
     }
@@ -358,7 +358,7 @@ pub(super) fn apply(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ));
     }
     let tpl = templates(ctx);
-    let prof = tpl.profile(name).map_err(|e| die(exit::USAGE, e))?;
+    let prof = profile_arg(&tpl, name)?;
     let mut reg = ca_core::registry::require(&ctx.paths)?;
     for id in &certs_sel {
         let c = cert_get(&reg, id)?;

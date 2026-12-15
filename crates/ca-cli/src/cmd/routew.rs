@@ -11,8 +11,8 @@ use ca_ssh::client::HostKeys;
 
 use super::service::{add_plain, exists as service_exists};
 use super::{
-    confirm, die, flag, print_json, require_locked, state_write, templates, usage, valid_cert_id,
-    wopts,
+    confirm, die, flag, print_json, profile_arg, require_locked, state_write, templates, usage,
+    valid_cert_id, wopts,
 };
 use crate::Ctx;
 use crate::remote::{self, Link, agent_raw};
@@ -74,7 +74,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ));
     }
     let tpl = templates(ctx);
-    let prof = tpl.profile(profile).map_err(|e| die(exit::USAGE, e))?;
+    let prof = profile_arg(&tpl, profile)?;
 
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.route(name).is_some() {
@@ -97,7 +97,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         }
         if reg.node(o).is_none() {
             return Err(die(
-                exit::FAIL,
+                exit::PRECOND,
                 format!("Outreach node '{o}' not enrolled — run: ca node add {o} ..."),
             ));
         }
@@ -138,7 +138,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         }
         if reg.node(&n).is_none() {
             return Err(die(
-                exit::FAIL,
+                exit::PRECOND,
                 format!("App node '{n}' not enrolled — run: ca node add {n} ..."),
             ));
         }
@@ -215,7 +215,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         }
         if tpl.find("services", service).is_none() {
             return Err(die(
-                exit::FAIL,
+                exit::PRECOND,
                 format!(
                     "Service '{service}' is not registered on '{nn}' and has no template — add it: ca service add {service} --node {nn} --template generic --reload '<cmd>'"
                 ),
@@ -353,7 +353,7 @@ pub(super) fn member(
     }
     let (mut reg, lock) = require_locked(ctx)?;
     let Some(r) = reg.route(name).cloned() else {
-        return Err(die(exit::FAIL, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
     };
     let (role, raw) = if app.is_empty() {
         ("outreach", outreach)
@@ -382,7 +382,7 @@ pub(super) fn member(
     if adding {
         if reg.node(&node).is_none() {
             return Err(die(
-                exit::FAIL,
+                exit::PRECOND,
                 format!("Node '{node}' not enrolled — run: ca node add {node} ..."),
             ));
         }
@@ -442,7 +442,7 @@ pub(super) fn member(
         if !service_exists(&reg, &node, &service) {
             if templates(ctx).find("services", &service).is_none() {
                 return Err(die(
-                    exit::FAIL,
+                    exit::PRECOND,
                     format!(
                         "Service '{service}' is not registered on '{node}' and has no template — ca service add {service} --node {node} ..."
                     ),
@@ -574,7 +574,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.route(name).is_none() {
-        return Err(die(exit::FAIL, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
     }
     if !p.dry_run && !confirm(ctx, p, &format!("Remove route '{name}'?"))? {
         ctx.out.say("Aborted.");
@@ -618,7 +618,7 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
     }
     let reg = ca_core::registry::require(&ctx.paths)?;
     let Some(r) = reg.route(name) else {
-        return Err(die(exit::FAIL, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
     };
     // REMOTE_CERT_DIR="/etc/certs" first, then ca.conf may say otherwise
     let mut base_conf = Config::from_env();

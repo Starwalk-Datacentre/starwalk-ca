@@ -32,7 +32,7 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
 
 @test "route add validates pools" {
   run "$CA" route add w --domain w.test --outreach outreach-01 --outreach outreach-01 --app app-01;  [ "$status" -eq 64 ]; [[ "$output" == *"listed twice"* ]]
-  run "$CA" route add w --domain w.test --outreach outreach-01 --app app-01 --app ghost;             [ "$status" -eq 1 ]
+  run "$CA" route add w --domain w.test --outreach outreach-01 --app app-01 --app ghost;             [ "$status" -eq 3 ]
   run "$CA" route add w --domain w.test --outreach outreach-01 --app app-01 --app app-02:not_an_ip!; [ "$status" -ne 0 ]
 }
 
