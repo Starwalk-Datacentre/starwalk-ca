@@ -45,8 +45,11 @@ cp "$root/packaging/repair-credential.sh" "$root/packaging/restore-timers.sh" "$
 cp -R "$root/templates" "$root/docs" "$stage/"
 # the shell completions come from the binary being released, so they match its flags exactly
 mkdir -p "$stage/completions"
-"$bin" completion bash > "$stage/completions/ca.bash"
-"$bin" completion zsh > "$stage/completions/_ca"
+[[ -x "$bin" ]] || chmod +x "$bin"   # an artifact downloaded in CI has lost its mode
+# CA_HOME makes it a single-directory install, so `ca` asks for no `ca` system user (this host
+# need not have one); the scripts do not read it
+CA_HOME="$tmp/ca-home" "$bin" completion bash > "$stage/completions/ca.bash"
+CA_HOME="$tmp/ca-home" "$bin" completion zsh > "$stage/completions/_ca"
 for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
 
 find "$stage" -type d -exec chmod 755 {} +
