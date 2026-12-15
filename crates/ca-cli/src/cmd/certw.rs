@@ -5,8 +5,8 @@ use ca_core::{Fail, exit, valid};
 
 use super::service::exists as service_exists;
 use super::{
-    cert_get, confirm, die, print_json, require_locked, state_write, templates, valid_cert_id,
-    wopts,
+    cert_get, confirm, die, print_json, profile_arg, require_locked, state_write, templates,
+    valid_cert_id, wopts,
 };
 use crate::Ctx;
 use crate::spec::Parsed;
@@ -55,20 +55,18 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if sans.is_empty() {
         sans.push(cn.clone());
     }
-    let prof = templates(ctx)
-        .profile(profile)
-        .map_err(|e| die(exit::USAGE, e))?;
+    let prof = profile_arg(&templates(ctx), profile)?;
     let mut names = vec![cn.clone()];
     names.extend(sans.iter().cloned());
     ca_core::templates::names_check(&prof, &names).map_err(|e| die(exit::USAGE, e))?;
 
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.node(node).is_none() {
-        return Err(die(exit::FAIL, format!("Node '{node}' not found")));
+        return Err(die(exit::PRECOND, format!("Node '{node}' not found")));
     }
     if !service_exists(&reg, node, service) {
         return Err(die(
-            exit::FAIL,
+            exit::PRECOND,
             format!(
                 "Service '{service}' not found on '{node}' — add it: ca service add {service} --node {node}"
             ),

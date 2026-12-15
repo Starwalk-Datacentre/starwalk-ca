@@ -123,7 +123,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     };
     if tpl.find("services", &template).is_none() {
         return Err(die(
-            exit::USAGE,
+            exit::PRECOND,
             format!(
                 "No service template '{template}' — pick one with --template ({}), e.g. --template generic --reload '<cmd>'",
                 tpl.names("services").join(" ")
@@ -145,7 +145,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.node(node).is_none() {
         return Err(die(
-            exit::FAIL,
+            exit::PRECOND,
             format!("Node '{node}' not found — enroll it first: ca node add"),
         ));
     }
@@ -214,7 +214,7 @@ pub(super) fn set(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, F
     let (mut reg, lock) = require_locked(ctx)?;
     if !exists(&reg, node, svc) {
         return Err(die(
-            exit::FAIL,
+            exit::PRECOND,
             format!("Service '{svc}' not found on '{node}'"),
         ));
     }
@@ -276,7 +276,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (mut reg, lock) = require_locked(ctx)?;
     if !exists(&reg, node, svc) {
         return Err(die(
-            exit::FAIL,
+            exit::PRECOND,
             format!("Service '{svc}' not found on '{node}'"),
         ));
     }
@@ -337,7 +337,7 @@ pub(super) fn ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let tpl = templates(ctx);
     let only = p.get("NODE");
     if !only.is_empty() && reg.node(only).is_none() {
-        return Err(die(exit::FAIL, format!("Node '{only}' not found")));
+        return Err(die(exit::PRECOND, format!("Node '{only}' not found")));
     }
     let certs = reg.all_certs();
     let mut all = Vec::new();
