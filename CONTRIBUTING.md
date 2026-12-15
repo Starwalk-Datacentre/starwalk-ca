@@ -167,7 +167,7 @@ A new parser of node input needs a fuzz target.
 shellcheck -x -S warning ca install.sh node/install.sh node/get.sh node/agent/* lib/*.sh lib/remote/*.sh \
   commands/*.sh packaging/*.sh packaging/scripts/*.sh
 bats tests/unit              # fast; fake ssh/step/curl/gum, the real agent run locally
-bats tests/integration       # docker lab: 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
+CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration   # docker lab on a 2.0 release (packaging/release-tarball.sh): 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
 ```
 
 Unit tests need `bats`, `jq`, `openssl`, `openssh-client`, util-linux and `zsh` (for the

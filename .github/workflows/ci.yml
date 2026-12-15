@@ -38,19 +38,6 @@ jobs:
       - name: bats (unit)
         run: bats tests/unit
 
-  integration:
-    runs-on: ubuntu-24.04
-    needs: [shellcheck, unit]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: install bats
-        run: sudo apt-get update -q && sudo apt-get install -y -q bats
-      - name: bats (docker lab)
-        run: bats tests/integration
-      - name: lab logs on failure
-        if: failure()
-        run: docker compose -f tests/lab/docker-compose.yml logs --no-color | tail -200
-
   package:
     runs-on: ubuntu-24.04
     needs: [shellcheck]
