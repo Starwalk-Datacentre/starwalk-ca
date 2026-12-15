@@ -254,11 +254,11 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "init",
-        desc: "Create the certificate authority (once, as root). Unattended with flags or --answers, interactive otherwise.",
+        desc: "Create the certificate authority (once, as root). Asks for what is missing on a terminal; with --name (or --answers) and --passphrase-file it runs unattended.",
         globals: "json yes",
         args: &[],
         opts: &[
-            OptSpec { flag: "--name", kind: Kind::Str, required: false, var: "NAME", help: "CA / datacenter name shown in every certificate (required, here or in --answers)", default: "" },
+            OptSpec { flag: "--name", kind: Kind::Str, required: false, var: "NAME", help: "CA / datacenter name shown in every certificate (asked for on a terminal; required without one, here or in --answers)", default: "" },
             OptSpec { flag: "--answers", kind: Kind::Str, required: false, var: "ANSWERS", help: "File with the answers: 'key = value' lines named like the flags (flags win)", default: "" },
             OptSpec { flag: "--dns", kind: Kind::Host, required: false, var: "DNS", help: "CA hostname (default: ca.<host domain> or ca.internal)", default: "" },
             OptSpec { flag: "--provisioner", kind: Kind::Str, required: false, var: "PROVISIONER", help: "Admin contact e-mail (default: admin@<dns>)", default: "" },
