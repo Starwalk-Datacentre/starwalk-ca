@@ -15,7 +15,7 @@ use crate::Ctx;
 use crate::remote::{self, Link, agent_raw, hello_json};
 
 /// The legacy nodes' status script, run there with `bash -s`.
-const STATUS_SH: &str = include_str!("../../../../lib/remote/status.sh");
+const STATUS_SH: &str = include_str!("../../scripts/remote/status.sh");
 
 /// How many nodes are asked at once.
 const AT_ONCE: usize = 8;

@@ -15,5 +15,5 @@
 - [ ] `cargo deny --locked check` passes, if a dependency changed
 - [ ] A line in the top section of `CHANGELOG.md`, if users will notice
 - [ ] Documentation and `--help` match the new behaviour
-- [ ] `bash packaging/gen-completions.sh` was run, if a command or flag changed
+- [ ] `crates/ca-cli/src/spec_data.rs` was updated, if a command or flag changed (completions follow from it)
 - [ ] No secrets, host names or private addresses in the diff

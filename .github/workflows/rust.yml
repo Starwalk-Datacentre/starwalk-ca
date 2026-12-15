@@ -43,14 +43,6 @@ jobs:
           cargo build --locked -p ca-core --example udiff
           python3 -I tests/rust/diff-vs-gnu.py target/debug/examples/udiff
 
-  spec:
-    # the Rust command table is generated from the Bash declarations; it must be current
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: spec_data.rs matches commands/*.sh
-        run: bash crates/ca-cli/spec/extract.sh --check
-
   supply-chain:
     runs-on: ubuntu-24.04
     steps:
@@ -144,8 +136,8 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
-          shellcheck -x -S warning install.sh node/install.sh node/get.sh node/agent/install-agent.sh lib/remote/*.sh \
-            packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/rust/*.sh crates/ca-cli/spec/*.sh
+          shellcheck -x -S warning install.sh node/install.sh node/get.sh crates/ca-cli/scripts/install-agent.sh crates/ca-cli/scripts/remote/*.sh \
+            packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/rust/*.sh
 
   unit:
     # the unit suites (tests/unit) against the Rust ca and the Rust agent: a test build takes
@@ -162,6 +154,8 @@ jobs:
         run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
       - name: every suite
         run: CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
+      - name: the one-line installer (get.sh)
+        run: bats tests/unit/get.bats
       - name: root with a sealed passphrase (the in-process privilege drop hands it down)
         run: |
           sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca

@@ -230,13 +230,6 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(jq -c '[.[].result]' <<< "$output")" = '["ok","fail"]' ]
 }
 
-@test "audit_log never records secrets given on the command line" {
-  load_libs; CA_AUDIT_FILE="$BATS_TEST_TMPDIR/a.jsonl"
-  audit_log 0 init --name X --passphrase hunter2 --passphrase-file /root/p --token=abc --pass=zzz
-  [ "$(jq -c '.args' "$CA_AUDIT_FILE")" = '["--name","X","--passphrase","«redacted»","--passphrase-file","/root/p","--token=«redacted»","--pass=«redacted»"]' ]
-  ! grep -q 'hunter2\|abc\|zzz' "$CA_AUDIT_FILE"
-}
-
 # ── doctor ──
 
 

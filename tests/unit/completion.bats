@@ -21,11 +21,6 @@ tab() {
 }
 offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "missing: $w (got: $(tr '\n' ' ' <<< "$out"))" >&2; return 1; }; done; }
 
-@test "the generated completion files are up to date with the CLI" {
-  run bash "$REPO_ROOT/packaging/gen-completions.sh" --check
-  [ "$status" -eq 0 ]
-}
-
 @test "ca completion prints the scripts, and refuses other shells" {
   run "$CA" completion bash;  [ "$status" -eq 0 ]; [[ "$output" == "# bash completion for ca"* ]]
   run "$CA" completion zsh;   [ "$status" -eq 0 ]; [[ "$output" == "#compdef ca"* ]]

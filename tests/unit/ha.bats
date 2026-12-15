@@ -58,9 +58,6 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   grep -q '^CA_PASS_STORE="file"' "$STB/config/ca.local.conf"
   [ "$(cat "$STB/secrets/ca-pass")" = "correct horse battery staple" ]; [ "$(stat -c %a "$STB/secrets/ca-pass")" = 600 ]
   [ ! -e "$CA_HOME/config/ca.local.conf" ]
-  # the local file wins over the replicated ca.conf
-  run bash -c "CA_HOME='$STB'; source '$REPO_ROOT/lib/core.sh'; core_load_config; echo \"\$CA_PASS_FILE\""
-  [ "$output" = "$STB/secrets/ca-pass" ]
 }
 
 @test "standby add refuses a standby that holds a CA, unless forced (then it is backed up)" {
@@ -330,20 +327,4 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   run --separate-stderr "$CA" audit --json
   [ "$(jq -r '[.[] | select(.verb == "ha standby")] | length' <<< "$output")" = 1 ]
   [ "$(jq -r '[.[] | select(.verb | startswith("ha ")) | select(.verb != "ha standby")] | length' <<< "$output")" = 0 ]
-}
-
-@test "the write backstops: code the command guard does not cover still cannot change a standby" {
-  enroll_standby -q
-  run env CA_HOME="$STB" CA_CODE_DIR="$REPO_ROOT" bash -c '
-    set -euo pipefail
-    for l in core cli registry ssh templates state agent notify report audit ha; do source "$CA_CODE_DIR/lib/$l.sh"; done
-    registry_write ".x = 1"'
-  [ "$status" -eq 3 ]
-  run env CA_HOME="$STB" CA_CODE_DIR="$REPO_ROOT" bash -c '
-    set -euo pipefail
-    for l in core cli registry ssh templates state agent notify report audit ha; do source "$CA_CODE_DIR/lib/$l.sh"; done
-    state_write ".x = 1"'
-  [ "$status" -eq 0 ]                                    # state writes never fail the caller …
-  f="$STB/config/state.json"                             # … and on a standby they are skipped
-  [ ! -e "$f" ] || [ "$(jq 'has("x")' "$f")" = false ]
 }

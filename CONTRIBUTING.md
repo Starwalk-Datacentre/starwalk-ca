@@ -25,9 +25,8 @@ The design rules below are firm; reading them first saves a round of review.
 
 ## How the repository is laid out
 
-Since 2.0 the product is the Rust workspace in `crates/`. The Bash implementation of 1.2.x stays in
-the tree as the reference the Rust tests compare against, and it is still the supported 1.2.x
-release.
+The product is the Rust workspace in `crates/`. The little shell that is left is what must run
+before or beside the binary: the installers and the scripts the control plane sends to nodes.
 
 | Path | What it is |
 |---|---|
@@ -39,9 +38,10 @@ release.
 | `crates/ca-agent` | The node agent and its root helper, `ca-agent` and `ca-agent-priv` |
 | `templates/` | Service templates, cert profiles and config snippets, compiled into `ca` |
 | `fuzz/` | Fuzz targets for everything that parses what a node sends |
-| `ca`, `lib/`, `commands/`, `node/` | The 1.2.x Bash implementation, the reference |
-| `tests/` | `unit` and `integration` (bats), `golden` (recorded output), `rust` (side by side checks), `package`, `lab` (the docker lab) |
-| `packaging/` | Installers, systemd units, release tarball and package builds, the container image |
+| `crates/ca-cli/scripts/` | The shell `ca` sends to nodes over ssh (enrolment, activation, status), compiled into the binary |
+| `install.sh`, `node/` | The installers: the control plane's, and the node's enrolment window and one-liner |
+| `tests/` | `unit` (bats on the fake nodes), `integration` (the docker lab), `rust` (suites that need a real host), `fixtures` (a CA made by 1.2.2), `package` |
+| `packaging/` | Systemd units, the release tarball and package builds, the container image |
 | `docs/` | User documentation; `docs/rust/contract.md` is the compatibility contract |
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit.
@@ -96,7 +96,7 @@ CA_AGENT_EMBED="$PWD/target/embed" cargo build --locked --release --target "$tar
 On an aarch64 machine, use `aarch64-unknown-linux-musl` and `target/embed/aarch64` above.
 
 Without `CA_AGENT_EMBED` the build still works, but that `ca` cannot enroll or upgrade nodes.
-`sudo bash install.sh` in a git checkout installs the 1.2.2 Bash `ca`, not the binary you built.
+`install.sh` installs a release tarball (`packaging/release-tarball.sh` makes one from your binary).
 Releases are built by [`release-build.yml`](.github/workflows/release-build.yml).
 
 ## Running from a checkout
@@ -110,7 +110,7 @@ echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.j
 ./target/debug/ca help
 ```
 
-The tests and the Bash reference need Linux. On macOS, use a VM or a container.
+The tests need Linux. On macOS, use a VM or a container.
 
 ## Checks to run before a pull request
 
@@ -121,7 +121,6 @@ These run in CI on every pull request ([`rust.yml`](.github/workflows/rust.yml) 
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
-bash crates/ca-cli/spec/extract.sh --check      # the command table matches commands/*.sh
 ```
 
 When you change dependencies, also run the supply chain checks (`cargo install --locked cargo-deny
@@ -165,35 +164,29 @@ bash tests/rust/fuzz.sh 60        # seconds per target
 
 A new parser of node input needs a fuzz target.
 
-### The Bash reference
+### The shell that ships
 
 ```sh
-shellcheck -x -S warning ca install.sh node/install.sh node/get.sh node/agent/* lib/*.sh lib/remote/*.sh \
-  commands/*.sh packaging/*.sh packaging/scripts/*.sh
-bats tests/unit              # fast; fake ssh/step/curl/gum, the real agent run locally
+shellcheck -x -S warning install.sh node/install.sh node/get.sh crates/ca-cli/scripts/install-agent.sh \
+  crates/ca-cli/scripts/remote/*.sh packaging/*.sh packaging/scripts/*.sh
 CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration   # docker lab on a 2.0 release (packaging/release-tarball.sh): 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
 ```
 
 Unit tests need `bats`, `jq`, `openssl`, `openssh-client`, util-linux and `zsh` (for the
-zsh completion test). The integration lab needs Docker with compose.
+zsh completion test); the integration lab needs Docker with compose.
 
 ### What needs a test
 
-Every change needs a test: a unit test for logic, a side by side test when the behaviour must match
-1.2.x, and a lab test when it only shows with real ssh, sshd or nginx. `tests/unit/helpers.bash` has
-the fakes: nodes (`setup_fake_nodes`), a PKI (`make_pki`), webhooks (`setup_fake_curl`), an HA
-standby (`setup_ha`) and a scripted gum (`setup_fake_gum`).
+Every change needs a test: a Rust unit test for logic, a bats suite for behaviour of the command
+line, and a lab test when it only shows with real ssh, sshd or nginx. `tests/unit/helpers.bash` has
+the fakes: nodes running the real agent (`setup_fake_nodes`), a PKI (`make_pki`), webhooks
+(`setup_fake_curl`) and an HA standby (`setup_ha`).
 
 ## Shell completion
 
-`completions/ca.bash` and `completions/_ca` are generated from the CLI's own `--help`.
-After adding or changing a command or flag:
-
-```sh
-bash packaging/gen-completions.sh
-```
-
-A unit test fails while they are out of date.
+`ca completion bash|zsh` writes the scripts from the command table (`crates/ca-cli/src/spec_data.rs`),
+so a new command or flag is completed as soon as it is in the table. The release tarball carries the
+two generated files under `completions/`.
 
 ## Packages
 
@@ -240,7 +233,7 @@ Maintainers cut releases ([GOVERNANCE.md](GOVERNANCE.md#releases)).
    release that is already out, run the `image` workflow by hand on `main` with that tag.
 
 Every 2.x install upgrades by downloading these files, so their names and the tarball's layout
-(`starwalk-ca-<v>/` with `ca`, `install.sh` and `lib/core.sh`'s `CA_VERSION` line) must not change
+(`starwalk-ca-<v>/` with `ca`, `install.sh` and `lib/core.sh`, whose one `CA_VERSION` line names the release) must not change
 while 2.x installs exist. The comment at the top of `crates/ca-cli/src/cmd/upgrade.rs` lists them.
 
 ## Licence

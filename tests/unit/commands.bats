@@ -8,7 +8,7 @@ setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
 add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2 "$@"; }
 
 @test "version and help" {
-  run "$CA" version; [ "$status" -eq 0 ]; [[ "$output" == "ca v1."* ]]
+  run "$CA" version; [ "$status" -eq 0 ]; [[ "$output" == "ca v2."* ]]
   run "$CA" help;    [ "$status" -eq 0 ]; [[ "$output" == *"node add"* ]]
 }
 

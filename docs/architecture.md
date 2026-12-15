@@ -1,16 +1,14 @@
 # Architecture
 
-This page describes the design through the 1.2.x Bash implementation, which named its pieces by
-file. 2.0 keeps the same design (registry and state, the push-only renewal engine, the node agent,
-HA) inside one Rust binary: `ca` signs with its own code instead of `step`, and the `lib/*.sh` rows
-are crates under `crates/`. [docs/rust/contract.md](rust/contract.md) maps one to the other.
+How the pieces fit: the registry and state, the push-only renewal engine, the node agent and HA, all
+inside one Rust binary. `ca` signs with its own code, with no `step`, `openssl` or `jq` involved.
+The crates are listed in [CONTRIBUTING.md](../CONTRIBUTING.md#how-the-repository-is-laid-out).
 
 ## Components
 
 | Piece | Where | What it is |
 |---|---|---|
-| `ca` | control plane | The CLI. `ca <noun> <verb>`, one shared flag parser (`lib/cli.sh`), `--json/--dry-run/--yes` everywhere they make sense |
-| `lib/*.sh` | control plane | Registry, state, ssh, templates, the renewal engine, notifications, metrics, audit, HA, TUI |
+| `ca` | control plane | The CLI. `ca <noun> <verb>`, one shared flag parser, `--json/--dry-run/--yes` everywhere they make sense. It holds the registry, state, ssh, templates, the renewal engine, notifications, metrics, audit, HA and the TUI |
 | `ca-renew.timer` | control plane | Every 15 minutes: `ca renew --due`, as the `ca` user, in a hardened unit |
 | `ca-ha.timer` | control plane | Every 2 minutes, only when HA is set up: the primary syncs, the standby checks |
 | `ca-agent` | each node | The only program the control plane can run there (an ssh forced command). See [agent-protocol.md](agent-protocol.md) |

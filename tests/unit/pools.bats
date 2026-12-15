@@ -115,19 +115,6 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
   [ "$(registry -c '.routes | length')" = 0 ]
 }
 
-@test "template blocks reject unknown and unclosed blocks and unsafe member values" {
-  load_libs
-  f="$BATS_TEST_TMPDIR/t.tmpl"
-  printf '{{#nope}}\nx\n{{/nope}}\n' > "$f";          run tpl_render "$f" '{}';  [ "$status" -ne 0 ]; [[ "$output" == *"unknown block"* ]]
-  printf '{{#app}}\nx {{node}}\n' > "$f";             run tpl_render "$f" '{"app_members":[{"node":"a"}]}'; [ "$status" -ne 0 ]; [[ "$output" == *"never closed"* ]]
-  printf '{{#app}}\n{{node}}\n{{/app}}\n' > "$f"
-  run tpl_render "$f" '{"app_members":[{"node":"a;b"}]}'; [ "$status" -ne 0 ]; [[ "$output" == *"unsafe"* ]]
-  run tpl_render "$f" '{"app_members":[{"node":"a"},{"node":"b"}]}'; [ "$output" = $'a\nb' ]
-  printf '{{#pool}}\nP {{app_count}}\n{{/pool}}\nend\n' > "$f"
-  run tpl_render "$f" '{"app_count":1}';  [ "$output" = "end" ]
-  run tpl_render "$f" '{"app_count":2}';  [ "$output" = $'P 2\nend' ]
-}
-
 # ── renewal of pools, against the real agent behind the fake ssh ──
 
 @test "pool members are one rolling job: the first failure halts the rest of the pool" {

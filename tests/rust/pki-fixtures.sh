@@ -102,7 +102,10 @@ has "the Rust intermediate: a CA with path length 0" i.crt "CA:TRUE, pathlen:0" 
 echo "--- CSRs that must be refused"
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out k.pem 2>/dev/null
 openssl req -new -key k.pem -subj /CN=x -outform DER -out c.der
-cp c.der t.der; printf '\x00' | dd of=t.der bs=1 seek=$(( $(stat -c %s t.der) - 3 )) conv=notrunc status=none
+# flip every bit of one byte inside the signature: always a change (writing a zero left a valid CSR
+# in 1 of 256 runs, when that byte already was zero)
+cp c.der t.der; pos=$(( $(stat -c %s t.der) - 3 ))
+printf "$(printf '\\x%02x' $(( $(od -An -tu1 -j "$pos" -N1 t.der | tr -d ' ') ^ 255 )))" | dd of=t.der bs=1 seek="$pos" conv=notrunc status=none
 openssl req -inform DER -in t.der -out tampered.csr 2>/dev/null || { printf -- '-----BEGIN CERTIFICATE REQUEST-----\n%s\n-----END CERTIFICATE REQUEST-----\n' "$(base64 -w64 t.der)" > tampered.csr; }
 refused "a CSR whose signature does not verify" pkitool csr tampered.csr ec-p256
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out r1024.pem 2>/dev/null

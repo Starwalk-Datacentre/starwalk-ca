@@ -29,7 +29,7 @@ use crate::notifier::{Notifier, state_write};
 use crate::remote::{Link, agent_raw};
 
 /// The legacy nodes' activation script, run there with `bash -s`.
-const ACTIVATE_SH: &str = include_str!("../../../../lib/remote/activate.sh");
+const ACTIVATE_SH: &str = include_str!("../../scripts/remote/activate.sh");
 
 /// Everything the jobs share (read-only).
 pub(super) struct Env<'a> {
