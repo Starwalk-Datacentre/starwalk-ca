@@ -3,10 +3,9 @@
 bats_require_minimum_version 1.5.0
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
-# CA_BIN: run the suites against another ca (the Rust build with the test-backend
-# feature; commands it does not have yet go to the Bash ca through CA_FALLBACK)
+# CA_BIN: the ca under test (the Rust build with the test-backend feature, which takes the
+# suites' fake ssh and curl)
 CA="${CA_BIN:-$REPO_ROOT/ca}"
-if [[ -n "${CA_BIN:-}" ]]; then export CA_FALLBACK="${CA_FALLBACK:-$REPO_ROOT/ca}"; fi
 
 setup_ca_home() {
   export CA_HOME="$BATS_TEST_TMPDIR/ca"
@@ -78,14 +77,11 @@ make_pki() {
   } > "$CA_HOME/config/ca.conf"
 }
 
-# install_test_agent <lib dir> — the agent under test into a relocated node: node/agent
-# (Bash), or with CA_AGENT_RUST=<dir> the Rust ca-agent and ca-agent-priv from that directory
-# (e.g. target/release): the same tests then check the 2.0 agent against this control plane.
+# install_test_agent <lib dir> — the agent under test into a relocated node: the Rust ca-agent and
+# ca-agent-priv from CA_AGENT_RUST=<dir> (default: next to CA_BIN, e.g. target/debug)
 install_test_agent() {
-  cp "$REPO_ROOT/node/agent/ca-agent" "$REPO_ROOT/node/agent/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$1/"
-  if [[ -n "${CA_AGENT_RUST:-}" ]]; then
-    cp "$CA_AGENT_RUST/ca-agent" "$CA_AGENT_RUST/ca-agent-priv" "$1/"
-  fi
+  local from="${CA_AGENT_RUST:-$(dirname "${CA_BIN:?set CA_BIN to the ca under test}")}"
+  cp "$from/ca-agent" "$from/ca-agent-priv" "$REPO_ROOT/lib/remote/activate.sh" "$1/"
 }
 
 # ── fake nodes for engine tests: the real agent behind a fake ssh, and a fake step ──

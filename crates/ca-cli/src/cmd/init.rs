@@ -1,8 +1,8 @@
 //! `ca init` (commands/init.sh): create the certificate authority.
 //!
 //! 1.2.x had `step ca init` make the keys and certificates; here they are made
-//! natively (crates/ca-pki), with the layout step gives them (the shape is
-//! checked against step by tests/rust/pki-vs-step.sh). What 1.2.x leaves on disk
+//! natively (crates/ca-pki), with the layout step gives them (checked with the keys of
+//! a real 1.2.2 CA by tests/rust/pki-fixtures.sh). What 1.2.x leaves on disk
 //! and reads is the same, so a CA made here keeps working after a rollback:
 //!
 //! - `pki/certs/root_ca.crt`, `pki/certs/intermediate_ca.crt`: EC P-256, ten

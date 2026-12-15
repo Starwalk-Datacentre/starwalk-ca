@@ -1,23 +1,22 @@
 #!/bin/bash
-# tests/rust/bats-with-rust.sh — the 1.2.x control plane's own unit suites (tests/unit),
-# run against the Rust ca.
+# tests/rust/bats-with-rust.sh — the unit suites (tests/unit) against the Rust ca and agent.
 #
 # Usage: CA_BIN=<ca built with --features test-backend> bash tests/rust/bats-with-rust.sh [suite.bats...]
 #
-# A test build hands the commands it does not have yet to the Bash ca (CA_FALLBACK),
-# calls the suites' fake ssh as lib/ssh.sh calls ssh (CA_SSH_TEST_BACKEND) and their
-# fake curl as lib/notify.sh calls curl (CA_HTTP_TEST_BACKEND); see tests/unit/helpers.bash.
+# A test build calls the suites' fake ssh (CA_SSH_TEST_BACKEND) and their fake curl
+# (CA_HTTP_TEST_BACKEND); the fake nodes run the Rust agent from CA_AGENT_RUST (default: next to
+# CA_BIN). See tests/unit/helpers.bash.
 #
 # Every test must pass, except the ones in KNOWN below, each with its reason. A known
 # test that starts to pass fails the run as well: the list may only shrink.
-# CA_AGENT_RUST=<dir> also puts the Rust agent on the fake nodes (as in the agent job).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [[ -n "${CA_BIN:-}" && -x "${CA_BIN:-}" ]] || { echo "set CA_BIN to a test build of the Rust ca" >&2; exit 64; }
 export CA_BIN
-# the node agent a test build bundles (release builds carry it inside)
+# the node agent a test build bundles (release builds carry it inside), and the one on the fake nodes
 export CA_AGENT_DIR="${CA_AGENT_DIR:-$(dirname "$CA_BIN")}"
+export CA_AGENT_RUST="${CA_AGENT_RUST:-$CA_AGENT_DIR}"
 
 # suite|test name|why it differs
 KNOWN=(

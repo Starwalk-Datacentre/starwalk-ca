@@ -269,11 +269,6 @@ fn run_noun(ctx: &mut Ctx, noun: &str, rest: &[String]) -> u8 {
     }
     let path = format!("{noun} {verb}");
     if spec::find(&path).is_none() {
-        // (hidden 1.2.x verbs such as `ha recv` are not here yet)
-        if let Some(code) = fallback() {
-            ctx.not_ported = true;
-            return code;
-        }
         ctx.out.err(&format!("Unknown command: ca {noun} {verb}"));
         ctx.out.stderr(&noun_usage(noun, ctx));
         return exit::USAGE;
@@ -300,30 +295,9 @@ fn run_command(ctx: &mut Ctx, path: &str, rest: &[String]) -> u8 {
         return code;
     }
     ctx.not_ported = true;
-    if let Some(code) = fallback() {
-        return code;
-    }
     let f = cmd::not_ported(path);
     ctx.out.err(&f.msg);
     exit::USAGE
-}
-
-/// Test builds only: `CA_FALLBACK=<Bash ca>` runs a command that is not
-/// ported yet with the Bash ca (nothing has happened yet when that is known),
-/// so the 1.2.x suites can drive this ca as a whole. Release builds have none.
-#[cfg(feature = "test-backend")]
-pub(crate) fn fallback() -> Option<u8> {
-    let bash = std::env::var_os("CA_FALLBACK").filter(|v| !v.is_empty())?;
-    let st = std::process::Command::new(bash)
-        .args(std::env::args_os().skip(1))
-        .status()
-        .ok()?;
-    Some(st.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
-}
-
-#[cfg(not(feature = "test-backend"))]
-pub(crate) fn fallback() -> Option<u8> {
-    None
 }
 
 /// `ca completion bash|zsh`

@@ -132,23 +132,27 @@ cargo deny --locked check       # advisories, licences (deny.toml), bans, source
 cargo audit --deny warnings
 ```
 
-### Compatibility with 1.2.x
+### The unit suites and the lab
 
-These hold 2.0 to the [contract](docs/rust/contract.md#how-it-is-checked). They need Linux, and
-some need root or Docker; CI runs all of them, so run the ones your change touches:
+They need Linux, and some need root or Docker; CI runs all of them, so run the ones your change
+touches:
 
 ```sh
-# the 1.2.x unit suites against a test build of the Rust ca
+# the unit suites against a test build of the ca and the agent
 cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
 CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
 
-# recorded output: build a release ca first, then replay the captures through it (docker)
-CA_BIN=<path to ca> bash tests/golden/capture.sh --check
+# the Docker lab on a release build: real nginx, mTLS traffic, failover, HA, upgrade and rollback
+bash packaging/release-tarball.sh <version> x86_64 <path to ca> dist
+CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
+
+# the PKI with the keys of a real 1.2.2 CA (tests/fixtures/ca-1.2.2), checked with openssl
+cargo build --locked -p ca-pki --example pkitool
+PKITOOL="$PWD/target/debug/examples/pkitool" bash tests/rust/pki-fixtures.sh
 ```
 
-The node agent, the SSH client and enrollment each have a side by side script in `tests/rust/`
-(`agent-vs-bash.sh`, `ssh-vs-openssh.sh`, `enroll-vs-bash.sh` and others); the header of each says
-how to run it.
+2.x keeps reading what a 1.2.2 user has and keeps writing formats 1.2.x can read, so a rollback
+stays possible ([contract](docs/rust/contract.md#how-it-is-checked)).
 
 ### Fuzzing
 

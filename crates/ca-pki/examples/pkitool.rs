@@ -1,5 +1,5 @@
 //! `pkitool`: the ca-pki operations from the command line, for comparing them
-//! with step and openssl in the lab (tests/rust/pki-vs-step.sh). A test tool;
+//! with openssl and a real 1.2.2 CA (tests/rust/pki-fixtures.sh). A test tool;
 //! not part of any binary. Passphrases are read from a file (first line).
 //!
 //!   pkitool check   <key-file> <pass-file> <cert>        does the key open and belong to the cert?

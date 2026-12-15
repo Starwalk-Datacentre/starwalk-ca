@@ -1,8 +1,5 @@
-# StarWalk CA 2.0 — the Rust rewrite (see docs/rust/contract.md).
-# Since 2.0.0 the Rust binary is the shipped product. The Bash implementation (ca, lib/,
-# commands/, node/agent/) stays in the tree as the reference the Rust tests compare against
-# (bats, golden recordings, agent-vs-bash). A 2.0 release ships only the files listed in
-# packaging/release-tarball.sh.
+# StarWalk CA 2.x, in Rust (see docs/rust/contract.md). The Rust binary is the product; a
+# release ships only the files listed in packaging/release-tarball.sh.
 
 [workspace]
 resolver = "3"
