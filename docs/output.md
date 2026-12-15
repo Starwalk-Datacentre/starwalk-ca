@@ -37,9 +37,9 @@ coloured table is the plain table plus escape codes.
 
 | | UTF-8 | ASCII |
 |---|---|---|
-| success | `✓` | `+` |
-| warning | `!` | `!` |
-| error | `✗` | `x` |
+| success | `✔` | `+` |
+| warning | `▲` | `!` |
+| error | `✖` | `x` |
 | progress | `●` | `*` |
 
 UTF-8 is used when the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set names UTF-8; anything

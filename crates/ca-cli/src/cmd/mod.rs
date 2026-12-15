@@ -22,6 +22,7 @@ mod trust;
 mod tui;
 mod uninstall;
 mod upgrade;
+mod view;
 
 use ca_core::json::{self, Value};
 use ca_core::registry::Registry;
@@ -36,15 +37,15 @@ use crate::spec::{CommandSpec, Parsed};
 pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> Option<u8> {
     let r = match path {
         "list" => inventory::list(ctx),
-        "node ls" => inventory::node_ls(ctx),
+        "node ls" => inventory::node_ls(ctx, p),
         "node show" => inventory::node_show(ctx, p),
         "cert ls" => inventory::cert_ls(ctx, p),
         "cert show" => inventory::cert_show(ctx, p),
-        "route ls" => inventory::route_ls(ctx),
+        "route ls" => inventory::route_ls(ctx, p),
         "route show" => inventory::route_show(ctx, p),
-        "template ls" => templates::template_ls(ctx),
+        "template ls" => templates::template_ls(ctx, p),
         "template show" => templates::template_show(ctx, spec, p),
-        "profile ls" => templates::profile_ls(ctx),
+        "profile ls" => templates::profile_ls(ctx, p),
         "profile show" => templates::profile_show(ctx, p),
         "status" => status::status(ctx, p),
         "doctor" => doctor::doctor(ctx, p),
