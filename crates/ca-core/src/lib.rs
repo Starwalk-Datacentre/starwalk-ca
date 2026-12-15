@@ -22,6 +22,9 @@ pub mod time;
 pub mod upgrade;
 pub mod valid;
 
+#[cfg(test)]
+mod testutil;
+
 /// The version every StarWalk CA binary reports (`ca version`, the agent's `hello`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

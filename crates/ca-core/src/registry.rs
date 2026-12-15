@@ -390,6 +390,148 @@ mod tests {
         );
     }
 
+    use crate::out::Out;
+    use crate::paths::Paths;
+    use crate::testutil::Dir;
+
+    fn opts<'a>(paths: &'a Paths, out: &'a Out, dry_run: bool) -> WriteOpts<'a> {
+        WriteOpts {
+            paths,
+            out,
+            dry_run,
+        }
+    }
+
+    fn files_like(dir: &std::path::Path, prefix: &str) -> usize {
+        std::fs::read_dir(dir).map_or(0, |d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+                .count()
+        })
+    }
+
+    /// A made registry file in a private install, and the loaded registry.
+    fn fresh() -> (Dir, Paths, Registry) {
+        let d = Dir::new("registry");
+        let paths = d.paths();
+        std::fs::write(&paths.registry, EMPTY).ok();
+        let r = require(&paths).expect("a fresh registry loads");
+        (d, paths, r)
+    }
+
+    #[test]
+    fn a_write_replaces_the_file_and_keeps_a_backup() {
+        let (_d, paths, mut r) = fresh();
+        let out = Out::default();
+        let new = json!({"schema": 2, "nodes": [{"name": "a"}], "routes": [], "certs": []});
+        r.write(&opts(&paths, &out, false), None, new.clone())
+            .expect("written");
+        assert_eq!(require(&paths).expect("reloads").doc, new);
+        let bak = std::fs::read_to_string(format!("{}.bak", paths.registry.display()))
+            .expect("a backup of what was there");
+        assert_eq!(crate::json::parse(&bak), crate::json::parse(EMPTY));
+        // no half-written temp file is left behind
+        let dir = paths.registry.parent().expect("a directory");
+        assert_eq!(files_like(dir, ".registry.json."), 0);
+    }
+
+    #[test]
+    fn values_are_data_never_code() {
+        let (_d, paths, mut r) = fresh();
+        let out = Out::default();
+        let name = "\"; .nodes = [] | \"";
+        let new = json!({"schema": 2, "nodes": [{"name": name}], "routes": [], "certs": []});
+        r.write(&opts(&paths, &out, false), None, new)
+            .expect("written");
+        assert_eq!(
+            require(&paths).expect("reloads").doc["nodes"][0]["name"],
+            json!(name)
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_an_object_is_refused_and_nothing_changes() {
+        let (_d, paths, mut r) = fresh();
+        let out = Out::default();
+        let before = std::fs::read(&paths.registry).expect("reads");
+        for bad in [json!([]), json!(null), json!("x"), json!(3)] {
+            let e = r
+                .write(&opts(&paths, &out, false), None, bad)
+                .expect_err("refused");
+            assert_eq!(e.code, exit::FAIL);
+        }
+        assert_eq!(std::fs::read(&paths.registry).expect("reads"), before);
+        assert_eq!(
+            files_like(paths.registry.parent().expect("dir"), ".registry.json."),
+            0
+        );
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing() {
+        let (_d, paths, mut r) = fresh();
+        let out = Out::default();
+        let before = std::fs::read(&paths.registry).expect("reads");
+        let new = json!({"schema": 2, "nodes": [{"name": "x"}], "routes": [], "certs": []});
+        r.write(&opts(&paths, &out, true), None, new)
+            .expect("shown");
+        assert_eq!(std::fs::read(&paths.registry).expect("reads"), before);
+        assert!(!std::path::Path::new(&format!("{}.bak", paths.registry.display())).exists());
+    }
+
+    #[test]
+    fn forty_writers_lose_no_update() {
+        let (_d, paths, _r) = fresh();
+        std::thread::scope(|s| {
+            for i in 0..40 {
+                let paths = &paths;
+                s.spawn(move || {
+                    let out = Out::default();
+                    // what every command does: lock, read, change, write while holding the lock
+                    let held = lock(paths).expect("the lock");
+                    let mut r = require(paths).expect("reads");
+                    let mut doc = r.doc.clone();
+                    if let Some(a) = doc["nodes"].as_array_mut() {
+                        a.push(json!({"name": format!("n{i}")}));
+                    }
+                    r.write(&opts(paths, &out, false), Some(&held), doc)
+                        .expect("written");
+                });
+            }
+        });
+        let doc = require(&paths).expect("still valid JSON").doc;
+        let mut names: Vec<String> = doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter_map(|n| n["name"].as_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 40, "an update was lost");
+    }
+
+    #[test]
+    fn a_missing_corrupt_or_newer_registry_is_exit_3() {
+        let d = Dir::new("registry-bad");
+        let paths = d.paths();
+        let e = require(&paths).expect_err("no file");
+        assert_eq!(e.code, exit::PRECOND);
+        assert!(e.msg.contains("Registry not found"), "{}", e.msg);
+        for (text, want) in [
+            ("{\"nodes\": [", "not valid JSON"),
+            ("", "not valid JSON"),
+            ("[]", "not valid JSON"),
+            ("null", "not valid JSON"),
+            ("{\"schema\": 99, \"nodes\": []}", "newer than this ca"),
+        ] {
+            std::fs::write(&paths.registry, text).ok();
+            let e = require(&paths).expect_err(text);
+            assert_eq!(e.code, exit::PRECOND, "{text}");
+            assert!(e.msg.contains(want), "{text}: {}", e.msg);
+        }
+    }
+
     #[test]
     fn pools_are_groups() {
         let r = reg(json!({"nodes": [], "routes": [{"name": "w", "domain": "d",
