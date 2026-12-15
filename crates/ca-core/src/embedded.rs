@@ -1,5 +1,4 @@
-//! Files compiled into the binary: the shipped templates and the shell
-//! completion scripts (see build.rs).
+//! Files compiled into the binary: the shipped templates (see build.rs).
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
@@ -34,6 +33,5 @@ mod tests {
         assert!(shipped_names("services").contains(&"nginx"));
         assert!(shipped_names("profiles").contains(&"default"));
         assert!(shipped_names("snippets").contains(&"nginx"));
-        assert!(COMPLETION_BASH.contains("complete"));
     }
 }

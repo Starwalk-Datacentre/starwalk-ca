@@ -3,7 +3,6 @@
 -help
 -version\.txt$
 -no-args\.txt$
--completion-
 -err-unknown-command\.
 -err-unknown-verb\.
 -err-unknown-flag\.

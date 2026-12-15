@@ -6,7 +6,7 @@
 # Writes <out dir>/starwalk-ca-<version>-<arch>.tar.gz, which unpacks to
 # starwalk-ca-<version>/ and holds only what a 2.0 install uses:
 #
-#   ca                 the static binary (it carries the templates, completions, node
+#   ca                 the static binary (it carries the templates, node
 #                      agent and remote scripts itself)
 #   install.sh         the installer (get.sh and `ca upgrade` run it)
 #   lib/core.sh        its CA_VERSION line labels the release: install.sh and every 2.0
@@ -14,7 +14,7 @@
 #   node/install.sh    opens a node's enrollment window (README: copied to each node)
 #   packaging/         systemd units, sysusers.d, tmpfiles.d, repair-credential.sh,
 #                      restore-timers.sh (install.sh and `ca doctor` use them)
-#   templates/, completions/, docs/, README.md, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md,
+#   templates/, docs/, completions/ (written by `ca completion`), README.md, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md,
 #                      CHANGELOG.md, SECURITY.md
 #
 # None of the 1.2.x Bash implementation (commands/, the rest of lib/, node/agent/)
@@ -44,7 +44,14 @@ grep -qx "CA_VERSION=\"$version\"" "$stage/lib/core.sh" || { echo "lib/core.sh h
 cp "$root/node/install.sh" "$stage/node/"
 cp -R "$root/packaging/systemd" "$root/packaging/sysusers.d" "$root/packaging/tmpfiles.d" "$stage/packaging/"
 cp "$root/packaging/repair-credential.sh" "$root/packaging/restore-timers.sh" "$stage/packaging/"
-cp -R "$root/templates" "$root/completions" "$root/docs" "$stage/"
+cp -R "$root/templates" "$root/docs" "$stage/"
+# the shell completions come from the binary being released, so they match its flags exactly
+mkdir -p "$stage/completions"
+[[ -x "$bin" ]] || chmod +x "$bin"   # an artifact downloaded in CI has lost its mode
+# CA_HOME makes it a single-directory install, so `ca` asks for no `ca` system user (this host
+# need not have one); the scripts do not read it
+CA_HOME="$tmp/ca-home" "$bin" completion bash > "$stage/completions/ca.bash"
+CA_HOME="$tmp/ca-home" "$bin" completion zsh > "$stage/completions/_ca"
 for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
 
 find "$stage" -type d -exec chmod 755 {} +
