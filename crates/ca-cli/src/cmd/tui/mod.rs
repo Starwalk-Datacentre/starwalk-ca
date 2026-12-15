@@ -648,7 +648,7 @@ fn fmt_dashboard(out: &Out, st: &Value, rows: usize) -> Vec<String> {
         lines.push("  No certs yet — add one under Certs or Routes.".to_owned());
     } else {
         lines.push(format!(
-            "  {d}{}{}{}{}{}{z}",
+            "  {d}{}{}{}{}{}LAST RENEWED{z}",
             pad("CERT", 28),
             pad("NODE", 14),
             pad("SERVICE", 10),
