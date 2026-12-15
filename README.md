@@ -5,8 +5,7 @@
 ### Certificates on your internal Linux servers that renew themselves, over the SSH you already have.
 
 [![Release](https://img.shields.io/github/v/release/Starwalk-Datacentre/starwalk-ca?label=release&style=flat-square&labelColor=000000&color=ffffff)](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/ci.yml?branch=main&label=ci&style=flat-square&labelColor=000000&color=ffffff)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/rust.yml?branch=main&label=rust&style=flat-square&labelColor=000000&color=ffffff)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/rust.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/Starwalk-Datacentre/starwalk-ca/rust.yml?branch=main&label=ci&style=flat-square&labelColor=000000&color=ffffff)](https://github.com/Starwalk-Datacentre/starwalk-ca/actions/workflows/rust.yml)
 [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/Starwalk-Datacentre/starwalk-ca?label=openssf%20scorecard&style=flat-square&labelColor=000000&color=ffffff)](https://scorecard.dev/viewer/?uri=github.com/Starwalk-Datacentre/starwalk-ca)
 [![License](https://img.shields.io/github/license/Starwalk-Datacentre/starwalk-ca?label=license&style=flat-square&labelColor=000000&color=ffffff)](LICENSE)
 

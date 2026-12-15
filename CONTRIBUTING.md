@@ -114,8 +114,8 @@ The tests need Linux. On macOS, use a VM or a container.
 
 ## Checks to run before a pull request
 
-These run in CI on every pull request ([`rust.yml`](.github/workflows/rust.yml) and
-[`ci.yml`](.github/workflows/ci.yml)). The first block is quick and catches most problems:
+These run in CI on every pull request ([`rust.yml`](.github/workflows/rust.yml)). The first block
+is quick and catches most problems:
 
 ```sh
 cargo fmt --all --check
