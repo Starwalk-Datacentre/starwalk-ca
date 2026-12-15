@@ -384,6 +384,187 @@ mod tests {
         }
     }
 
+    // ── the parser, on a command made up for the purpose ──
+
+    static OPTS: [OptSpec; 5] = [
+        OptSpec {
+            flag: "--name",
+            kind: Kind::Name,
+            required: true,
+            var: "NAME",
+            help: "Name",
+            default: "",
+        },
+        OptSpec {
+            flag: "--port",
+            kind: Kind::Port,
+            required: false,
+            var: "PORT",
+            help: "Port",
+            default: "22",
+        },
+        OptSpec {
+            flag: "--san",
+            kind: Kind::List,
+            required: false,
+            var: "SANS",
+            help: "SANs",
+            default: "",
+        },
+        OptSpec {
+            flag: "--force",
+            kind: Kind::Bool,
+            required: false,
+            var: "FORCE",
+            help: "Force",
+            default: "false",
+        },
+        OptSpec {
+            flag: "--note",
+            kind: Kind::Str,
+            required: false,
+            var: "NOTE",
+            help: "Free text",
+            default: "",
+        },
+    ];
+    static SPEC: CommandSpec = CommandSpec {
+        path: "test cmd",
+        desc: "A test command",
+        globals: "json dry-run yes",
+        args: &["NAME"],
+        opts: &OPTS,
+        examples: &[],
+    };
+    static NO_DRY_RUN: CommandSpec = CommandSpec {
+        path: "test cmd",
+        desc: "A test command",
+        globals: "json yes",
+        args: &["NAME"],
+        opts: &OPTS,
+        examples: &[],
+    };
+
+    fn ctx() -> crate::Ctx {
+        crate::Ctx {
+            out: Out::default(),
+            paths: ca_core::paths::Paths::from_env(),
+            opened: crate::gate::Opened::default(),
+            child_env: Vec::new(),
+            not_ported: false,
+            audit: None,
+        }
+    }
+
+    fn run(spec: &CommandSpec, args: &[&str]) -> Result<Parsed, u8> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        parse(spec, &args, &mut ctx()).map_err(|Stop::Exit(c)| c)
+    }
+
+    #[test]
+    fn flags_defaults_and_flag_equals_value() {
+        let p = run(&SPEC, &["--name", "web-01", "--port=2222", "--note", "a b"]).expect("parses");
+        assert_eq!(p.get("NAME"), "web-01");
+        assert_eq!(p.get("PORT"), "2222");
+        assert_eq!(p.get("NOTE"), "a b");
+        assert_eq!(p.get("FORCE"), "false");
+        // a flag that is not given keeps its default
+        assert_eq!(
+            run(&SPEC, &["--name", "x"]).expect("parses").get("PORT"),
+            "22"
+        );
+    }
+
+    #[test]
+    fn a_positional_fills_the_variable_of_its_flag() {
+        let p = run(&SPEC, &["web-02", "--force"]).expect("parses");
+        assert_eq!(p.get("NAME"), "web-02");
+        assert_eq!(p.get("FORCE"), "true");
+    }
+
+    #[test]
+    fn a_list_flag_collects_every_value() {
+        let p = run(
+            &SPEC,
+            &[
+                "--name",
+                "x",
+                "--san",
+                "a.test",
+                "--san",
+                "10.0.0.1",
+                "--san=b.test",
+            ],
+        )
+        .expect("parses");
+        assert_eq!(p.list("SANS"), ["a.test", "10.0.0.1", "b.test"]);
+    }
+
+    #[test]
+    fn global_flags_are_recognised_anywhere() {
+        let mut c = ctx();
+        let args: Vec<String> = ["--dry-run", "--name", "x", "-y", "--quiet", "--json"]
+            .iter()
+            .map(|a| (*a).to_owned())
+            .collect();
+        let p = parse(&SPEC, &args, &mut c).expect("parses");
+        assert!(p.dry_run && p.yes && c.out.quiet && c.out.json);
+    }
+
+    #[test]
+    fn a_command_that_cannot_dry_run_refuses_the_flag() {
+        assert_eq!(
+            run(&NO_DRY_RUN, &["--name", "x", "--dry-run"]).err(),
+            Some(exit::USAGE)
+        );
+        assert!(run(&SPEC, &["--name", "x", "--dry-run"]).is_ok());
+    }
+
+    #[test]
+    fn a_bad_command_line_is_a_usage_error() {
+        for args in [
+            vec!["--port", "22"],               // --name is required
+            vec!["--name", "x", "--nope"],      // unknown flag
+            vec!["--name", "x", "-z"],          // unknown short flag
+            vec!["--name"],                     // a flag without its value
+            vec!["--name", "x", "--force=yes"], // a bool flag with a value
+            vec!["a", "b"],                     // one positional too many
+            vec!["--name", "x", "--", "extra"], // something after --
+            vec!["--name", "x", "--port", "0"], // not a port
+            vec!["--name", "x", "--port", "70000"],
+            vec!["--name", "x", "--port", "22; id"],
+            vec!["--name", "a;b"], // not a name: shell syntax in it
+            vec!["--name", "$(id)"],
+            vec!["--name", "`id`"],
+            vec!["--name", "-x"],
+            vec!["--name", "a b"],
+            vec!["--name", "a/b"],
+        ] {
+            assert_eq!(
+                run(&SPEC, &args).err(),
+                Some(exit::USAGE),
+                "{args:?} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn help_lists_the_flags_and_exits_zero() {
+        assert_eq!(run(&SPEC, &["--help"]).err(), Some(exit::OK));
+        assert_eq!(run(&SPEC, &["-h"]).err(), Some(exit::OK));
+        let text = help(&SPEC, &ctx());
+        for want in [
+            "--name",
+            "--port",
+            "--san",
+            "--force",
+            "--dry-run",
+            "(required)",
+        ] {
+            assert!(text.contains(want), "{want} is not in:\n{text}");
+        }
+    }
+
     #[test]
     fn byte_padding_matches_bash_printf() {
         assert_eq!(pad_bytes("--san <list…>", 34).len(), 34);

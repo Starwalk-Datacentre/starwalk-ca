@@ -751,6 +751,201 @@ mod tests {
         assert!(profile_check(&file("san_patterns = 10.0.0.0/33")).is_err());
     }
 
+    use crate::testutil::Dir;
+
+    #[test]
+    fn every_shipped_template_and_profile_parses() {
+        let d = Dir::new("tpl-shipped");
+        let t = Templates::new(&d.paths());
+        let services = t.names("services");
+        assert!(!services.is_empty());
+        for n in &services {
+            assert!(
+                t.service(n).is_ok(),
+                "service template {n}: {:?}",
+                t.service(n)
+            );
+        }
+        let profiles = t.names("profiles");
+        assert!(!profiles.is_empty());
+        for n in &profiles {
+            assert!(t.profile(n).is_ok(), "profile {n}: {:?}", t.profile(n));
+        }
+        let nginx = t.service("nginx").expect("nginx");
+        assert_eq!(nginx["validate"], json!("nginx -t -q"));
+        assert_eq!(nginx["reload"], json!("systemctl reload nginx"));
+        assert_eq!(nginx["format"], json!("separate"));
+        let default = t.profile("default").expect("default");
+        assert_eq!(default["lifetime_s"], json!(604_800));
+        assert_eq!(default["renew_before_s"], json!(201_600));
+    }
+
+    #[test]
+    fn the_service_parser_rejects_shell_syntax_unknown_keys_and_malformed_lines() {
+        let keys = SERVICE_KEYS;
+        for (text, want) in [
+            ("reload = systemctl reload x; rm -rf /", "unsafe"),
+            ("reload = $(id)", "unsafe"),
+            ("reload = `id`", "unsafe"),
+            ("reload = a > /etc/passwd", "unsafe"),
+            ("reload = a | b", "unsafe"),
+            ("reload = a & b", "unsafe"),
+            ("reload = \"quoted\"", "unsafe"),
+            ("reload = a\\b", "unsafe"),
+            ("execute = id", "unknown key"),
+            ("RELOAD = x", "expected 'key = value'"),
+            ("just words", ":1:"),
+            ("reload", "expected 'key = value'"),
+            ("= x", "expected 'key = value'"),
+        ] {
+            let e = conf_json(&file(text), keys).expect_err(text);
+            assert!(e.contains(want), "{text}: {e}");
+        }
+        // the line number is the line of the fault
+        let e = conf_json(&file("reload = ok\n\nvalidate = a; b\n"), keys).expect_err("bad");
+        assert!(e.contains(":3:"), "{e}");
+        let ok = conf_json(
+            &file("# comment\n\nreload = systemctl reload x   \nvalidate =\n"),
+            keys,
+        )
+        .expect("parses");
+        assert_eq!(
+            crate::json::compact(&Value::Object(ok)),
+            r#"{"reload":"systemctl reload x","validate":""}"#
+        );
+    }
+
+    #[test]
+    fn a_service_template_with_a_bad_format_or_mode_is_refused() {
+        let d = Dir::new("tpl-service");
+        let paths = d.paths();
+        let dir = paths.template_dir.join("services");
+        std::fs::create_dir_all(&dir).ok();
+        let t = Templates::new(&paths);
+        for (text, want) in [
+            ("format = tar", "format"),
+            ("key_mode = 0900", "octal"),
+            ("cert_mode = rw-r--r--", "octal"),
+        ] {
+            std::fs::write(dir.join("bad.conf"), text).ok();
+            let e = t.service("bad").expect_err(text);
+            assert!(e.contains(want), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_profile_with_an_unknown_key_type_or_a_bad_renew_window_is_refused() {
+        let e = profile_check(&file("lifetime = 24h\nrenew_before = 2d\n")).expect_err("order");
+        assert!(e.contains("shorter"), "{e}");
+        let e = profile_check(&file("key_type = dsa-1024\n")).expect_err("key type");
+        assert!(e.contains("key_type"), "{e}");
+        let e = profile_check(&file("lifetime = 7w\n")).expect_err("duration");
+        assert!(e.contains("lifetime"), "{e}");
+    }
+
+    #[test]
+    fn a_profile_survives_being_written_and_read_back() {
+        let v = json!({"description": "14-day certs", "lifetime": "14d", "renew_before": "48h",
+                       "key_type": "ec-p384", "eku": "server", "san_patterns": "app.test, 10.0.0.0/8"});
+        let text = profile_file_text("mine", &v);
+        let j = profile_check_text("/t/mine.conf", &text).expect("valid");
+        assert_eq!(j["lifetime"], json!("14d"));
+        assert_eq!(j["renew_before"], json!("48h"));
+        assert_eq!(j["key_type"], json!("ec-p384"));
+        assert_eq!(j["eku"], json!("server"));
+        assert_eq!(j["lifetime_s"], json!(1_209_600));
+        assert_eq!(j["renew_before_s"], json!(172_800));
+        assert_eq!(j["san_patterns"], json!(["app.test", "10.0.0.0/8"]));
+        // nothing to say about the description or the patterns: no lines for them
+        let bare =
+            json!({"lifetime": "7d", "renew_before": "56h", "key_type": "ec-p256", "eku": "auto"});
+        let j =
+            profile_check_text("/t/bare.conf", &profile_file_text("bare", &bare)).expect("valid");
+        assert_eq!(j["san_patterns"], json!([]));
+        // a broken one does not get past the check
+        let broken =
+            json!({"lifetime": "7d", "renew_before": "10d", "key_type": "ec-p256", "eku": "auto"});
+        let e = profile_check_text("/t/x.conf", &profile_file_text("x", &broken)).expect_err("bad");
+        assert!(e.contains("shorter"), "{e}");
+        let bad_san = json!({"lifetime": "24h", "renew_before": "8h", "key_type": "ec-p256",
+                             "eku": "auto", "san_patterns": "not a name!"});
+        let e =
+            profile_check_text("/t/y.conf", &profile_file_text("y", &bad_san)).expect_err("bad");
+        assert!(e.contains("san_patterns"), "{e}");
+    }
+
+    #[test]
+    fn a_local_override_wins_and_a_name_cannot_leave_the_directory() {
+        let d = Dir::new("tpl-override");
+        let paths = d.paths();
+        let dir = paths.template_dir.join("services");
+        std::fs::create_dir_all(&dir).ok();
+        let t = Templates::new(&paths);
+        let shipped = t.find("services", "nginx").expect("shipped nginx");
+        assert!(!shipped.is_override);
+        std::fs::write(
+            dir.join("nginx.conf"),
+            "reload = systemctl restart nginx\nvalidate = nginx -t\n",
+        )
+        .ok();
+        let f = t.find("services", "nginx").expect("override");
+        assert!(f.is_override);
+        assert_eq!(
+            t.service("nginx").expect("parses")["reload"],
+            json!("systemctl restart nginx")
+        );
+        for bad in [
+            "../../etc/passwd",
+            "../nginx",
+            "..",
+            ".",
+            "/etc/passwd",
+            "a/b/c",
+            "nginx/",
+            "",
+            "-x",
+            ".hidden",
+            "ng inx",
+            "nginx\n",
+        ] {
+            assert!(t.find("services", bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rendering_fills_placeholders_and_refuses_unsafe_or_missing_values() {
+        let f = file("listen {{port}};\nserver_name {{name}};\n");
+        assert_eq!(
+            render(&f, &json!({"port": "8443", "name": "app.test"})).expect("renders"),
+            "listen 8443;\nserver_name app.test;"
+        );
+        let e = render(&f, &json!({"port": "8443"})).expect_err("name is missing");
+        assert!(e.contains("name"), "{e}");
+        for evil in [
+            "8443; include /etc/shadow",
+            "a\nb",
+            "$(id)",
+            "`id`",
+            "a b",
+            "x{{y}}",
+            "a\"b",
+            "a'b",
+            "a\\b",
+            "a|b",
+            "a>b",
+        ] {
+            let e = render(&f, &json!({"port": evil, "name": "x"})).expect_err(evil);
+            assert!(e.contains("unsafe"), "{evil:?}: {e}");
+        }
+        // an unsafe value anywhere in the data is refused, even if the template never uses it
+        let e = render(
+            &f,
+            &json!({"port": "1", "name": "x", "extra": ["ok", {"k": "no way"}]}),
+        )
+        .expect_err("nested");
+        assert!(e.contains("unsafe"), "{e}");
+    }
+
     #[test]
     fn patterns() {
         for ok in [
