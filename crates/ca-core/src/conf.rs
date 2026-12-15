@@ -363,6 +363,122 @@ mod tests {
         assert_eq!(lines("").count(), 0);
     }
 
+    use crate::testutil::Dir;
+    use std::cell::RefCell;
+
+    /// Load `ca.conf` made of `text` (and `ca.local.conf` of `local`, if given), as `ca` does,
+    /// from nothing but the files. Returns the result and the warnings.
+    fn load(text: Option<&str>, local: Option<&str>) -> (Result<Config, Fail>, Vec<String>, Dir) {
+        let d = Dir::new("conf");
+        let paths = d.paths();
+        if let Some(t) = text {
+            std::fs::write(&paths.conf, t).ok();
+        }
+        if let Some(t) = local {
+            std::fs::write(&paths.local_conf, t).ok();
+        }
+        let warned = RefCell::new(Vec::new());
+        let r = Config::load_over(
+            &paths,
+            &|m| warned.borrow_mut().push(m.to_owned()),
+            Config::default(),
+        );
+        (r, warned.into_inner(), d)
+    }
+
+    #[test]
+    fn quoted_and_bare_values_load() {
+        let (r, warned, _d) = load(
+            Some(
+                "CA_NAME=\"Starwalk Test CA\"\nCA_CERT=/root/ca.crt\n# comment\n\nREMOTE_CERT_DIR=\"/etc/certs\"\n",
+            ),
+            None,
+        );
+        let c = r.expect("loads");
+        assert_eq!(c.get("CA_NAME"), "Starwalk Test CA");
+        assert_eq!(c.get("CA_CERT"), "/root/ca.crt");
+        assert_eq!(c.get("REMOTE_CERT_DIR"), "/etc/certs");
+        assert!(warned.is_empty(), "{warned:?}");
+    }
+
+    #[test]
+    fn ca_chain_falls_back_to_ca_cert() {
+        // installs before v0.1.1 never wrote CA_CHAIN
+        let (r, _, _d) = load(Some("CA_CERT=\"/root/ca.crt\"\n"), None);
+        assert_eq!(r.expect("loads").get("CA_CHAIN"), "/root/ca.crt");
+        let (r, _, _d) = load(Some("CA_CERT=\"/a\"\nCA_CHAIN=\"/b\"\n"), None);
+        assert_eq!(r.expect("loads").get("CA_CHAIN"), "/b");
+    }
+
+    #[test]
+    fn shell_in_a_config_is_refused_not_run() {
+        let d = Dir::new("conf-shell");
+        let pwned = d.0.join("pwned");
+        for text in [
+            format!("CA_NAME=\"$(touch {})\"\n", pwned.display()),
+            format!("CA_NAME=`touch {}`\n", pwned.display()),
+            format!("touch {}\n", pwned.display()),
+            format!("CA_NAME=x; touch {}\n", pwned.display()),
+            format!("CA_NAME=\"x\" && touch {}\n", pwned.display()),
+            "export CA_NAME=x\n".to_owned(),
+            "CA_NAME=${HOME}\n".to_owned(),
+        ] {
+            let (r, _, _d2) = load(Some(&text), None);
+            let e = r.expect_err(&text);
+            assert_eq!(e.code, exit::PRECOND, "{text}");
+            assert!(e.msg.contains(":1:"), "{}", e.msg);
+        }
+        assert!(!pwned.exists());
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_with_a_warning() {
+        let before = std::env::var("PATH").ok();
+        let (r, warned, _d) = load(Some("PATH=\"/evil\"\nCA_CERT=\"/c\"\n"), None);
+        let c = r.expect("loads");
+        assert_eq!(c.get("PATH"), "", "an unknown key is not stored");
+        assert_eq!(c.get("CA_CERT"), "/c");
+        assert!(
+            warned.iter().any(|w| w.contains("unknown key 'PATH'")),
+            "{warned:?}"
+        );
+        assert_eq!(std::env::var("PATH").ok(), before);
+    }
+
+    #[test]
+    fn a_missing_config_is_a_precondition_failure() {
+        let (r, _, _d) = load(None, None);
+        let e = r.expect_err("no ca.conf");
+        assert_eq!(e.code, exit::PRECOND);
+        assert!(e.msg.contains("CA config not found"), "{}", e.msg);
+    }
+
+    #[test]
+    fn the_local_file_wins_and_is_just_as_strict() {
+        let (r, _, _d) = load(
+            Some("CA_NAME=\"one\"\nCA_PORT=9000\n"),
+            Some("CA_NAME=\"two\"\n"),
+        );
+        let c = r.expect("loads");
+        assert_eq!(c.get("CA_NAME"), "two");
+        assert_eq!(c.get("CA_PORT"), "9000");
+        let (r, _, _d) = load(Some("CA_NAME=\"one\"\n"), Some("CA_NAME=\"$(id)\"\n"));
+        assert_eq!(r.expect_err("bad local file").code, exit::PRECOND);
+    }
+
+    #[test]
+    fn directories_have_defaults() {
+        let (r, _, d) = load(Some("CA_NAME=\"x\"\n"), None);
+        let c = r.expect("loads");
+        assert_eq!(c.get("REMOTE_CERT_DIR"), "/etc/certs");
+        assert!(
+            c.get("LOCAL_CERT_DIR").ends_with("/issued"),
+            "{}",
+            c.get("LOCAL_CERT_DIR")
+        );
+        drop(d);
+    }
+
     #[test]
     fn set_and_unset_like_awk() {
         let dir = std::env::temp_dir().join(format!("ca-conf-test-{}", std::process::id()));
