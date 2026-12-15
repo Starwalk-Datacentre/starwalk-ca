@@ -257,6 +257,31 @@ jobs:
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/backup-vs-bash.sh
           docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh
 
+  lab:
+    # the Docker lab (tests/lab, tests/integration/lab.bats): a control plane, four nodes (Debian x2,
+    # Rocky 9, Arch) and a standby, running the release tarball built above, with real nginx,
+    # real mTLS traffic, failover, rollback and HA takeover. It is the only end-to-end run of
+    # the whole product.
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starwalk-ca-x86_64-unknown-linux-musl
+          path: rust-bin
+      - name: test tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq
+      - name: build the release tarball
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          bash packaging/release-tarball.sh "$version" x86_64 rust-bin/ca dist
+      - name: bats (docker lab)
+        run: CA_LAB_TARBALL="$(ls "$PWD"/dist/starwalk-ca-*-x86_64.tar.gz)" bats tests/integration
+      - name: lab logs on failure
+        if: failure()
+        run: docker compose -f tests/lab/docker-compose.yml logs --no-color | tail -200
+
   install:
     # a release tarball (packaging/release-tarball.sh, the 2.0 layout) installed on bare
     # Debian and Rocky Linux: install.sh adds curl and nothing else, copies only what 2.0

@@ -1,19 +1,25 @@
 #!/usr/bin/env bats
-# Integration tests against the docker lab (tests/lab):
+# Integration tests against the docker lab (tests/lab). They run the real 2.0 release:
+# the tarball from packaging/release-tarball.sh is unpacked in each control plane and
+# installed with its own install.sh, and the nodes run the agent the control plane pushes.
 #   cp     172.30.0.10  real install.sh + ca init (FHS layout, 'ca' user)
 #   node1  172.30.0.11  outreach for route "web", outreach + app for route "loop"
 #   node2  172.30.0.12  app for route "web"
 #   cp2    172.30.0.13  a second control plane: the HA scenario at the end enrolls it as the standby
 #   node3  172.30.0.14  Rocky Linux 9      node4  172.30.0.15  Arch Linux
 #
-# Run:  bats tests/integration        (KEEP_LAB=1 leaves the containers up)
+# Run:  CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
+#       (KEEP_LAB=1 leaves the containers up; the tarball is made with packaging/release-tarball.sh)
 
 bats_require_minimum_version 1.5.0
 
 REPO_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
 LAB="$REPO_ROOT/tests/lab"
-VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"/\1/p' "$REPO_ROOT/lib/core.sh")"
-AGENT_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/node/AGENT_VERSION")"   # nodes run "<this>+<content hash>"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO_ROOT/Cargo.toml" | head -1)"
+CA_LAB_TARBALL="$(readlink -f "${CA_LAB_TARBALL:?set CA_LAB_TARBALL to a 2.0 release tarball (packaging/release-tarball.sh)}")"
+export CA_LAB_DIST="$(dirname "$CA_LAB_TARBALL")"        # mounted at /dist in every container
+TARBALL_NAME="$(basename "$CA_LAB_TARBALL")"
+AGENT_VERSION="$VERSION"   # the 2.0 agent is versioned with the release; nodes run "<this>+<content hash>"
 
 dc() { docker compose -f "$LAB/docker-compose.yml" "$@"; }
 on() { local svc="$1"; shift; dc exec -T "$svc" bash -c "$*"; }
@@ -44,8 +50,13 @@ make_legacy() {
     && echo "cert ALL=(ALL) NOPASSWD: /usr/bin/systemctl reload nginx" > /etc/sudoers.d/cert-nginx \
     && echo "cert ALL=(ALL) NOPASSWD: /usr/bin/tee, /usr/bin/chmod, /usr/bin/systemctl, /usr/bin/rm, /usr/bin/bash" > /etc/sudoers.d/cert-ssh-mgmt \
     && chmod 440 /etc/sudoers.d/cert-nginx /etc/sudoers.d/cert-ssh-mgmt'
-  on cp "jq '(.nodes[] | select(.name == \"$1\")) |= del(.agent)' /var/lib/ca/registry.json > /tmp/r \
-    && install -o ca -g ca -m 600 /tmp/r /var/lib/ca/registry.json"
+  on cp 'cat /var/lib/ca/registry.json' | jq "(.nodes[] | select(.name == \"$1\")) |= del(.agent)" > "$BATS_TEST_TMPDIR/registry.json"
+  on cp 'cat > /tmp/r && install -o ca -g ca -m 600 /tmp/r /var/lib/ca/registry.json' < "$BATS_TEST_TMPDIR/registry.json"
+}
+
+# install_release <svc> — unpack the release tarball and run its own install.sh, as a user does
+install_release() {
+  on "$1" "rm -rf /root/rel && mkdir -p /root/rel && tar -xzf /dist/$TARBALL_NAME -C /root/rel && bash /root/rel/starwalk-ca-*/install.sh --yes"
 }
 
 serial_via_outreach() { on cp 'curl -s --max-time 5 http://172.30.0.11:8080/' | sed -n 's/.*serial=\([0-9A-F]*\).*/\1/p'; }
@@ -55,13 +66,13 @@ setup_file() {
   dc up -d --build >&3 2>&1
   sleep 2
 
-  # Real installer (software only), then ca init; secrets generated in the container
-  on cp 'cd /src && bash install.sh \
-         && umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.capass \
+  # Real installer from the release tarball, then ca init; secrets generated in the container
+  install_release cp > "$BATS_FILE_TMPDIR/install.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install.log" >&3; return 1; }
+  on cp 'umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.capass \
          && head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n" > /root/.bpass \
          && printf "# answers for ca init\nname = \"Lab CA\"\ndns = ca.lab.test\npassphrase-file = /root/.capass\n" > /root/init.answers \
          && ca init --answers /root/init.answers --yes' \
-    > "$BATS_FILE_TMPDIR/install.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install.log" >&3; return 1; }
+    >> "$BATS_FILE_TMPDIR/install.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install.log" >&3; return 1; }
 
   # node1 pinned by fingerprint read out-of-band; node2 by trust-on-first-use
   local fp
@@ -145,7 +156,7 @@ nginx -t -q && nginx -s reload'
 
 @test "re-running install.sh leaves the CA untouched" {
   before="$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')"
-  run on cp 'cd /src && bash install.sh --no-deps'
+  run on cp 'bash /root/rel/starwalk-ca-*/install.sh --no-deps'
   [ "$status" -eq 0 ]; [[ "$output" == *"updated in place"* ]]
   [ "$(on cp 'sha256sum /var/lib/ca/keys/root_ca_key.enc /var/lib/ca/pki/certs/root_ca.crt /etc/ca/ca.conf')" = "$before" ]
 }
@@ -374,7 +385,7 @@ nginx -t -q && nginx -s reload'
 }
 
 @test "upgrade: tampered checksum refused, verified tarball installed, rollback works" {
-  on cp 'rm -rf /tmp/rel && mkdir -p /tmp/rel && cp -a /src /tmp/rel/starwalk-ca-9.9.9 \
+  on cp 'rm -rf /tmp/rel && mkdir -p /tmp/rel && cp -a /root/rel/starwalk-ca-* /tmp/rel/starwalk-ca-9.9.9 \
          && sed -i "s/^CA_VERSION=.*/CA_VERSION=\"9.9.9\"/" /tmp/rel/starwalk-ca-9.9.9/lib/core.sh \
          && tar -C /tmp/rel -czf /tmp/rel/starwalk-ca-9.9.9.tar.gz starwalk-ca-9.9.9'
   sha="$(on cp 'sha256sum /tmp/rel/starwalk-ca-9.9.9.tar.gz' | awk '{print $1}')"
@@ -383,14 +394,20 @@ nginx -t -q && nginx -s reload'
   [ "$status" -ne 0 ]; [[ "$output" == *"Checksum mismatch"* ]]
   [ "$(cpca version)" = "ca v$VERSION" ]
 
+  # the relabelled release carries this same binary, so `ca version` stays put: the release
+  # directory and the symlinks show which release is installed
   run on cp "ca upgrade --file /tmp/rel/starwalk-ca-9.9.9.tar.gz --sha256 $sha --yes"
-  [ "$status" -eq 0 ]; [ "$(cpca version)" = "ca v9.9.9" ]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Upgraded $VERSION → 9.9.9"* ]]
+  [ "$(on cp 'readlink /opt/starwalk-ca/current')" = releases/9.9.9 ]
+  [ "$(on cp 'readlink /opt/starwalk-ca/previous')" = "releases/$VERSION" ]
   on cp 'ls /var/backups/starwalk-ca/pre-upgrade-*-to-9.9.9-*.tar >/dev/null'
   run cpca renew --route loop -q
   [ "$status" -eq 0 ]
 
   run on cp 'ca upgrade --rollback --yes'
-  [ "$status" -eq 0 ]; [ "$(cpca version)" = "ca v$VERSION" ]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Rolled back to $VERSION"* ]]
+  [ "$(on cp 'readlink /opt/starwalk-ca/current')" = "releases/$VERSION" ]
+  [ "$(cpca version)" = "ca v$VERSION" ]
 }
 
 @test "rendered route snippets work as real nginx config on both ends" {
@@ -469,7 +486,7 @@ nginx -t -q && nginx -s reload'
 # These run last: taking over fences the first control plane, which must not be needed afterwards.
 
 @test "ha: a second control plane is enrolled as the standby and holds a copy of the CA" {
-  on cp2 'cd /src && bash install.sh' > "$BATS_FILE_TMPDIR/install-cp2.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install-cp2.log" >&3; return 1; }
+  install_release cp2 > "$BATS_FILE_TMPDIR/install-cp2.log" 2>&1 || { cat "$BATS_FILE_TMPDIR/install-cp2.log" >&3; return 1; }
   # the bootstrap login: one root key, which only exists for the enrollment
   on cp 'rm -f /root/ha-bootstrap* && ssh-keygen -q -t ed25519 -N "" -C lab-bootstrap -f /root/ha-bootstrap'
   on cp 'cat /root/ha-bootstrap.pub' \
@@ -489,6 +506,8 @@ nginx -t -q && nginx -s reload'
   # the HA link's own key stays on the primary; the standby's door is a forced command
   on cp2 'test ! -e /var/lib/ca/keys/ha_ed25519'
   [ "$(on cp2 'stat -c %a /var/lib/ca/keys')" = 700 ]
+  # what root received belongs to the ca user, or a promoted standby could not read the CA key
+  [ "$(on cp2 'find /var/lib/ca -not -user ca | wc -l')" -eq 0 ]
   [ "$(on cp2 "grep -c '^command=\"/usr/bin/ca ha recv\",restrict ssh-ed25519 .* ca-ha-primary\$' /root/.ssh/authorized_keys")" = 1 ]
 }
 
@@ -498,9 +517,9 @@ nginx -t -q && nginx -s reload'
   run dc exec -T cp2 ca renew --due
   [ "$status" -eq 0 ]; [[ "$output" == *"renewals are the primary's job"* ]]
   cpca cert add hatest --node node2 --service nginx --type server --san hatest.lab -q
-  [ "$(on cp2 'jq -r "[.certs[].id] | index(\"hatest\") != null" /var/lib/ca/registry.json')" = true ]
+  [ "$(on cp2 'cat /var/lib/ca/registry.json' | jq -r '[.certs[].id] | index("hatest") != null')" = true ]
   cpca cert rm hatest --yes -q
-  [ "$(on cp2 'jq -r "[.certs[].id] | index(\"hatest\") != null" /var/lib/ca/registry.json')" = false ]
+  [ "$(on cp2 'cat /var/lib/ca/registry.json' | jq -r '[.certs[].id] | index("hatest") != null')" = false ]
   run cpca ha status --live
   [ "$status" -eq 0 ]; [[ "$output" == *"answers"* && "$output" == *"role standby"* ]]
   run cpca doctor
