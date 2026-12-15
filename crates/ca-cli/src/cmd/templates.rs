@@ -1,9 +1,10 @@
 //! `ca template ls|show`, `ca profile ls|show` (commands/template.sh, profile.sh).
 
 use ca_core::json::{self, Value, get, json, tostring};
-use ca_core::table::{column, header};
+use ca_core::render::{Cell, Column, Table, Tone};
 use ca_core::{Fail, exit};
 
+use super::view::Listing;
 use super::{print_json, templates};
 use crate::Ctx;
 use crate::spec::{self, CommandSpec, Parsed};
@@ -24,7 +25,8 @@ fn description(text: &str) -> String {
 }
 
 /// `template_ls`
-pub(super) fn template_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
+pub(super) fn template_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
     let tpl = templates(ctx);
     let mut items = Vec::new();
     for kind in ["services", "profiles", "snippets"] {
@@ -48,25 +50,40 @@ pub(super) fn template_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
         print_json(ctx, &Value::Array(items));
         return Ok(exit::OK);
     }
-    let mut rows = vec![header("KIND\tNAME\tDESCRIPTION")];
+    let mut t = Table::new(vec![
+        Column::new("KIND", 4).keep(),
+        Column::new("NAME", 10).keep(),
+        Column::new("SOURCE", 3),
+        Column::new("DESCRIPTION", 5).shrink(),
+    ]);
+    let mut local = false;
     for i in &items {
-        let star = if json::truthy(get(i, "override")) {
-            " *"
-        } else {
-            ""
-        };
-        rows.push(vec![
-            json::tsv(&i["kind"]),
-            json::tsv_str(&format!("{}{star}", tostring(&i["name"]))),
-            json::tsv(&i["description"]),
+        let is_local = json::truthy(get(i, "override"));
+        local |= is_local;
+        t.row(vec![
+            tostring(&i["kind"]).into(),
+            tostring(&i["name"]).into(),
+            if is_local {
+                Cell::toned("local", Tone::Attention)
+            } else {
+                Cell::toned("shipped", Tone::Secondary)
+            },
+            match tostring(&i["description"]) {
+                d if d.is_empty() || d == "null" => Cell::none(),
+                d => Cell::plain(d),
+            },
         ]);
     }
-    ctx.out.data(&column(&rows));
-    ctx.out.say("");
-    ctx.out.say(&format!(
-        "  * = local override in {}",
-        ctx.paths.template_dir.display()
-    ));
+    listing.print(ctx, &t, 1);
+    if local {
+        listing.note(
+            ctx,
+            &format!(
+                "local overrides are in {}",
+                ctx.paths.template_dir.display()
+            ),
+        );
+    }
     Ok(exit::OK)
 }
 
@@ -135,7 +152,8 @@ fn entries(j: &Value, skip: &[&str]) -> String {
 }
 
 /// `profile_ls`
-pub(super) fn profile_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
+pub(super) fn profile_ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
     let tpl = templates(ctx);
     let mut items = Vec::new();
     for name in tpl.names("profiles") {
@@ -152,35 +170,51 @@ pub(super) fn profile_ls(ctx: &mut Ctx) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
     if items.is_empty() {
-        ctx.out.say("  No cert profiles found");
+        listing.empty(ctx, "No cert profiles found");
         return Ok(exit::OK);
     }
-    let mut rows = vec![header(
-        "NAME\tLIFETIME\tRENEW-BEFORE\tKEY\tEKU\tDESCRIPTION",
-    )];
+    let mut t = Table::new(vec![
+        Column::new("NAME", 10).keep(),
+        Column::new("LIFETIME", 8),
+        Column::new("RENEW BEFORE", 7),
+        Column::new("KEY", 5),
+        Column::new("EKU", 4),
+        Column::new("SOURCE", 3),
+        Column::new("DESCRIPTION", 2).shrink(),
+    ]);
+    let mut local = false;
     for i in &items {
-        let star = if json::truthy(get(i, "override")) {
-            " *"
-        } else {
-            ""
-        };
+        let is_local = json::truthy(get(i, "override"));
+        local |= is_local;
         let null = Value::Null;
-        let f = |k: &str| json::tsv(get(i, k).unwrap_or(&null));
-        rows.push(vec![
-            json::tsv_str(&format!("{}{star}", tostring(&i["name"]))),
-            f("lifetime"),
-            f("renew_before"),
-            f("key_type"),
-            f("eku"),
-            json::tsv_str(&json::get_or(i, "description", "-")),
+        let f = |k: &str| tostring(get(i, k).unwrap_or(&null));
+        t.row(vec![
+            f("name").into(),
+            f("lifetime").into(),
+            f("renew_before").into(),
+            f("key_type").into(),
+            f("eku").into(),
+            if is_local {
+                Cell::toned("local", Tone::Attention)
+            } else {
+                Cell::toned("shipped", Tone::Secondary)
+            },
+            match json::get_or(i, "description", "") {
+                d if d.is_empty() => Cell::none(),
+                d => Cell::plain(d),
+            },
         ]);
     }
-    ctx.out.data(&column(&rows));
-    ctx.out.say("");
-    ctx.out.say(&format!(
-        "  * = local override in {} (upgrades never touch it)",
-        ctx.paths.template_dir.display()
-    ));
+    listing.print(ctx, &t, 0);
+    if local {
+        listing.note(
+            ctx,
+            &format!(
+                "local overrides are in {} (upgrades never touch them)",
+                ctx.paths.template_dir.display()
+            ),
+        );
+    }
     Ok(exit::OK)
 }
 
