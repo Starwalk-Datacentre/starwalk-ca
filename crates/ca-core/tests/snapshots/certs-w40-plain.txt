@@ -1,0 +1,7 @@
+CERT                           STATUS
+db-replica-eu-…ternal.example  expired
+api-internal-2                 failing
+api-internal-1                 expiring
+web-outreach                   renew due
+web-app                        ok
+old-batch-job                  disabled

@@ -1,0 +1,7 @@
+␛[1mCERT␛[0m                                    ␛[1mSTATUS␛[0m     ␛[1mEXPIRES␛[0m
+db-replica-eu-west-02.internal.example  ␛[31mexpired␛[0m    5h ago
+api-internal-2                          ␛[31mfailing␛[0m    in 30h
+api-internal-1                          ␛[33mexpiring␛[0m   in 8h
+web-outreach                            ␛[33mrenew due␛[0m  in 40h
+web-app                                 ␛[32mok␛[0m         in 6d
+old-batch-job                           ␛[2mdisabled␛[0m   ␛[2m-␛[0m

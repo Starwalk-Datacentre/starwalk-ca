@@ -13,6 +13,7 @@ pub mod json;
 pub mod out;
 pub mod paths;
 pub mod registry;
+pub mod render;
 pub mod secret;
 pub mod state;
 pub mod store;
