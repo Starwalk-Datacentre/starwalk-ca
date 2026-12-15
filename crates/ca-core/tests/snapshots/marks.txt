@@ -1,0 +1,21 @@
+utf-8, colour
+  ␛[32m✓␛[0m CA created
+  ␛[33m!␛[0m the passphrase is kept in a plain file
+  ␛[31m✗␛[0m no route named web
+  ␛[2m●␛[0m renewing 3 certs
+  ␛[1mtitle␛[0m  ␛[2mdim␛[0m  ␛[32mgood␛[0m  ␛[31mbroken␛[0m
+
+utf-8
+  ✓ CA created
+  ! the passphrase is kept in a plain file
+  ✗ no route named web
+  ● renewing 3 certs
+  title  dim  good  broken
+
+ascii
+  + CA created
+  ! the passphrase is kept in a plain file
+  x no route named web
+  * renewing 3 certs
+  title  dim  good  broken
+

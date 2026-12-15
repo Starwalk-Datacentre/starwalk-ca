@@ -3,9 +3,10 @@
 //!   mode so the one JSON document on stdout can never be corrupted;
 //! - warnings and errors always go to stderr;
 //! - colours only when stdout is a terminal, `NO_COLOR` is unset and the
-//!   output is not JSON, unless `--no-color` says never.
+//!   output is not JSON, unless `--no-color` says never (`CLICOLOR_FORCE=1`
+//!   forces them on); see `render::Style`, which decides.
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 /// `--no-color` (never) or automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +51,9 @@ impl Default for Out {
 impl Out {
     /// Decide on colours again (after the flags are parsed: `core_init_colors`).
     pub fn init_colors(&mut self) {
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        self.colors = match self.color {
-            ColorMode::Never => false,
-            ColorMode::Auto => std::io::stdout().is_terminal() && !no_color && !self.json,
-        };
+        // the same rules as everything else that draws (render.rs, docs/output.md): a terminal,
+        // not `NO_COLOR`, not `--no-color`, not `--json`; `CLICOLOR_FORCE=1` colours a pipe
+        self.colors = crate::render::Style::detect(self.color, self.json).color;
     }
 
     /// The same settings, printing nothing.

@@ -1,0 +1,7 @@
+CERT                                    NODE         STATUS     EXPIRES
+db-replica-eu-west-02.internal.example  db-03        expired    5h ago
+api-internal-2                          app-01       failing    in 30h
+api-internal-1                          app-01       expiring   in 8h
+web-outreach                            outreach-01  renew due  in 40h
+web-app                                 app-02       ok         in 6d
+old-batch-job                           app-03       disabled   -

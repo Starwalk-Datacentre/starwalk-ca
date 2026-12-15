@@ -1,0 +1,6 @@
+db-replica-eu-west-02.internal.example  db-03        postgres  expired    5h ago  7d ago  server  default     -
+api-internal-2                          app-01       nginx     failing    in 30h  2h ago  both    mtls-short  -
+api-internal-1                          app-01       nginx     expiring   in 8h   6d ago  server  default     -
+web-outreach                            outreach-01  nginx     renew due  in 40h  5d ago  client  default     web/outreach
+web-app                                 app-02       haproxy   ok         in 6d   1h ago  server  default     web/app
+old-batch-job                           app-03       generic   disabled   -       -       client  default     -

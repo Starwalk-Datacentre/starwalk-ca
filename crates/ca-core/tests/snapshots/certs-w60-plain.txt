@@ -1,0 +1,7 @@
+CERT                                    STATUS     EXPIRES
+db-replica-eu-west-02.internal.example  expired    5h ago
+api-internal-2                          failing    in 30h
+api-internal-1                          expiring   in 8h
+web-outreach                            renew due  in 40h
+web-app                                 ok         in 6d
+old-batch-job                           disabled   -
