@@ -149,7 +149,7 @@ jobs:
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: test tools
-        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh fish
       - name: test build (feature test-backend) and the agent
         run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
       - name: every suite

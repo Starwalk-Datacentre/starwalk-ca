@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Shell completion: the generated files match the CLI, and bash completes what it should.
+# Shell completion: the generated files match the CLI, and bash, zsh and fish complete what they should.
 
 load helpers
 
@@ -19,20 +19,28 @@ tab() {
   _ca
   printf '%s\n' "${COMPREPLY[@]}"
 }
+lacks() { local w; for w in "$@"; do if grep -qx -- "$w" <<< "$out"; then echo "unexpected: $w" >&2; return 1; fi; done; }
 offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "missing: $w (got: $(tr '\n' ' ' <<< "$out"))" >&2; return 1; }; done; }
 
 @test "ca completion prints the scripts, and refuses other shells" {
   run "$CA" completion bash;  [ "$status" -eq 0 ]; [[ "$output" == "# bash completion for ca"* ]]
   run "$CA" completion zsh;   [ "$status" -eq 0 ]; [[ "$output" == "#compdef ca"* ]]
-  run "$CA" completion fish;  [ "$status" -eq 64 ]
+  run "$CA" completion fish;  [ "$status" -eq 0 ]; [[ "$output" == "# fish completion for ca"* ]]
+  run "$CA" completion tcsh;  [ "$status" -eq 64 ]; [[ "$output" == *"bash, zsh and fish"* ]]
   run "$CA" completion;       [ "$status" -eq 64 ]
 }
 
-@test "bash scripts parse, zsh script parses" {
+@test "bash scripts parse, zsh script parses, fish script parses" {
   bash -n "$BATS_TEST_TMPDIR/ca.bash"
-  command -v zsh >/dev/null || skip "zsh is not installed"
-  "$CA" completion zsh > "$BATS_TEST_TMPDIR/_ca"
-  zsh -n "$BATS_TEST_TMPDIR/_ca"
+  if command -v zsh >/dev/null; then
+    "$CA" completion zsh > "$BATS_TEST_TMPDIR/_ca"
+    zsh -n "$BATS_TEST_TMPDIR/_ca"
+  fi
+  command -v fish >/dev/null || command -v zsh >/dev/null || skip "neither zsh nor fish is installed"
+  if command -v fish >/dev/null; then
+    "$CA" completion fish > "$BATS_TEST_TMPDIR/ca.fish"
+    fish -n "$BATS_TEST_TMPDIR/ca.fish"
+  fi
 }
 
 @test "commands, verbs and flags" {
@@ -88,4 +96,55 @@ offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "mis
   z "ca route member " "rm"
   z "ca ha standby add --h" "--host-key-fp"
   z "ca renew --n" "--node"
+  "$CA" cert add web --node app-01 --service nginx --type server --san web.test -q
+  z "ca cert show " "web"                # names, from the registry
+  z "ca node show " "app-01"
+  # the list commands' output format (the flags may not be in an older build)
+  if "$CA" cert ls --help | grep -q -- '--output'; then
+    z "ca cert ls --o" "--output"
+    z "ca cert ls --no-h" "--no-headers"
+    z "ca cert ls -o " "wide"
+  fi
+}
+
+# fc <line> — what fish offers after typing <line> + Tab: the candidates, one per line
+fc() { fish -c "ca completion fish | source; complete -C '$1'" 2>/dev/null | cut -f1; }
+
+@test "fish: commands, verbs, nested verbs and flags in a real fish" {
+  command -v fish >/dev/null || skip "fish is not installed"
+  out="$(fc 'ca ')";                        offers node cert route renew uninstall completion
+  out="$(fc 'ca node ')";                   offers ls show add rm pin set bundle upgrade
+  out="$(fc 'ca route member ')";           offers add rm
+  out="$(fc 'ca ha standby ')";             offers add rm
+  out="$(fc 'ca ha standby add --h')";      offers --host-key-fp --help
+  out="$(fc 'ca renew --n')";               offers --node --no-color
+  out="$(fc 'ca node add --')";             offers --ip --port --user --pass-file --host-key-fp --yes --json
+  out="$(fc 'ca completion ')";             offers bash zsh fish
+  out="$(fc 'ca template show ')";          offers services profiles snippets
+  # nothing is offered where nothing applies, and a hidden command stays hidden
+  out="$(fc 'ca ha ')";                     lacks adopt
+  out="$(fc 'ca node ')";                   lacks frobnicate
+}
+
+@test "fish: names come from the registry, for the flag and for the word" {
+  command -v fish >/dev/null || skip "fish is not installed"
+  "$CA" cert add web --node app-01 --service nginx --type server --san web.test -q
+  out="$(fc 'ca node show ')";              offers outreach-01 app-01
+  out="$(fc 'ca node rm ')";                offers outreach-01 app-01
+  out="$(fc 'ca renew --node ')";           offers outreach-01 app-01
+  out="$(fc 'ca cert show ')";              offers web
+  out="$(fc 'ca renew --cert ')";           offers web
+  out="$(fc 'ca profile show ')";           offers default long
+  out="$(fc 'ca cert ls --service ')";      [ -z "$out" ]       # a service name is not one of ours to list
+  # a name does not follow a command that takes none
+  out="$(fc 'ca node ls ')";                lacks outreach-01
+}
+
+@test "fish: -o offers its formats, and ca backup's --output stays a file" {
+  command -v fish >/dev/null || skip "fish is not installed"
+  "$CA" cert ls --help | grep -q -- '--output' || skip "the list output flags are not in this build"
+  out="$(fc 'ca cert ls -o ')";             offers wide name
+  out="$(fc 'ca node ls --output ')";       offers wide name
+  out="$(fc 'ca cert ls --')";              offers --output --no-headers --node
+  out="$(fc 'ca backup --output ')";        lacks wide
 }

@@ -63,6 +63,8 @@ contents:
     file_info: { mode: 0755 }
   - src: ./completions/ca.bash
     dst: /usr/share/bash-completion/completions/ca
+  - src: ./completions/ca.fish
+    dst: /usr/share/fish/vendor_completions.d/ca.fish
   - src: ./completions/_ca
     dst: /usr/share/zsh/vendor-completions/_ca
     packager: deb
