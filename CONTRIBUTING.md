@@ -204,8 +204,10 @@ bash packaging/build-packages.sh starwalk-ca-<version>-x86_64.tar.gz dist/
 
 - One topic per PR; describe what changes for an operator.
 - Add a line to the top section of `CHANGELOG.md` for anything user-visible.
-- CI must be green: `rust` (format, lints, tests, supply chain, the compatibility suites, fuzzing)
-  and `ci` (shellcheck, unit, integration, package build).
+- CI must be green: `rust` (format, lints, tests, supply chain, shellcheck, the unit suites, the
+  Docker lab, the release tarball and the packages). Two more run only when they can matter:
+  `fuzz` (every night, and when the code the fuzz targets use changes) and `docker` (when
+  `packaging/docker` or a compose file changes).
 - Commit messages: a short summary line, then the why.
 - Signed commits are welcome, and required for maintainers.
 
