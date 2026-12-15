@@ -14,35 +14,35 @@ services:
   cp:
     build: ./cp
     hostname: cp
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.10 } }
 
   node1:
     build: ./node
     hostname: node1
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.11 } }
 
   node2:
     build: ./node
     hostname: node2
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.12 } }
 
   node3:
     build: { context: ./node, dockerfile: Dockerfile.rocky }
     hostname: node3
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.14 } }
 
   node4:
     build: { context: ./node, dockerfile: Dockerfile.arch }
     hostname: node4
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.15 } }
 
   cp2:
     build: ./cp2
     hostname: cp2
-    volumes: ["../..:/src:ro"]
+    volumes: ["../..:/src:ro", "${CA_LAB_DIST:-../../dist}:/dist:ro"]
     networks: { lab: { ipv4_address: 172.30.0.13 } }

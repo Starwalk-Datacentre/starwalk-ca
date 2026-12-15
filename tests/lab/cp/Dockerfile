@@ -1,7 +1,9 @@
-# Control plane: a bare Debian. install.sh pulls in its own dependencies,
-# which is part of what the integration tests check. cron provides /etc/cron.d.
+# Control plane: a bare Debian. The 2.0 release's install.sh adds what it needs itself (curl, and
+# nothing else: tests/rust/install-release.sh checks that on bare Debian and Rocky). The two
+# extras below are the tests' own tools, not the product's: an ssh client to attack the agent
+# from the control plane's side, and ssh-keygen for the HA bootstrap key. cron provides /etc/cron.d.
 FROM debian:trixie-slim
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-      ca-certificates cron curl hostname procps \
+      ca-certificates cron curl hostname procps openssh-client \
     && rm -rf /var/lib/apt/lists/*
 CMD ["sleep", "infinity"]
