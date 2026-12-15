@@ -188,6 +188,14 @@ the fakes: nodes running the real agent (`setup_fake_nodes`), a PKI (`make_pki`)
 so a new command or flag is completed as soon as it is in the table. The release tarball carries the
 two generated files under `completions/`.
 
+## Output
+
+What a person reads in a terminal (colours, symbols, tables, times, status words) is drawn by
+`crates/ca-core/src/render.rs` and described in [`docs/output.md`](docs/output.md). Do not format
+output by hand in a command. A change to how something looks shows up as a change to a file in
+`crates/ca-core/tests/snapshots/`; accept it on purpose with
+`UPDATE_SNAPSHOTS=1 cargo test -p ca-core --test render_snapshots`.
+
 ## Packages
 
 `packaging/build-packages.sh` builds the `.deb` and `.rpm` for one architecture from a release
