@@ -8,8 +8,9 @@ setup() {
   seed_nodes outreach-01 app-01
   mkdir -p "$BATS_TEST_TMPDIR/bin"; ln -s "$CA" "$BATS_TEST_TMPDIR/bin/ca"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
-  # shellcheck source=../../completions/ca.bash
-  source "$REPO_ROOT/completions/ca.bash"
+  "$CA" completion bash > "$BATS_TEST_TMPDIR/ca.bash"
+  # shellcheck source=/dev/null
+  source "$BATS_TEST_TMPDIR/ca.bash"
 }
 
 # tab <word>... — what pressing tab after these words offers (the last word may be partial; "" = none typed yet)
@@ -26,16 +27,17 @@ offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "mis
 }
 
 @test "ca completion prints the scripts, and refuses other shells" {
-  run "$CA" completion bash;  [ "$status" -eq 0 ]; [ "$output" = "$(cat "$REPO_ROOT/completions/ca.bash")" ]
-  run "$CA" completion zsh;   [ "$status" -eq 0 ]; [ "$output" = "$(cat "$REPO_ROOT/completions/_ca")" ]
+  run "$CA" completion bash;  [ "$status" -eq 0 ]; [[ "$output" == "# bash completion for ca"* ]]
+  run "$CA" completion zsh;   [ "$status" -eq 0 ]; [[ "$output" == "#compdef ca"* ]]
   run "$CA" completion fish;  [ "$status" -eq 64 ]
   run "$CA" completion;       [ "$status" -eq 64 ]
 }
 
 @test "bash scripts parse, zsh script parses" {
-  bash -n "$REPO_ROOT/completions/ca.bash"
+  bash -n "$BATS_TEST_TMPDIR/ca.bash"
   command -v zsh >/dev/null || skip "zsh is not installed"
-  zsh -n "$REPO_ROOT/completions/_ca"
+  "$CA" completion zsh > "$BATS_TEST_TMPDIR/_ca"
+  zsh -n "$BATS_TEST_TMPDIR/_ca"
 }
 
 @test "commands, verbs and flags" {
@@ -84,7 +86,7 @@ offers() { local w; for w in "$@"; do grep -qx -- "$w" <<< "$out" || { echo "mis
 
 @test "zsh: commands, verbs, nested verbs and flags in a real interactive zsh" {
   command -v zsh >/dev/null || skip "zsh is not installed"
-  mkdir -p "$BATS_TEST_TMPDIR/zfn"; cp "$REPO_ROOT/completions/_ca" "$BATS_TEST_TMPDIR/zfn/_ca"
+  mkdir -p "$BATS_TEST_TMPDIR/zfn"; "$CA" completion zsh > "$BATS_TEST_TMPDIR/zfn/_ca"
   z() { zsh "$REPO_ROOT/tests/unit/zsh-tab.zsh" "$BATS_TEST_TMPDIR/zfn" "$1" "$2"; }
   z "ca " "uninstall"
   z "ca node " "upgrade"

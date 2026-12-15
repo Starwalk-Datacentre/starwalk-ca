@@ -1,6 +1,5 @@
-//! Embeds the shipped templates (templates/ at the repository root) and the
-//! shell completion scripts, so the `ca` binary carries them and needs no files
-//! next to it.
+//! Embeds the shipped templates (templates/ at the repository root), so the `ca`
+//! binary carries them and needs no files next to it.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,9 +26,7 @@ fn collect(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("../..");
     let templates = root.join("templates");
-    let completions = root.join("completions");
     println!("cargo::rerun-if-changed={}", templates.display());
-    println!("cargo::rerun-if-changed={}", completions.display());
 
     let mut files = Vec::new();
     collect(&templates, &templates, &mut files)?;
@@ -44,14 +41,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     src.push_str("];\n\n");
-    for (name, file) in [("COMPLETION_BASH", "ca.bash"), ("COMPLETION_ZSH", "_ca")] {
-        let p = fs::canonicalize(completions.join(file))?;
-        writeln!(
-            src,
-            "pub static {name}: &str = include_str!({:?});",
-            p.display()
-        )?;
-    }
     fs::write(PathBuf::from(env::var("OUT_DIR")?).join("embedded.rs"), src)?;
     Ok(())
 }
