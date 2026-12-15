@@ -24,38 +24,9 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
 
 # ── agent release ──
 
-@test "the agent has its own version plus a hash of what it carries; an override changes it" {
-  load_libs
-  r1="$(agent_release)"
-  [[ "$r1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{8}$ ]]
-  [[ "$r1" == "$(cat "$REPO_ROOT/node/AGENT_VERSION")+"* ]]
-  [ "$(agent_release)" = "$r1" ]                                   # stable
-  mkdir -p "$CA_HOME/config/templates/services"
-  sed 's/^reload .*/reload = systemctl reload nginx/' "$REPO_ROOT/templates/services/nginx.conf" \
-    | sed 's/^description .*/description = nginx, ours/' > "$CA_HOME/config/templates/services/nginx.conf"
-  unset _AGENT_RELEASE
-  r2="$(agent_release)"
-  [ "$r2" != "$r1" ]
-  # the override travels in the bundle instead of the shipped file
-  b="$(agent_bundle)"
-  awk '/^_ca_payload\(\)/{f=1; next} /^__CA_AGENT_PAYLOAD__$/{exit} f' "$b" | base64 -d | tar -xzOf - ./templates/services/nginx.conf | grep -q 'nginx, ours'
-  awk '/^_ca_payload\(\)/{f=1; next} /^__CA_AGENT_PAYLOAD__$/{exit} f' "$b" | base64 -d | tar -xzOf - ./VERSION | grep -qx "$r2"
-}
-
 @test "status and doctor compare nodes with the agent release, not the control plane version" {
   run --separate-stderr "$CA" status --live --json
   [[ "$(jq -r '.drift[] | select(.type == "agent_outdated") | .detail' <<< "$output" | head -1)" == *"agent 9.9.9"*"release "*"+"* ]]
-}
-
-@test "node upgrade records an agent that was updated by hand" {
-  load_libs
-  rel="$(agent_release)"
-  for ip in 10.0.0.1 10.0.0.2; do echo "$rel" > "$FAKE/nodes/$ip/usr/local/lib/ca-agent/VERSION"; done
-  run "$CA" node upgrade --all --yes
-  [ "$status" -eq 0 ]; [[ "$output" == *"already at $rel"* ]]
-  [ "$(registry -c '[.nodes[].agent] | unique')" = "[\"$rel\"]" ]
-  run --separate-stderr "$CA" status --live --json
-  [ "$(jq '[.drift[] | select(.type == "agent_outdated")] | length' <<< "$output")" = 0 ]
 }
 
 @test "node bundle prints a self-installing agent script" {
@@ -66,25 +37,6 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
 }
 
 # ── san_patterns ──
-
-@test "san_patterns: wildcards below a domain, exact names, IPv4 blocks" {
-  load_libs
-  profile strict '*.test, app_web, 10.0.0.0/24, 2001:db8::1'
-  p="$(tpl_profile strict)"
-  [ "$(jq -c .san_patterns <<< "$p")" = '["*.test","app_web","10.0.0.0/24","2001:db8::1"]' ]
-  tpl_name_allowed "$p" web.test; tpl_name_allowed "$p" a.b.TEST; tpl_name_allowed "$p" app_web
-  tpl_name_allowed "$p" 10.0.0.200; tpl_name_allowed "$p" 2001:db8::1
-  ! tpl_name_allowed "$p" test                     # not the domain itself
-  ! tpl_name_allowed "$p" eviltest
-  ! tpl_name_allowed "$p" web.test.evil.com
-  ! tpl_name_allowed "$p" 10.0.1.1
-  profile any ''
-  tpl_name_allowed "$(tpl_profile any)" anything.at.all
-  profile bad '*.test, not a name'
-  run tpl_profile bad; [ "$status" -ne 0 ]; [[ "$output" == *"san_patterns"* ]]
-  profile bad2 '10.0.0.0/33'
-  run tpl_profile bad2; [ "$status" -ne 0 ]
-}
 
 @test "san_patterns are checked when a cert or route is added, and again at signing" {
   profile strict '*.test, 10.0.0.0/24'

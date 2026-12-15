@@ -21,8 +21,8 @@ CONF
   ARCHIVE="$BATS_TEST_TMPDIR/out.cabackup"
 }
 
-@test "backup writes an encrypted archive (no plaintext inside)" {
-  run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
+@test "backup --format legacy writes an openssl-enc archive 1.2.x reads (no plaintext inside)" {
+  run "$CA" backup --format legacy --output "$ARCHIVE" --passphrase-file "$BPASSF"
   [ "$status" -eq 0 ]; [ -s "$ARCHIVE" ]
   [ "$(head -c 8 "$ARCHIVE")" = "Salted__" ]
   ! grep -qa "correct horse" "$ARCHIVE"

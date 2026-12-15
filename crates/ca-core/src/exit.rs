@@ -1,5 +1,4 @@
-//! Exit codes. They are part of the command-line contract (docs/cli.md) and
-//! match the Bash implementation's `EX_*` constants in lib/core.sh.
+//! Exit codes. They are part of the command-line contract (docs/cli.md).
 
 /// Success.
 pub const OK: u8 = 0;
@@ -17,17 +16,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_match_the_bash_implementation() {
-        let core = include_str!("../../../lib/core.sh");
-        for (name, code) in [
-            ("EX_OK", OK),
-            ("EX_FAIL", FAIL),
-            ("EX_ALLFAIL", ALL_FAIL),
-            ("EX_PRECOND", PRECOND),
-            ("EX_USAGE", USAGE),
-        ] {
-            let line = format!("{name}={code} ");
-            assert!(core.contains(&line), "lib/core.sh has no `{line}`");
+    fn codes_match_the_documented_contract() {
+        let doc = include_str!("../../../docs/cli.md");
+        for code in [OK, FAIL, ALL_FAIL, PRECOND, USAGE] {
+            assert!(
+                doc.contains(&format!("| {code} ")) || doc.contains(&format!("`{code}`")),
+                "docs/cli.md does not list exit code {code}"
+            );
         }
     }
 }

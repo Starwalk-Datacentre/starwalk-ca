@@ -9,16 +9,14 @@
 #   ca                 the static binary (it carries the templates, node
 #                      agent and remote scripts itself)
 #   install.sh         the installer (get.sh and `ca upgrade` run it)
-#   lib/core.sh        its CA_VERSION line labels the release: install.sh and every 2.0
-#                      `ca upgrade` (upgrade.rs, release_version) read it, so it stays
+#   lib/core.sh        one line, CA_VERSION="<version>", that labels the release: install.sh and
+#                      every `ca upgrade` since 2.0.0 (upgrade.rs, release_version) read it
 #   node/install.sh    opens a node's enrollment window (README: copied to each node)
 #   packaging/         systemd units, sysusers.d, tmpfiles.d, repair-credential.sh,
 #                      restore-timers.sh (install.sh and `ca doctor` use them)
 #   templates/, docs/, completions/ (written by `ca completion`), README.md, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md,
 #                      CHANGELOG.md, SECURITY.md
 #
-# None of the 1.2.x Bash implementation (commands/, the rest of lib/, node/agent/)
-# and none of packaging/install-tools.sh (step and gum) goes in.
 # Used by CI (rust.yml, job install) and meant for release.yml.
 
 set -euo pipefail
@@ -38,20 +36,17 @@ mkdir -p "$stage/lib" "$stage/node" "$stage/packaging"
 
 cp "$bin" "$stage/ca"
 cp "$root/install.sh" "$stage/"
-# the release's label (see above): the Bash code around the line is never run by 2.0
-sed "s/^CA_VERSION=\".*\"\$/CA_VERSION=\"$version\"/" "$root/lib/core.sh" > "$stage/lib/core.sh"
-grep -qx "CA_VERSION=\"$version\"" "$stage/lib/core.sh" || { echo "lib/core.sh has no CA_VERSION line" >&2; exit 1; }
+# the release's label (see above): install.sh and every `ca upgrade` since 2.0.0 read this one line
+printf '%s\n' '# The release this tarball is: read by install.sh and by `ca upgrade`. Nothing runs this file.' \
+  "CA_VERSION=\"$version\"" > "$stage/lib/core.sh"
 cp "$root/node/install.sh" "$stage/node/"
 cp -R "$root/packaging/systemd" "$root/packaging/sysusers.d" "$root/packaging/tmpfiles.d" "$stage/packaging/"
 cp "$root/packaging/repair-credential.sh" "$root/packaging/restore-timers.sh" "$stage/packaging/"
 cp -R "$root/templates" "$root/docs" "$stage/"
 # the shell completions come from the binary being released, so they match its flags exactly
 mkdir -p "$stage/completions"
-[[ -x "$bin" ]] || chmod +x "$bin"   # an artifact downloaded in CI has lost its mode
-# CA_HOME makes it a single-directory install, so `ca` asks for no `ca` system user (this host
-# need not have one); the scripts do not read it
-CA_HOME="$tmp/ca-home" "$bin" completion bash > "$stage/completions/ca.bash"
-CA_HOME="$tmp/ca-home" "$bin" completion zsh > "$stage/completions/_ca"
+"$bin" completion bash > "$stage/completions/ca.bash"
+"$bin" completion zsh > "$stage/completions/_ca"
 for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md; do cp "$root/$f" "$stage/"; done
 
 find "$stage" -type d -exec chmod 755 {} +

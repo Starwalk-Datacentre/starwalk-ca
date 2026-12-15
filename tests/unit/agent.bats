@@ -142,18 +142,3 @@ issue() {
   run agent "1 self-update" <<< "payload"
   [ "$status" -eq 3 ]; [[ "$output" == *"disabled"* ]]
 }
-
-@test "the control plane builds a bundle that carries the agent and templates" {
-  setup_ca_home; load_libs
-  b="$(agent_bundle)"
-  run bash -c "source <(sed -n '/^_ca_payload()/,/^}/p' '$b'); _ca_payload | tar -tzf -"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"./ca-agent"* && "$output" == *"./ca-agent-priv"* && "$output" == *"./activate.sh"* && "$output" == *"templates/services/nginx.conf"* ]]
-}
-
-@test "the signing template takes subject and SANs from the registry" {
-  setup_ca_home; load_libs
-  source "$REPO_ROOT/commands/renew.sh"
-  out="$(_renew_sign_template '{"cn":"web.test","sans":["web.test","10.0.0.1","fd00::1"]}' client | grep -v '{{')"
-  [ "$(jq -c '[.subject.commonName, .dnsNames, .ipAddresses, .extKeyUsage]' <<< "$out")" = '["web.test",["web.test"],["10.0.0.1","fd00::1"],["clientAuth"]]' ]
-}
