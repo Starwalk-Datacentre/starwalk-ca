@@ -249,6 +249,10 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
   likewise PKCS#8 PBES2.
 - **`ca pki use-intermediate --revert` without `CA_KEY_ENC`** exits 3 with "The root key is
   not on this host …"; 1.2.2 stopped on an unbound variable (exit 1).
+- **A name that does not exist exits 3, in every command.** 1.2.x exited 1 for a missing node,
+  route or service (`node show`, `route show`, `service`, `cert add`, `status --node`) and 64 for
+  a missing profile or service template; `cert show` already exited 3, as `docs/cli.md` says an
+  unknown target does. Scripts that test for exit 1 or 64 there need to test for 3.
 - **The node agent** answers every request as 1.2.x's does (`tests/rust/agent-vs-bash.sh`),
   except:
   - It checks a payload in memory before writing it. 1.2.x copied stdin into

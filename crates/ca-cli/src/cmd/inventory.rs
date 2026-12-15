@@ -115,7 +115,7 @@ pub(super) fn node_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let node = reg
         .node(name)
-        .ok_or_else(|| Fail::new(exit::FAIL, format!("Node '{name}' not found")))?;
+        .ok_or_else(|| Fail::new(exit::PRECOND, format!("Node '{name}' not found")))?;
     let ip = tostring(get(node, "ip").unwrap_or(&Value::Null));
     let port = get_or(node, "ssh_port", "22");
     let pinned = ca_ssh::known_hosts::pinned_fingerprints(&ctx.paths.known_hosts, &ip, &port);
@@ -579,7 +579,7 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let r = reg
         .route(name)
-        .ok_or_else(|| Fail::new(exit::FAIL, format!("Route '{name}' not found")))?;
+        .ok_or_else(|| Fail::new(exit::PRECOND, format!("Route '{name}' not found")))?;
     let route = routes_with_state(std::slice::from_ref(r), &st)
         .into_iter()
         .next()

@@ -38,7 +38,7 @@ setup() {
   run "$CA" profile new dup --from default --yes
   [ "$status" -eq 64 ]; [[ "$output" == *"already exists"* ]]
   run "$CA" profile new x --from nope --yes
-  [ "$status" -eq 64 ]; [[ "$output" == *"No profile"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"No profile"* ]]
 }
 
 @test "profile set edits an override in place; creating one for a shipped profile first" {
@@ -53,7 +53,7 @@ setup() {
   run "$CA" profile set default --yes
   [ "$status" -eq 64 ]; [[ "$output" == *"Nothing to change"* ]]
   run "$CA" profile set nope --lifetime 14d --yes
-  [ "$status" -eq 64 ]; [[ "$output" == *"No cert profile"* ]]
+  [ "$status" -eq 3 ]; [[ "$output" == *"No cert profile"* ]]
 }
 
 @test "profile set refuses an unusable profile and leaves the old one in place" {

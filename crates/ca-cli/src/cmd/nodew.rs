@@ -32,7 +32,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (purge, with_routes) = (flag(p, "PURGE"), flag(p, "WITH_ROUTES"));
     let (mut reg, lock) = require_locked(ctx)?;
     let Some(node) = reg.node(name).cloned() else {
-        return Err(die(exit::FAIL, format!("Node '{name}' not found")));
+        return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
     };
     let key = json::get_or(&node, "key", "");
     let ip = tostring(get(&node, "ip").unwrap_or(&Value::Null));

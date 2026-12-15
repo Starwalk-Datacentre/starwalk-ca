@@ -17,12 +17,61 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" node frob;  [ "$status" -eq 64 ]
 }
 
+@test "a name that does not exist exits 3, whatever the command" {
+  add_route -q
+  local c
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    # shellcheck disable=SC2086  # the words are the command line
+    run "$CA" $c </dev/null
+    if [ "$status" -ne 3 ]; then echo "ca $c: exit $status, not 3: $output" >&2; return 1; fi
+  done <<'LIST'
+node show nope
+node rm nope --yes
+node pin nope
+node set nope --ip 10.9.9.9
+node upgrade nope --yes
+route show nope
+route rm nope --yes
+route snippet nope
+route add w2 --domain w2.test --outreach nope --app app-01
+route add w2 --domain w2.test --outreach outreach-01 --app nope
+route add w2 --domain w2.test --outreach outreach-01 --app app-01 --profile nope
+cert show nope
+cert rm nope --yes
+cert enable nope
+cert disable nope
+cert add c9 --node nope --service nginx --type server
+cert add c9 --node app-01 --service nope --type server
+cert add c9 --node app-01 --service nginx --type server --profile nope
+service add nginx --node nope
+service add x --node app-01 --template nope
+service set nope --node app-01 --reload true
+service set nginx --node nope --reload true
+service rm nope --node app-01 --yes
+service ls --node nope
+status --node nope
+status --route nope
+renew --cert nope
+renew --route nope
+renew --node nope
+trust push --node nope
+profile show nope
+profile new x --from nope --yes
+profile set nope --lifetime 14d --yes
+profile apply nope --cert web
+profile apply default --cert nope
+template show --kind services --name nope
+template show --kind profiles --name nope
+LIST
+}
+
 @test "service add / set / ls / rm with templates" {
   run "$CA" service add haproxy --node app-01;            [ "$status" -eq 0 ]
   [ "$("$CA" service ls --node app-01 --json | jq -c 'map([.name, .template, .format])')" = '[["nginx","nginx","separate"],["haproxy","haproxy","combined"]]' ]
   run "$CA" service add haproxy --node app-01;            [ "$status" -eq 1 ]; [[ "$output" == *"already exists"* ]]
-  run "$CA" service add nginx --node nope;                [ "$status" -eq 1 ]
-  run "$CA" service add myapp --node app-01;              [ "$status" -eq 64 ]; [[ "$output" == *"No service template"* ]]
+  run "$CA" service add nginx --node nope;                [ "$status" -eq 3 ]
+  run "$CA" service add myapp --node app-01;              [ "$status" -eq 3 ]; [[ "$output" == *"No service template"* ]]
   run "$CA" service add myapp --node app-01 --template generic;  [ "$status" -eq 64 ]; [[ "$output" == *"--reload"* ]]
   run "$CA" service add myapp --node app-01 --template generic --reload "sudo systemctl restart myapp"
   [ "$status" -eq 0 ]; [ "$(registry -r '.nodes[1].services[2].reload')" = "systemctl restart myapp" ]
@@ -53,7 +102,7 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" route add other --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2
   [ "$status" -eq 1 ]; [[ "$output" == *"already has a route"* ]]
   run "$CA" route add r2 --domain r2.test --outreach ghost --app app-01 --app-ip 10.0.0.2
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 3 ]
 }
 
 @test "the pre-0.2 verbs are gone and point at their replacements" {
@@ -149,8 +198,8 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" cert rm a.test --yes;                                                     [ "$status" -eq 0 ]
   run "$CA" cert add c1 --node app-01 --service nginx --type both --san c1.test --san 10.0.0.2; [ "$status" -eq 0 ]
   run "$CA" cert add c2 --node app-01 --service nginx --type bogus --san x;  [ "$status" -eq 64 ]
-  run "$CA" cert add c3 --node app-01 --service nginx --type server --profile nope; [ "$status" -eq 64 ]
-  run "$CA" cert add c3 --node app-01 --service ghost --type server;         [ "$status" -eq 1 ]
+  run "$CA" cert add c3 --node app-01 --service nginx --type server --profile nope; [ "$status" -eq 3 ]
+  run "$CA" cert add c3 --node app-01 --service ghost --type server;         [ "$status" -eq 3 ]
   run "$CA" cert add root_ca --node app-01 --service nginx --type server;    [ "$status" -eq 64 ]
   run "$CA" cert add c3 --node app-01 --service nginx --type server --profile mtls-short; [ "$status" -eq 0 ]
   [ "$("$CA" cert ls --json | jq -c 'map([.id, .cn, .sans, .profile])')" = '[["c1","c1.test",["c1.test","10.0.0.2"],"default"],["c3","c3",["c3"],"mtls-short"]]' ]

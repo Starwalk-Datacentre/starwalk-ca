@@ -55,7 +55,7 @@ Stable, for scripts:
 | `0` | OK |
 | `1` | Failed (`renew`: some certificates failed) |
 | `2` | `renew`: all certificates failed |
-| `3` | Precondition failed: config, key, lock, unknown target, standby |
+| `3` | Precondition failed: config, key, lock, standby, or a name that does not exist (node, route, cert, service, profile, template) |
 | `64` | Usage error |
 
 ## Where things live

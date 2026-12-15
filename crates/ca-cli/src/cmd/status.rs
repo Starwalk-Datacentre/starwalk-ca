@@ -34,7 +34,7 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (nodes, certs): (Vec<String>, Vec<Value>) = if !route_f.is_empty() {
         if reg.route(route_f).is_none() {
             return Err(Fail::new(
-                exit::FAIL,
+                exit::PRECOND,
                 format!("Route '{route_f}' not found"),
             ));
         }
@@ -51,7 +51,10 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         (nodes, certs)
     } else if !node_f.is_empty() {
         if reg.node(node_f).is_none() {
-            return Err(Fail::new(exit::FAIL, format!("Node '{node_f}' not found")));
+            return Err(Fail::new(
+                exit::PRECOND,
+                format!("Node '{node_f}' not found"),
+            ));
         }
         let certs = all
             .into_iter()

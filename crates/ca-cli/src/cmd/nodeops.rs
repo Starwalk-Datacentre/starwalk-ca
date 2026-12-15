@@ -675,7 +675,7 @@ pub(super) fn pin(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             return Err(die(exit::USAGE, "Give a node name or --all"));
         }
         if reg.node(name).is_none() {
-            return Err(die(exit::FAIL, format!("Node '{name}' not found")));
+            return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
         }
         vec![name.to_owned()]
     };

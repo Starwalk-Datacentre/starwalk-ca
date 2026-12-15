@@ -225,6 +225,18 @@ fn templates(ctx: &Ctx) -> Templates {
     Templates::new(&ctx.paths)
 }
 
+/// The cert profile the user named: exit 3 when there is none, 64 when the file is there but
+/// does not validate.
+fn profile_arg(tpl: &Templates, name: &str) -> Result<Value, Fail> {
+    if tpl.find("profiles", name).is_none() {
+        return Err(die(
+            exit::PRECOND,
+            format!("No cert profile '{name}' (see: ca profile ls)"),
+        ));
+    }
+    tpl.profile(name).map_err(|e| die(exit::USAGE, e))
+}
+
 fn load(ctx: &Ctx) -> Result<(Registry, State), Fail> {
     let reg = ca_core::registry::require(&ctx.paths)?;
     Ok((reg, State::load(&ctx.paths)))
