@@ -1,0 +1,150 @@
+#!/usr/bin/env bats
+# The list commands (cert, node, route, service, profile, template): one table style, a STATUS
+# column with the same words everywhere, the worst first, and -o wide, -o name and --no-headers.
+# --json is the stable contract and is not touched (docs/output.md).
+
+load helpers
+
+setup() {
+  setup_ca_home
+  seed_nodes outreach-01 app-01 app-02
+  make_pki
+  setup_fake_nodes 10.0.0.1 10.0.0.2 10.0.0.3
+  agent_nodes
+  "$CA" route add web --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2 -q
+  "$CA" cert add api --node app-02 --service nginx --type server --san api.test -q
+  "$CA" cert add old --node app-02 --service nginx --type client --san old.test -q
+}
+
+# the first word of every row (the status), header and all
+statuses() { awk '{print $1}' <<< "$1" | paste -sd' ' -; }
+
+@test "cert ls: STATUS first, the worst first, no glued marks" {
+  "$CA" renew --all -q
+  touch "$FAKE/down.10.0.0.3"; "$CA" renew --cert api -q || true      # api fails to renew
+  "$CA" cert disable old --yes -q
+  run "$CA" cert ls
+  [ "$status" -eq 0 ]
+  [ "$(head -1 <<< "$output" | awk '{print $1, $2, $3}')" = "STATUS CERT NODE/SERVICE" ]
+  [ "$(statuses "$output")" = "STATUS failing ok ok disabled" ] || { echo "$output"; false; }
+  [[ "$output" != *"(disabled)"* && "$output" != *"failed"* ]]
+  grep -qE '^failing +api +app-02/nginx +in [0-9]+[dh]' <<< "$output"
+  grep -qE '^disabled +old +app-02/nginx +- +' <<< "$output"
+  # no divider bars, no indent, no trailing spaces
+  ! grep -qE '^ |─| $' <<< "$output"
+}
+
+@test "cert ls shows the word for a cert that was never issued, and quiet does not hide the table" {
+  run "$CA" cert ls -q
+  [ "$status" -eq 0 ]
+  # two standalone certs and the two of the route
+  [ "$(grep -c '^never issued' <<< "$output")" -eq 4 ]
+  grep -qE '^never issued +api +app-02/nginx +- +never$' <<< "$output"
+}
+
+@test "-o name prints one id per line, in the same order, with no header" {
+  "$CA" renew --all -q
+  "$CA" cert disable old --yes -q
+  run "$CA" cert ls -o name
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <<< "$output")" -eq 4 ]
+  ! grep -q 'STATUS' <<< "$output"
+  [ "$(tail -1 <<< "$output")" = old ]      # disabled sorts last
+  # the same ids as --json, whatever the order
+  [ "$(sort <<< "$output")" = "$("$CA" cert ls --json | jq -r '.[].id' | sort)" ]
+}
+
+@test "-o wide has every column and the exact times; --no-headers drops the header" {
+  "$CA" renew --all -q
+  run "$CA" cert ls -o wide
+  [ "$status" -eq 0 ]
+  head -1 <<< "$output" | grep -qE 'TYPE +PROFILE +ROUTE +GROUP +FAILS +NOT AFTER +LAST RENEWED +LAST ERROR'
+  grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z' <<< "$output"
+  ! grep -q ' null' <<< "$output"
+  run "$CA" cert ls --no-headers
+  [ "$status" -eq 0 ]
+  ! grep -q 'STATUS' <<< "$output"
+  [ "$(wc -l <<< "$output")" -eq 4 ]
+  # -o name wins over --no-headers, and -o can be written both ways
+  [ "$("$CA" cert ls --output name | wc -l)" -eq 4 ]
+  [ "$("$CA" cert ls -o name --no-headers | wc -l)" -eq 4 ]
+}
+
+@test "a format that does not exist is a usage error" {
+  run "$CA" cert ls -o json
+  [ "$status" -eq 64 ]; [[ "$output" == *"not an output format"* ]]
+  run "$CA" node ls -o nope
+  [ "$status" -eq 64 ]
+  run "$CA" cert ls -o
+  [ "$status" -eq 64 ]
+}
+
+@test "--json is untouched: the same document as before, with no status word added" {
+  "$CA" renew --all -q
+  run --separate-stderr "$CA" cert ls --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.[0] | has("status")' <<< "$output")" = false ]
+  run --separate-stderr "$CA" node ls --json
+  [ "$(jq -r '.[0] | has("status")' <<< "$output")" = false ]
+  run --separate-stderr "$CA" route ls --json
+  [ "$(jq -r '.[0] | has("status")' <<< "$output")" = false ]
+}
+
+@test "node ls: reachable, unreachable and unchecked, the worst first" {
+  run "$CA" node ls
+  [ "$(statuses "$output")" = "STATUS unchecked unchecked unchecked" ]
+  head -1 <<< "$output" | grep -qE '^STATUS +NODE +ADDRESS +AGENT +CERTS$'
+  touch "$FAKE/down.10.0.0.3"
+  "$CA" renew --all -q || true
+  run "$CA" node ls
+  [ "$(statuses "$output")" = "STATUS unreachable ok ok" ] || { echo "$output"; false; }
+  grep -qE '^unreachable +app-02 +10.0.0.3:22 +' <<< "$output"
+  run "$CA" node ls -o wide
+  head -1 <<< "$output" | grep -qE 'DISTRO +SERVICES +ROUTES +ENROLLED'
+  [ "$("$CA" node ls -o name | paste -sd' ' -)" = "app-02 app-01 outreach-01" ]
+}
+
+@test "route ls: a route is as well as its worst cert" {
+  "$CA" renew --all -q
+  run "$CA" route ls
+  head -1 <<< "$output" | grep -qE '^STATUS +ROUTE +DOMAIN +OUTREACH +APP +RENEWED$'
+  grep -qE '^ok +web +web.test +outreach-01 +app-01:8443 +' <<< "$output"
+  run "$CA" route ls -o name
+  [ "$output" = web ]
+  run "$CA" route ls -o wide
+  head -1 <<< "$output" | grep -qE 'SERVICE +PROFILE +LAST RENEWED'
+}
+
+@test "service ls, profile ls and template ls use the same table and modes" {
+  run "$CA" service ls
+  head -1 <<< "$output" | grep -qE '^NODE +SERVICE +TEMPLATE +CERTS +RELOAD$'
+  run "$CA" service ls -o name
+  [ "$(sort -u <<< "$output")" = nginx ]
+  run "$CA" service ls -o wide
+  head -1 <<< "$output" | grep -qE 'VALIDATE$'
+  run "$CA" profile ls
+  head -1 <<< "$output" | grep -qE '^NAME +LIFETIME +RENEW BEFORE +KEY +EKU +SOURCE +DESCRIPTION$'
+  [[ "$output" == *shipped* && "$output" != *"*"* ]]
+  [ "$("$CA" profile ls -o name | paste -sd' ' -)" = "default long mtls-short" ]
+  run "$CA" template ls
+  head -1 <<< "$output" | grep -qE '^KIND +NAME +SOURCE +DESCRIPTION$'
+  [ "$("$CA" template ls -o name | grep -c .)" -ge 6 ]
+}
+
+@test "a local profile override is marked in the SOURCE column, with where it lives" {
+  "$CA" profile set default --lifetime 21d --yes -q
+  run "$CA" profile ls
+  grep -qE '^default +21d +.* +local +' <<< "$output"
+  [[ "$output" == *"local overrides are in"* ]]
+  run "$CA" profile ls -o name
+  [[ "$output" != *"local overrides"* ]]
+}
+
+@test "an empty list says so, and says nothing for -o name or with -q" {
+  rm -f "$CA_HOME/config/nodes.json"; echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.json"
+  run "$CA" cert ls;          [[ "$output" == "No certs yet"* ]]
+  run "$CA" cert ls -o name;  [ -z "$output" ]
+  run "$CA" cert ls -q;       [ -z "$output" ]
+  run "$CA" node ls;          [[ "$output" == "No nodes enrolled yet"* ]]
+  run "$CA" route ls;         [[ "$output" == "No routes yet"* ]]
+}

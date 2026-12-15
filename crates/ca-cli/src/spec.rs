@@ -271,6 +271,15 @@ pub(crate) fn parse(
             }
             _ => {}
         }
+        // `-o` is `--output` on the list commands (the one that picks wide or name; `ca backup`'s
+        // `--output` is a file and has no short form)
+        let owned;
+        let arg = if arg == "-o" && spec.opts.iter().any(|o| o.var == "OUTPUT_MODE") {
+            owned = "--output".to_owned();
+            &owned
+        } else {
+            arg
+        };
         if let Some(body) = arg.strip_prefix("--") {
             let (flag, inline) = match body.split_once('=') {
                 Some((f, v)) => (format!("--{f}"), Some(v.to_owned())),
