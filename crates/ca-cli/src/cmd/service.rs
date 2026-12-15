@@ -2,10 +2,11 @@
 
 use ca_core::json::{self, Value, get, json, tostring};
 use ca_core::registry::Registry;
-use ca_core::table::{column, header};
+use ca_core::render::{Cell, Column, Table, Tone};
 use ca_core::templates::Templates;
 use ca_core::{Fail, exit};
 
+use super::view::{self, Listing};
 use super::{confirm, die, print_json, require_locked, templates, usage, wopts};
 use crate::Ctx;
 use crate::spec::{CommandSpec, Parsed};
@@ -333,6 +334,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
 /// `service_ls`
 pub(super) fn ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let listing = Listing::from(p)?;
     let reg = ca_core::registry::require(&ctx.paths)?;
     let tpl = templates(ctx);
     let only = p.get("NODE");
@@ -376,32 +378,43 @@ pub(super) fn ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
     if all.is_empty() {
-        ctx.out
-            .say("  No services registered — see: ca service add --help");
+        listing.empty(ctx, "No services registered — see: ca service add --help");
         return Ok(exit::OK);
     }
-    let mut rows = vec![header("NODE\tSERVICE\tTEMPLATE\tCERTS\tVALIDATE\tRELOAD")];
+    let mut t = Table::new(vec![
+        Column::new("NODE", 10).keep().shrink(),
+        Column::new("SERVICE", 10).keep(),
+        Column::new("TEMPLATE", 5),
+        Column::new("CERTS", 6),
+        Column::new("RELOAD", 4).shrink(),
+        Column::new("VALIDATE", 1).wide(),
+    ]);
     for s in &all {
         let null = Value::Null;
-        let f = |k: &str| json::tsv(get(s, k).unwrap_or(&null));
+        let f = |k: &str| tostring(get(s, k).unwrap_or(&null));
         let validate = json::get_or(s, "validate", "");
         let reload = json::get_or(s, "reload", "");
-        rows.push(vec![
-            f("node"),
-            f("name"),
-            f("template"),
-            get(s, "certs")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len)
-                .to_string(),
-            json::tsv_str(if validate.is_empty() { "-" } else { &validate }),
-            json::tsv_str(if reload.is_empty() {
-                "(none!)"
+        t.row(vec![
+            f("node").into(),
+            f("name").into(),
+            f("template").into(),
+            view::count(
+                get(s, "certs")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+            ),
+            if reload.is_empty() {
+                Cell::toned("none set", Tone::Attention)
             } else {
-                &reload
-            }),
+                Cell::plain(reload)
+            },
+            if validate.is_empty() {
+                Cell::none()
+            } else {
+                Cell::plain(validate)
+            },
         ]);
     }
-    ctx.out.data(&column(&rows));
+    listing.print(ctx, &t, 1);
     Ok(exit::OK)
 }
