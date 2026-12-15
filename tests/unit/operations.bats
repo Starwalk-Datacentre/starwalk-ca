@@ -149,6 +149,22 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
 
 # ── init --answers ──
 
+@test "init on a terminal asks for the name; scripts keep the error" {
+  command -v script >/dev/null || skip "script (util-linux) is not installed"
+  rm -f "$CA_HOME/config/ca.conf"
+  # --yes, --json or no terminal: no question
+  run "$CA" init --yes </dev/null
+  [ "$status" -eq 64 ]; [[ "$output" == *"--name is required"* ]]
+  run "$CA" init --json </dev/null
+  [ "$status" -eq 64 ]; [[ "$output" == *"--name is required"* ]]
+  # a terminal and an empty answer
+  run bash -c "printf '\n' | timeout 20 script -qec \"'$CA' init\" /dev/null"
+  [[ "$output" == *"Name of this CA"* && "$output" == *"--name is required"* ]]
+  # a terminal and a name: on to the passphrase, which is too short here
+  run bash -c "printf 'Lab CA\nshort-pw\nshort-pw\n' | timeout 20 script -qec \"'$CA' init --no-timer\" /dev/null"
+  [[ "$output" == *"Name of this CA"* && "$output" == *"at least 12 characters"* && "$output" != *"--name is required"* ]]
+}
+
 @test "init --answers: strict parsing, flags win, name is required" {
   rm -f "$CA_HOME/config/ca.conf"
   printf 'name = "Lab CA"\nbogus = 1\n' > "$BATS_TEST_TMPDIR/a"
