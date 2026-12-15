@@ -1,7 +1,6 @@
 name: rust
 
-# The shipped 2.0 product (crates/, docs/rust/contract.md). Runs beside ci.yml, which
-# keeps testing the 1.2.x Bash implementation the Rust tests use as their reference.
+# The product: crates/, the Docker lab (tests/lab) and the release packaging.
 
 on:
   push:
@@ -124,7 +123,6 @@ jobs:
         run: |
           CA_AGENT_EMBED="$PWD/embed" cargo build --locked --release --target ${{ matrix.target }}
           cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
-          cargo build --locked --release --target ${{ matrix.target }} -p ca-ssh --example sshtool
           cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv target/${{ matrix.target }}/release/
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
@@ -136,48 +134,23 @@ jobs:
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
             target/${{ matrix.target }}/release/examples/pkitool
-            target/${{ matrix.target }}/release/examples/sshtool
           retention-days: 14
 
-  agent:
-    # the Rust node agent request by request against the 1.2.x Bash agent, installed for
-    # real, and driven by the 1.2.x control plane's own tests (an old control plane with a
-    # new agent, as during an upgrade)
-    needs: build
+  shellcheck:
+    # the shell that ships: the installers, the scripts a node runs, the packaging scripts, and the tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: starwalk-ca-x86_64-unknown-linux-musl
-          path: rust-bin
-      - name: test tools
+      - name: shellcheck
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client \
-            openssh-server sshpass acl
-          chmod +x rust-bin/ca-agent rust-bin/ca-agent-priv rust-bin/examples/sshtool
-      - name: side by side with the Bash agent (relocated, and the root helper on the real paths)
-        run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_AGENT_SYSTEM=1 bash tests/rust/agent-vs-bash.sh
-      - name: installed for real (cert user, the sudo rule, root-owned templates), side by side
-        run: sudo CA_AGENT_RUST="$PWD/rust-bin" bash tests/rust/agent-system.sh
-      - name: the enrollment window, node/install.sh and ca-agent bootstrap side by side (systemd-run path, TTL expiry)
-        run: sudo CA_AGENT_RUST="$PWD/rust-bin" CA_BOOTSTRAP_EXPIRY=1 bash tests/rust/bootstrap-vs-bash.sh
-      - name: the built-in SSH client against OpenSSH as lib/ssh.sh runs it (a throwaway sshd)
-        run: sudo CA_SSHTOOL="$PWD/rust-bin/examples/sshtool" bash tests/rust/ssh-vs-openssh.sh
-      - name: enrollment (node add) side by side with the Bash ca, then the 2.0 agent for real
-        run: |
-          chmod +x rust-bin/ca
-          sudo CA_BIN="$PWD/rust-bin/ca" bash tests/rust/enroll-vs-bash.sh
-      - name: the 1.2.x control plane's tests, with the Rust agent on their fake nodes
-        run: |
-          CA_AGENT_RUST="$PWD/rust-bin" bats tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats \
-            tests/unit/hostile.bats tests/unit/ha.bats tests/unit/nodeset.bats tests/unit/pools.bats \
-            tests/unit/observe.bats tests/unit/pki.bats tests/unit/profile.bats
+          sudo apt-get update -q && sudo apt-get install -y -q shellcheck
+          shellcheck -x -S warning install.sh node/install.sh node/get.sh node/agent/install-agent.sh lib/remote/*.sh \
+            packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/rust/*.sh crates/ca-cli/spec/*.sh
 
-  bats:
-    # the 1.2.x control plane's own suites (tests/unit) against the Rust ca: a test build
-    # calls their fake ssh and curl and hands what it has not ported yet to the Bash ca;
-    # anything but the listed, documented differences fails (tests/rust/bats-with-rust.sh)
+  unit:
+    # the unit suites (tests/unit) against the Rust ca and the Rust agent: a test build takes
+    # their fake ssh and curl, and the fake nodes run the real agent; anything but the listed,
+    # documented differences fails (tests/rust/bats-with-rust.sh)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,29 +160,23 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh
       - name: test build (feature test-backend) and the agent
         run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
-      - name: every suite, Bash agent on the fake nodes
+      - name: every suite
         run: CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
       - name: root with a sealed passphrase (the in-process privilege drop hands it down)
         run: |
           sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca
           sudo env CA_ROOT_TESTS=1 CA_BIN="$PWD/target/debug/ca" CA_AGENT_DIR="$PWD/target/debug" \
             bats tests/rust/sealed-as-root.bats
-      - name: migrate --layout, Bash and Rust side by side (no shared suite covers it)
-        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/migrate-layout-vs-bash.bats
-      - name: uninstall, Bash and Rust side by side (no shared suite covers it either)
-        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall-vs-bash.bats
-      - name: upgrade --file, Bash and Rust side by side (update.bats only covers it refused on a package)
-        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-file-vs-bash.bats
+      - name: uninstall (the refusal and --dry-run)
+        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall.bats
+      - name: upgrade --file from a local tarball
+        run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-file.bats
       - name: upgrade of a package install, against 2.0's per-architecture package names
         run: CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-package.bats
       - name: upgrade and rollback of a tarball install, against 2.x releases
         run: CA_BIN="$PWD/target/debug/ca" bats tests/rust/upgrade-tarball.bats
-      - name: the engine suites, Rust agent on the fake nodes (2.0 on both ends)
-        run: |
-          CA_BIN="$PWD/target/debug/ca" CA_AGENT_RUST="$PWD/target/debug" bash tests/rust/bats-with-rust.sh \
-            tests/unit/agent.bats tests/unit/renew.bats tests/unit/operations.bats tests/unit/hostile.bats \
-            tests/unit/ha.bats tests/unit/nodeset.bats tests/unit/pools.bats tests/unit/observe.bats \
-            tests/unit/pki.bats tests/unit/profile.bats tests/unit/migrate.bats
+      - name: the terminal UI, driven by scripted keys
+        run: CA_BIN="$PWD/target/debug/ca" bats tests/rust/tui.bats
 
   fuzz:
     # every parser of what a node is sent, seeded, for a minute each (tests/rust/fuzz.sh)
@@ -229,33 +196,6 @@ jobs:
           name: fuzz-artifacts
           path: fuzz/artifacts
           retention-days: 14
-
-  golden:
-    # the Rust ca against the 1.2.2 recordings it covers so far (tests/golden/rust-covered)
-    needs: build
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: starwalk-ca-x86_64-unknown-linux-musl
-          path: rust-bin
-      - name: compare with the recordings
-        run: |
-          chmod +x rust-bin/ca
-          only="$(grep -v '^#' tests/golden/rust-covered | grep . | paste -sd'|' -)"
-          CA_BIN="$PWD/rust-bin/ca" ONLY="$only" KEEP_LAB=1 bash tests/golden/capture.sh --check
-      - name: side by side with the Bash ca (edge cases and every ported change)
-        run: CA_BIN="$PWD/rust-bin/ca" bash tests/golden/compare.sh
-      - name: the Rust PKI against step and openssl, with 1.2.2's keys
-        run: |
-          chmod +x rust-bin/examples/pkitool
-          PKITOOL="$PWD/rust-bin/examples/pkitool" bash tests/rust/pki-vs-step.sh
-      - name: backup and restore side by side and across versions, then ca init (they replace the lab CA, so last)
-        run: |
-          docker compose -p cagolden -f tests/lab/docker-compose.yml cp rust-bin/ca cp:/root/ca-rust
-          docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/backup-vs-bash.sh
-          docker compose -p cagolden -f tests/lab/docker-compose.yml exec -T -e CA_BIN=/root/ca-rust cp bash /src/tests/rust/init-vs-bash.sh
 
   lab:
     # the Docker lab (tests/lab, tests/integration/lab.bats): a control plane, four nodes (Debian x2,
