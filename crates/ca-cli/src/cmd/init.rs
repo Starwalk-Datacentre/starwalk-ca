@@ -220,6 +220,19 @@ pub(super) fn io_fail(what: &Path, e: &std::io::Error) -> Fail {
 }
 
 /// `cmd_init`
+/// The CA's name, asked for on a terminal; empty when there is none or nothing was typed.
+fn ask_name(ctx: &Ctx) -> String {
+    use std::io::{BufRead, IsTerminal};
+    if !std::io::stdin().is_terminal() {
+        return String::new();
+    }
+    ctx.out
+        .stderr("  Name of this CA, shown in every certificate (e.g. your datacenter): ");
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    line.trim().to_owned()
+}
+
 pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
     let mut a = Answers {
         name: p.get("NAME").to_owned(),
@@ -233,6 +246,10 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
     let answers = p.get("ANSWERS");
     if !answers.is_empty() {
         read_answers(answers, &mut a)?;
+    }
+    // on a terminal, ask; scripts (--yes, --json, no terminal) keep the error below
+    if a.name.is_empty() && !p.yes && !ctx.out.json {
+        a.name = ask_name(ctx);
     }
     if a.name.is_empty() {
         return Err(usage(
