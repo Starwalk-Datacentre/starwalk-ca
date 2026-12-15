@@ -184,9 +184,9 @@ the fakes: nodes running the real agent (`setup_fake_nodes`), a PKI (`make_pki`)
 
 ## Shell completion
 
-`ca completion bash|zsh` writes the scripts from the command table (`crates/ca-cli/src/spec_data.rs`),
+`ca completion bash|zsh|fish` writes the scripts from the command table (`crates/ca-cli/src/spec_data.rs`),
 so a new command or flag is completed as soon as it is in the table. The release tarball carries the
-two generated files under `completions/`.
+three generated files under `completions/`.
 
 ## Output
 

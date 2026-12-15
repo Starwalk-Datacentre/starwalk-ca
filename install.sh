@@ -153,9 +153,14 @@ ok "Release $RELEASE_DIR is current; $BIN_LINK → $PREFIX/current/ca"
 # Shell completion: symlinks into `current`, so an upgrade updates them too. zsh: the
 # /usr/local site-functions directory is in every distribution's default $fpath (Debian's
 # zsh does not search /usr/share/zsh/site-functions)
+# fish: its vendor directory (a release before fish support has no ca.fish: nothing to link)
 install -d /usr/share/bash-completion/completions /usr/local/share/zsh/site-functions
 ln -sfn "$PREFIX/current/completions/ca.bash" /usr/share/bash-completion/completions/ca
 ln -sfn "$PREFIX/current/completions/_ca" /usr/local/share/zsh/site-functions/_ca
+if [[ -f "$PREFIX/current/completions/ca.fish" ]]; then
+  install -d /usr/share/fish/vendor_completions.d
+  ln -sfn "$PREFIX/current/completions/ca.fish" /usr/share/fish/vendor_completions.d/ca.fish
+fi
 
 # ── System integration ──────────────────────────────────────────────────────
 heading "System integration"

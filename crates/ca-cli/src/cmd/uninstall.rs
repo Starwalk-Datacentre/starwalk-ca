@@ -173,6 +173,7 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         "/usr/share/bash-completion/completions/ca",
         "/usr/local/share/zsh/site-functions/_ca",
         "/usr/share/zsh/site-functions/_ca",
+        "/usr/share/fish/vendor_completions.d/ca.fish",
     ] {
         remove_link_under(Path::new(link), &prefix, &old_prefix);
     }

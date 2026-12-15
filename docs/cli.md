@@ -82,6 +82,8 @@ Releases up to 1.1.2 use `ca-control-plane` instead of `starwalk-ca` in the last
 
 ## Shell completion
 
-Completion for bash and zsh is installed with the software. Bash needs `bash-completion` loaded,
+Completion for bash, zsh and fish is installed with the software. Bash needs `bash-completion` loaded,
 which Debian's root shell does not do by default: uncomment the block in `/etc/bash.bashrc`, or add
-`source <(ca completion bash)` to `~/.bashrc`. Zsh needs `compinit`.
+`source <(ca completion bash)` to `~/.bashrc`. Zsh needs `compinit`. Fish finds it by itself
+(`/usr/share/fish/vendor_completions.d/ca.fish`). To try a script without installing it:
+`ca completion fish | source` in fish, `source <(ca completion zsh)` in zsh.
