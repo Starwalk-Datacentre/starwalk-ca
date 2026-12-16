@@ -46,22 +46,97 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 }
 
 @test "the main menu lists every screen, and quit ends it" {
-  tui "dump|down|down|down|down|down|down|down|down|down|enter"
+  tui "m|dump|down|down|down|down|down|down|down|down|down|enter"
   [ "$status" -eq 0 ]
   for w in Nodes Services Certs Routes Renew "High availability" Doctor "Audit log" "Live status" Quit; do
     [[ "$output" == *"$w"* ]]
   done
 }
 
-@test "escape on the main menu leaves quietly" {
+@test "escape on the classic menu goes back to the shell; escape there leaves quietly" {
+  tui "m|esc|dump|esc"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 Overview"* && "$output" != *"Go to"* ]]
   tui "esc"
   [ "$status" -eq 0 ]
+}
+
+# ── the shell: header, tabs, tables, detail ──
+
+@test "the shell shows the header, the tabs and what needs attention" {
+  tui "dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"standalone"* && "$output" == *"UTC"* && "$output" == *"certs 2"* && "$output" == *"nodes 2"* ]]
+  for w in "1 Overview" "2 Certs" "3 Nodes" "4 Routes" "5 Renew" "6 HA" "7 Doctor" "8 Audit"; do
+    [[ "$output" == *"$w"* ]]
+  done
+  [[ "$output" == *"Needs attention"* && "$output" == *"never issued"* ]]
+  [[ "$output" == *"/ filter"* || "$output" == *"1-8 or tab"* ]]
+}
+
+@test "the Certs tab is a table with a detail pane on a wide terminal" {
+  tui "2|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NAME"* && "$output" == *"NODE"* && "$output" == *"STATUS"* && "$output" == *"EXPIRY"* ]]
+  [[ "$output" == *"outreach_web.test"* && "$output" == *"never issued"* ]]
+  [[ "$output" == *"Service"* && "$output" == *"nginx"* && "$output" == *"renew now"* ]]
+}
+
+@test "the Nodes tab lists the nodes with their addresses" {
+  tui "3|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ADDRESS"* && "$output" == *"outreach-01"* && "$output" == *"10.0.0.1"* && "$output" == *"app-01"* ]]
+}
+
+@test "tab and the number keys move between tabs; the other tabs open the classic screens" {
+  tui "tab|dump|tab|dump|4|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NAME"* && "$output" == *"ADDRESS"* ]]
+  [[ "$output" == *"opens in the classic screen"* ]]
+  # enter on Audit opens the pager over the audit log
+  tui "8|enter|dump|esc"
+  [[ "$output" == *"route add"* ]]
+}
+
+@test "on a narrower terminal the table alone shows, and enter opens the detail on top" {
+  CA_TUI_SIZE=100x40 CA_TUI_KEYS="2|dump|enter|dump|esc|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  [ "$status" -eq 0 ]
+  first="${output%%===END===*}"
+  [[ "$first" != *"renew now"* ]]
+  [[ "$output" == *"renew now"* && "$output" == *"Service"* ]]
+}
+
+@test "under 80 columns the table is compact" {
+  CA_TUI_SIZE=70x30 CA_TUI_KEYS="2|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 Ov"* && "$output" == *"EXPIRY"* && "$output" != *"NODE "* ]]
+}
+
+@test "the filter keeps the rows that match, and an empty one clears it" {
+  tui "2|/|text:app_web|enter|dump|/|enter|dump|esc"
+  [ "$status" -eq 0 ]
+  first="${output%%===END===*}"
+  [[ "$first" == *"app_web"* && "$first" != *"outreach_web"* ]]
+  [[ "$output" == *"outreach_web"* ]]
+}
+
+@test "? shows the keys, and any key closes them" {
+  tui "?|dump|x|dump|esc"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"switch tabs"* && "$output" == *"the classic menu"* ]]
+}
+
+@test "r on a cert renews it (after a yes), enter opens its actions" {
+  use_ca_recorder
+  tui "2|r|y|esc"
+  [ "$status" -eq 0 ]
+  grep -q -- '^renew .*--cert ' "$CA_CALLS"
 }
 
 # ── changing things, for real ──
 
 @test "adding a cert through the forms runs ca cert add (audited)" {
-  tui "down|down|enter|up|up|enter|text:extra_cert|enter|enter|enter|enter|text:a.test, b.test|enter|enter|enter|dump|y|up|enter|up|enter"
+  tui "m|down|down|enter|up|up|enter|text:extra_cert|enter|enter|enter|enter|text:a.test, b.test|enter|enter|enter|dump|y|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Add cert extra_cert on outreach-01/nginx?"* ]]
   [ "$(registry -c '.certs[] | select(.id == "extra_cert") | [.node, .service, .type, .profile, .sans]')" = '["outreach-01","nginx","server","default",["a.test","b.test"]]' ]
@@ -69,27 +144,27 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 }
 
 @test "renew: preview, confirm, then a real run; declining changes nothing" {
-  tui "down|down|down|down|enter|down|enter|dump|n|up|enter|up|enter"
+  tui "m|down|down|down|down|enter|down|enter|dump|n|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Would renew 2 cert(s)"* ]]
   [ ! -e "$CA_HOME/config/state.json" ] || [ "$(state '.certs | length')" = 0 ]
 
-  tui "down|down|down|down|enter|down|enter|y|up|enter|up|enter"
+  tui "m|down|down|down|down|enter|down|enter|y|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [ "$(state '.certs | length')" = 2 ]; [ "$(state -r '.certs | map(.serial) | all')" = true ]
 
   # nothing due now: it says so and does not run anything
-  tui "down|down|down|down|enter|enter|dump|enter|up|enter|up|enter"
+  tui "m|down|down|down|down|enter|enter|dump|enter|up|enter|up|enter"
   [[ "$output" == *"Nothing to renew"* ]]
 }
 
 @test "removing a node asks first; yes removes it, no keeps it" {
   seed_nodes spare
-  tui "enter|down|down|enter|up|up|enter|n|up|enter|up|enter|up|enter"
+  tui "m|enter|down|down|enter|up|up|enter|n|up|enter|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [ "$(registry '[.nodes[].name] | index("spare") != null')" = true ]
 
-  tui "enter|down|down|enter|up|up|enter|y|up|enter|up|enter"
+  tui "m|enter|down|down|enter|up|up|enter|y|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [ "$(registry '[.nodes[].name] | index("spare") != null')" = false ]
   run --separate-stderr "$CA" audit --verb "node rm" --json; [ "$(jq length <<< "$output")" = 1 ]
@@ -98,7 +173,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 # ── the views ──
 
 @test "route config, doctor and audit open in the pager" {
-  tui "down|down|down|enter|enter|down|down|enter|dump|enter|up|enter|up|enter|down|down|down|down|down|down|enter|dump|enter|up|up|up|enter|dump|enter|up|enter"
+  tui "m|down|down|down|enter|enter|down|down|enter|dump|enter|up|enter|up|enter|down|down|down|down|down|down|enter|dump|enter|up|up|up|enter|dump|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"web.test"* ]]       # the route's snippet
   [[ "$output" == *"warning(s)"* ]]     # doctor's summary
@@ -106,7 +181,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 }
 
 @test "nodes, services, certs and routes list what ca lists" {
-  tui "enter|dump|up|enter|down|enter|dump|up|enter|down|down|enter|dump|up|enter|down|down|down|enter|dump|up|enter|up|enter"
+  tui "m|enter|dump|up|enter|down|enter|dump|up|enter|down|down|enter|dump|up|enter|down|down|down|enter|dump|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"outreach-01  10.0.0.1"* && "$output" == *"app-01  10.0.0.2"* ]]
   [[ "$output" == *"outreach-01/nginx"* ]]
@@ -117,7 +192,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 
 @test "node add: the password goes through a 0600 pass file, not argv, and the file is removed" {
   use_ca_recorder
-  tui "enter|up|up|enter|text:web-03|enter|text:10.0.0.9|enter|text:2222|enter|text:bootstrap-ab12|enter|text:s3cret|enter|up|enter|up|enter"
+  tui "m|enter|up|up|enter|text:web-03|enter|text:10.0.0.9|enter|text:2222|enter|text:bootstrap-ab12|enter|text:s3cret|enter|up|enter|up|enter"
   [ "$status" -eq 0 ]
   grep -qx 'node add web-03 --ip 10.0.0.9 --port 2222 --user bootstrap-ab12 --pass-file .*' "$CA_CALLS"
   grep -qx 'passfile: s3cret' "$CA_CALLS"
@@ -128,7 +203,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 
 @test "route add and pool changes: pools, port and confirmation" {
   use_ca_recorder
-  tui "down|down|down|enter|up|up|enter|text:shop|enter|text:shop.test|enter|space|enter|down|space|enter|backspace|backspace|backspace|backspace|text:9443|enter|y|enter|down|down|down|enter|down|enter|down|enter|y|down|down|down|down|enter|down|enter|y|up|enter|up|enter|up|enter"
+  tui "m|down|down|down|enter|up|up|enter|text:shop|enter|text:shop.test|enter|space|enter|down|space|enter|backspace|backspace|backspace|backspace|text:9443|enter|y|enter|down|down|down|enter|down|enter|down|enter|y|down|down|down|down|enter|down|enter|y|up|enter|up|enter|up|enter"
   [ "$status" -eq 0 ]
   grep -qx 'route add shop --domain shop.test --app-port 9443 --outreach outreach-01 --app app-01' "$CA_CALLS"
   grep -qx 'route member add web --app app-01 --yes' "$CA_CALLS"
@@ -137,7 +212,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 
 @test "service add and set, cert disable: commands and --yes only after the TUI asked" {
   use_ca_recorder
-  tui "down|enter|up|up|enter|down|enter|text:haproxy|enter|enter|enter|y|down|enter|down|enter|text:nginx|enter|text:systemctl reload nginx|enter|up|enter|down|down|enter|enter|down|down|enter|y|up|enter|up|enter"
+  tui "m|down|enter|up|up|enter|down|enter|text:haproxy|enter|enter|enter|y|down|enter|down|enter|text:nginx|enter|text:systemctl reload nginx|enter|up|enter|down|down|enter|enter|down|down|enter|y|up|enter|up|enter"
   [ "$status" -eq 0 ]
   grep -qx 'service add haproxy --node app-01 --template haproxy --yes' "$CA_CALLS"
   grep -qx 'service set nginx --node app-01 --template nginx --reload systemctl reload nginx' "$CA_CALLS"
@@ -147,7 +222,7 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
 # ── high availability ──
 
 @test "HA screen: standalone has nothing to promote" {
-  tui "down|down|down|down|down|dump|up|enter|up|enter"
+  tui "m|down|down|down|down|down|dump|up|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"standalone"* ]]
 }

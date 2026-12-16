@@ -127,6 +127,14 @@ impl Tty {
         }
     }
 
+    /// The width in columns (80 if it cannot be read).
+    pub(super) fn cols(&self) -> u16 {
+        match &self.backend {
+            Backend::Real(t) => t.size().map_or(80, |s| s.width),
+            Backend::Test(t) => t.size().map_or(80, |s| s.width),
+        }
+    }
+
     pub(super) fn is_real(&self) -> bool {
         matches!(self.backend, Backend::Real(_))
     }
