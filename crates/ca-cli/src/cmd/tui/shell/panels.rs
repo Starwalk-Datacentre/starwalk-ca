@@ -264,13 +264,27 @@ pub(super) fn draw_renew(f: &mut Frame, area: Rect, sh: &Shell, width: Width) {
             tone_style(Tone::Attention, c),
         )),
     };
+    let compact = width == Width::Compact;
+    let bold = Style::default().add_modifier(Modifier::BOLD);
     let keys = Line::from(vec![
-        Span::styled("d", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(" renew what is due   "),
-        Span::styled("A", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(" renew everything   "),
-        Span::styled("enter", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(" renew the selected cert"),
+        Span::styled("d", bold),
+        Span::raw(if compact {
+            " due   "
+        } else {
+            " renew what is due   "
+        }),
+        Span::styled("A", bold),
+        Span::raw(if compact {
+            " all   "
+        } else {
+            " renew everything   "
+        }),
+        Span::styled("enter", bold),
+        Span::raw(if compact {
+            " selected"
+        } else {
+            " renew the selected cert"
+        }),
     ]);
     f.render_widget(Paragraph::new(vec![summary, keys, Line::default()]), top);
 
@@ -285,7 +299,6 @@ pub(super) fn draw_renew(f: &mut Frame, area: Rect, sh: &Shell, width: Width) {
         );
         return;
     }
-    let compact = width == Width::Compact;
     let body: Vec<Row> = rows
         .iter()
         .map(|r| {
@@ -314,7 +327,7 @@ pub(super) fn draw_renew(f: &mut Frame, area: Rect, sh: &Shell, width: Width) {
             vec![
                 Constraint::Min(8),
                 Constraint::Length(8),
-                Constraint::Length(10),
+                Constraint::Length(13),
             ],
         )
     } else {

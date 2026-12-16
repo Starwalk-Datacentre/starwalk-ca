@@ -1,0 +1,24 @@
+Test CA  standalone  ##:## UTC                                        certs 2 + 0 x 2   nodes 2 + 0
+1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
+NAME                     ADDRESS          STATUS           AGENT        SEEN
+app-01                   10.0.0.2         - unchecked      #.#.#        -
+outreach-01              10.0.0.1         - unchecked      #.#.#        -
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/ filter   r renew   enter detail   ? help   q quit
