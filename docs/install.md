@@ -48,7 +48,7 @@ scp /opt/starwalk-ca/current/node/install.sh you@10.0.0.20:ca-node-install.sh
 ssh -t you@10.0.0.20 sudo bash ca-node-install.sh
 ```
 
-The full walkthrough is in the [README](../README.md#1-prepare-the-server).
+The full walkthrough is in [Your first certificate](getting-started.md#1-prepare-the-node-server).
 
 ## Other ways to install
 
