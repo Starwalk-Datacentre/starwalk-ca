@@ -42,7 +42,14 @@ snap_norm() {
     s/(\d{4}-\d\d-\d\dT[\d:]+Z)/($x = $1) =~ s{\d}{#}g; $x/ge;
     s/(\d\d-\d\d \d\d:\d\d)/($x = $1) =~ s{\d}{#}g; $x/ge;
     s/(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])/($x = $1) =~ s{\d}{#}g; $x/ge;
-    s/(?<=\s)\Q$u\E(?=\s)/"u" x length($u)/ge if length $u;
+    # the user and how it got here ("login", "sudo", "systemd") depend on where the tests run:
+    # in the table the name and its padding become "user" and padding of the same total width,
+    # in the detail pane both become one word
+    if (length $u) {
+      s/(?<=\s)\Q$u\E( +)(?=\S)/"user" . (" " x (length($u) + length($1) - 4))/ge;
+      s/(\xE2\x94\x82User\s+)\Q$u\E$/$1user/;
+    }
+    s/(\xE2\x94\x82Via\s+)\S+$/$1via/;
   '
 }
 
