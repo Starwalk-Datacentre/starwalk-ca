@@ -68,7 +68,7 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
   [ "$new" != "$old" ]
   [ "$(node_file 10.0.0.2 /etc/certs/app_web.key | sha256sum)" != "$oldkey" ]
   [ "$(state -c '.revoked[0] | [.id, .serial, .reason, .replaced_by, .removed]')" = "[\"app_web\",\"$old\",\"key leaked\",\"$new\",false]" ]
-  run "$CA" cert show app_web; [[ "$output" == *"revoked:      $old"*"key leaked"* ]]
+  run "$CA" cert show app_web; grep -qE "^revoked +$old at .*key leaked" <<< "$output"
   run --separate-stderr "$CA" audit --verb "cert revoke" --json; [ "$(jq length <<< "$output")" = 1 ]
 }
 

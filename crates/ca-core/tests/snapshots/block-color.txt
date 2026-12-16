@@ -1,0 +1,10 @@
+␛[1mapi-internal-2␛[0m
+␛[2mstatus␛[0m        ␛[31mfailing␛[0m  expires in 18h  ␛[2m2026-12-16T06:00:00Z␛[0m
+␛[2mnode/service␛[0m  app-01 / nginx
+␛[2mtype␛[0m          server
+␛[2msans␛[0m          api2.test, 10.0.0.2
+␛[2mroute␛[0m         ␛[2m-␛[0m
+␛[2mprofile␛[0m       default (7d lifetime, renew at 56h left, ec-p256)
+
+␛[2mlast renewed␛[0m  6d ago
+␛[2mlast error␛[0m    ␛[31mssh timeout (3 in a row)␛[0m

@@ -69,7 +69,7 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
   run --separate-stderr "$CA" route ls --json
   [ "$(jq -c '.[0] | [.outreach_nodes, .app_nodes]' <<< "$output")" = '[["outreach-01","edge-2"],["app-01","app-02"]]' ]
   run "$CA" route ls;   [[ "$output" == *"outreach-01,edge-2"* && "$output" == *"app-01,app-02"* ]]
-  run "$CA" route show web; [[ "$output" == *"outreach pool: outreach-01, edge-2"* && "$output" == *"app_web-app-02"* ]]
+  run "$CA" route show web; grep -qE "^outreach +outreach-01, edge-2$" <<< "$output"; grep -qE "^app +app-01, app-02:" <<< "$output"; [[ "$output" == *"app_web-app-02"* ]]
 }
 
 @test "snippets: a pool gets an upstream block, each member its own certificate" {

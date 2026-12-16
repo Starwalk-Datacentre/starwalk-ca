@@ -230,3 +230,55 @@ statuses() { awk '{print $1}' <<< "$1" | paste -sd' ' -; }
     run "$CA" status --live --check; [ "$status" -eq 1 ]
   fi
 }
+
+@test "cert show: an aligned block with the status word and relative times" {
+  "$CA" renew --all -q
+  touch "$FAKE/down.10.0.0.3"; "$CA" renew --cert api -q || true
+  run "$CA" cert show api
+  [ "$status" -eq 0 ]
+  [ "$(head -1 <<< "$output")" = api ]
+  grep -qE '^status +failing +expires in [0-9]+[dh]$' <<< "$output"
+  grep -qE '^node +app-02$' <<< "$output"
+  grep -qE '^sans +api.test$' <<< "$output"
+  grep -qE '^route +-$' <<< "$output"
+  grep -qE '^last renewed +[0-9a-z ]+ago? +20[0-9-]+T' <<< "$output" || grep -qE '^last renewed +now +20' <<< "$output"
+  grep -qE '^last error +.+ +\([0-9]+ in a row\)$' <<< "$output"
+  # the keys line up, and nothing ends in spaces or starts with an indent
+  ! grep -qE '^ | $|: ' <<< "$(grep -E '^(status|node|sans) ' <<< "$output")"
+  [ "$(awk '/^(status|node|service|type|cn|sans|route|group|profile)  /{match($0,/^[a-z]+ +/); print RLENGTH}' <<< "$output" | sort -u | wc -l)" -eq 1 ]
+}
+
+@test "node show: the node, its services, its certs and its routes" {
+  "$CA" renew --all -q
+  run "$CA" node show app-02
+  [ "$status" -eq 0 ]
+  [ "$(head -1 <<< "$output")" = app-02 ]
+  grep -qE '^status +ok +last seen ' <<< "$output"
+  grep -qE '^address +10.0.0.3:22$' <<< "$output"
+  grep -qE '^host key +NOT PINNED' <<< "$output"
+  grep -qE '^Services$' <<< "$output"
+  grep -qE '^SERVICE +TEMPLATE +RELOAD$' <<< "$output"
+  grep -qE '^STATUS +CERT +SERVICE +TYPE +EXPIRES +RENEWED' <<< "$output"
+  grep -qE '^ok +api +nginx +server +in [0-9]+d +' <<< "$output"
+  grep -qE '^Routes$' <<< "$output"
+  run "$CA" node show app-01
+  grep -qE '^ROUTE +DOMAIN +ROLE$' <<< "$output"
+  grep -qE '^web +web.test +app' <<< "$output"
+}
+
+@test "route show: the route, then its certs as the same table" {
+  "$CA" renew --all -q
+  run "$CA" route show web
+  [ "$status" -eq 0 ]
+  [ "$(head -1 <<< "$output")" = web ]
+  grep -qE '^status +ok$' <<< "$output"
+  grep -qE '^domain +web.test$' <<< "$output"
+  grep -qE '^outreach +outreach-01$' <<< "$output"
+  grep -qE '^app +app-01:8443$' <<< "$output"
+  grep -qE '^STATUS +CERT +ROLE +NODE +TYPE +EXPIRES +RENEWED$' <<< "$output"
+  grep -qE '^ok +app_web +app +app-01 +server +in [0-9]+d +' <<< "$output"
+  [[ "$output" == *"Config for both ends: ca route snippet web"* ]]
+  # --json is the same document as before
+  run --separate-stderr "$CA" route show web --json
+  [ "$(jq -r '.certs | length' <<< "$output")" -eq 2 ]
+}

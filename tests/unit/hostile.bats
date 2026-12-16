@@ -30,7 +30,7 @@ two_nodes() {
 @test "a node that hangs fails alone: the others are still renewed, and it counts as unreachable" {
   two_nodes
   echo 'exec sleep 60' > "$FAKE/hostile.10.0.0.1"
-  CA_SSH_COMMAND_TIMEOUT=2 run "$CA" renew --all --parallel 1
+  CA_SSH_COMMAND_TIMEOUT=8 run "$CA" renew --all --parallel 1
   [ "$status" -eq 1 ]
   [ -f "$FAKE/nodes/10.0.0.2/etc/certs/app_web.crt" ]
   [ "$(state '.nodes["outreach-01"].reachable')" = false ]

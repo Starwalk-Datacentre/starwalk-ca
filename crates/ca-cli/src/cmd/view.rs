@@ -2,7 +2,7 @@
 //! style of this run, and the words for a cert's status and for time (docs/output.md).
 
 use ca_core::json::{self, Value, get};
-use ca_core::render::{Cell, Layout, Status, Style, Table, Tone, relative};
+use ca_core::render::{Block, Cell, Column, Layout, Status, Style, Table, Tone, relative};
 use ca_core::{Fail, exit};
 
 use super::{die, flag};
@@ -137,4 +137,37 @@ pub(super) fn count(n: usize) -> Cell {
     } else {
         Cell::plain(n.to_string())
     }
+}
+
+/// A moment as how far it is from now, with the exact time after it, dim; a dim `-` for none.
+pub(super) fn moment(iso: Option<&Value>, now: i64) -> Vec<Cell> {
+    match iso.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(exact) => vec![when(iso, now), Cell::toned(exact, Tone::Secondary)],
+        None => vec![Cell::none()],
+    }
+}
+
+/// A bold heading above a table or a block in a show view.
+pub(super) fn heading(ctx: &Ctx, text: &str) -> String {
+    format!("{}\n", style(ctx).paint(Tone::Structure, text))
+}
+
+/// Print a block.
+pub(super) fn show(ctx: &Ctx, b: &Block) {
+    ctx.out.data(&b.render(&style(ctx)));
+}
+
+/// Print a table fitted to the terminal, with its header.
+pub(super) fn table(ctx: &Ctx, t: &Table) {
+    ctx.out.data(&t.render(&style(ctx), Layout::default()));
+}
+
+/// The start of a table of the things a show view lists: `STATUS NAME ...`.
+pub(super) fn columns(first: &'static str, rest: &[(&'static str, u8)]) -> Vec<Column> {
+    let mut v = vec![
+        Column::new("STATUS", 10).keep(),
+        Column::new(first, 10).keep().shrink(),
+    ];
+    v.extend(rest.iter().map(|(h, p)| Column::new(h, *p)));
+    v
 }
