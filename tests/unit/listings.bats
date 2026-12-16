@@ -185,3 +185,48 @@ statuses() { awk '{print $1}' <<< "$1" | paste -sd' ' -; }
   [ "$status" -eq 0 ]
   [ "$(jq -r 'keys | join(",")' <<< "$output")" = "certs,nodes,routes" ]
 }
+
+@test "status: a headline, the health in words, the same tables, and what needs attention" {
+  "$CA" renew --all -q
+  touch "$FAKE/down.10.0.0.3"; "$CA" renew --cert api -q || true
+  run "$CA" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"CA status · "*"stored state; --live asks the nodes"* ]]
+  # the health in one line, with the same status words
+  [[ "$output" == *"4 certs: 1 failing, 2 ok, 1 disabled"* || "$output" == *"4 certs: 1 failing, 3 ok"* ]]
+  [[ "$output" == *"3 nodes: 1 unreachable, 2 ok"* ]]
+  # the tables are the ones cert ls and node ls print, plus a NOTE with what was found
+  grep -qE '^STATUS +CERT +NODE/SERVICE +EXPIRES +RENEWED$' <<< "$output"
+  grep -qE '^STATUS +NODE +ADDRESS +AGENT +NOTE$' <<< "$output"
+  grep -qE '^failing +api +' <<< "$output"
+  grep -qE '^unreachable +app-02 +10.0.0.3:22 +' <<< "$output"
+  # no divider-less indent, no LEFT column in hours, no capitals shouting
+  ! grep -qE '^    |EXPIRING|UNREACHABLE|[0-9]h +20[0-9][0-9]-' <<< "$output"
+  [[ "$output" == *"2 need attention"* && "$output" == *"api fails to renew"* && "$output" == *"node app-02 is unreachable"* ]]
+  # --check still means exit 1 when something is wrong, and --json is untouched
+  run "$CA" status --check
+  [ "$status" -eq 1 ]
+  run --separate-stderr "$CA" status --json
+  [ "$(jq -r 'keys | join(",")' <<< "$output")" = "certs,drift,generated,live,nodes,problems,routes,summary" ]
+}
+
+@test "status: all well says so, and --live adds the drift, which counts when it is more than information" {
+  "$CA" renew --all -q
+  run "$CA" status
+  [[ "$output" == *"nothing needs attention"* ]]
+  [ "$status" -eq 0 ]
+  run "$CA" status --live
+  [[ "$output" == *"live: the nodes were asked just now"* && "$output" == *"drift: "*" critical, "*" warning"* ]]
+  # the fake agents are older than the release: that is information, and it is listed
+  [[ "$output" == *"Drift"* && "$output" == *"agent_outdated  app-01: agent 9.9.9"* ]]
+  # whatever else this host reports (a host with an nginx unit that is not running says so),
+  # the line at the end agrees with the exit code of --check
+  problems="$("$CA" status --live --json | jq .problems)"
+  if [ "$problems" -eq 0 ]; then
+    [[ "$output" == *"nothing needs attention"* ]]
+    run "$CA" status --live --check; [ "$status" -eq 0 ]
+  else
+    [[ "$output" == *"need"*"attention"* && "$output" != *"nothing needs attention"* ]]
+    run "$CA" status --live --check; [ "$status" -eq 1 ]
+  fi
+}

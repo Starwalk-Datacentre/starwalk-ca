@@ -6,12 +6,14 @@ use std::io::Write as _;
 
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, get_or, json, tostring, truthy};
+use ca_core::render::{Cell, Column, Layout, Mark, Status, Style, Table, Tone};
 use ca_core::state::State;
-use ca_core::table::{column, header};
 use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, VERSION, exit};
 use ca_pki::x509::Cert;
 
+use super::inventory;
+use super::view::{self, Listing};
 use super::{classify, flag, live, load, print_json, templates};
 use crate::Ctx;
 use crate::spec::Parsed;
@@ -221,6 +223,34 @@ fn stored_nodes(
     out
 }
 
+/// The status word of a node row of `ca status`: what was last learned, or just now with `--live`.
+fn node_row_status(n: &Value) -> Status {
+    let reachable = get(n, "reachable").cloned().unwrap_or(Value::Null);
+    let ssh_failed = matches!(get(n, "ssh_ok"), Some(Value::Bool(false)));
+    if reachable == json!(false) {
+        Status::Unreachable
+    } else if reachable == json!(true) && ssh_failed {
+        Status::Failing
+    } else if reachable == json!(true) {
+        Status::Ok
+    } else {
+        Status::Unchecked
+    }
+}
+
+/// How many of each status, worst first, each count in the colour of its status:
+/// `1 failing, 2 ok, 1 disabled`.
+fn counts(style: &Style, statuses: &[Status]) -> String {
+    Status::ALL
+        .iter()
+        .filter_map(|s| {
+            let n = statuses.iter().filter(|x| *x == s).count();
+            (n > 0).then(|| style.paint(s.tone(), &format!("{n} {}", s.word())))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn print_status(
     ctx: &Ctx,
     classified: &[Value],
@@ -230,148 +260,104 @@ fn print_status(
     t: i64,
 ) {
     let o = &ctx.out;
+    let style = view::style(ctx);
     let is_live = get(summary, "live") == Some(&Value::Bool(true));
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     o.say("");
-    o.say(&format!(
-        "  CA status — {}   ({})",
-        Utc::from_unix(t).minute_utc(),
-        if is_live {
-            "live: nodes were asked just now"
-        } else {
-            "stored state; --live asks the nodes"
-        }
+    o.say(&style.paint(
+        Tone::Structure,
+        &format!(
+            "CA status · {} · {}",
+            Utc::from_unix(t).minute_utc(),
+            if is_live {
+                "live: the nodes were asked just now"
+            } else {
+                "stored state; --live asks the nodes"
+            }
+        ),
     ));
     match ca_core::ha::role(&ctx.paths).as_str() {
         "primary" => {
             let rj = ca_core::ha::role_json(&ctx.paths);
             let host = get(&rj, "peer").map_or(String::new(), |p| get_or(p, "host", ""));
             o.say(&format!(
-                "  HA: primary at epoch {} — standby {host}",
+                "HA: primary at epoch {}, standby {host}",
                 tostring(&ca_core::ha::registry_epoch(&ctx.paths))
             ));
         }
         "standby" => {
             let rj = ca_core::ha::role_json(&ctx.paths);
             o.say(&format!(
-                "  HA: STANDBY — this control plane changes nothing; the primary is {} (ca ha status)",
+                "{} HA: STANDBY — this control plane changes nothing; the primary is {} (ca ha status)",
+                style.mark(Mark::Warning),
                 get_or(&rj, "primary_host", "?")
             ));
         }
-        "fenced" => o.say("  HA: FENCED — a newer control plane took over (ca ha status)"),
+        "fenced" => o.say(&format!(
+            "{} HA: FENCED — a newer control plane took over (ca ha status)",
+            style.mark(Mark::Error)
+        )),
         _ => {}
     }
-    o.say("");
 
-    let null = Value::Null;
-    if classified.is_empty() {
-        o.say("  No certs yet — see: ca route add --help, ca cert add --help");
-    } else {
-        o.say("  CERTS");
-        let mut rows = vec![header("ID\tNODE/SERVICE\tSTATUS\tLEFT\tEXPIRES\tRENEWED")];
-        let mut failing = String::new();
-        for c in classified {
-            let f = |k: &str| tostring(get(c, k).unwrap_or(&null));
-            let enabled_false = matches!(get(c, "enabled"), Some(Value::Bool(false)));
-            let mut status = if enabled_false {
-                "- disabled".to_owned()
-            } else if get(c, "missing") == Some(&Value::Bool(true)) {
-                "✗ MISSING on the node".to_owned()
-            } else {
-                match get(c, "status").and_then(Value::as_str) {
-                    Some("ok") => "✓ ok",
-                    Some("due") => "○ due",
-                    Some("never") => "· not issued",
-                    Some("expiring") => "⚠ EXPIRING",
-                    _ => "✗ EXPIRED",
-                }
-                .to_owned()
-            };
-            let has_err = !get(c, "last_error").is_none_or(Value::is_null);
-            if has_err && !enabled_false {
-                status.push_str(&format!(" (failing x{})", f("failures")));
-                failing.push_str(&format!("    ✗ {}: {}\n", f("id"), f("last_error")));
-            }
-            let left = match get(c, "hours_left") {
-                None | Some(Value::Null) => "-".to_owned(),
-                Some(h) => format!("{}h", tostring(h)),
-            };
-            rows.push(vec![
-                json::tsv(get(c, "id").unwrap_or(&null)),
-                json::tsv_str(&format!("{}/{}", f("node"), f("service"))),
-                json::tsv_str(&status),
-                json::tsv_str(&left),
-                json::tsv_str(&get_or(c, "not_after", "-")),
-                json::tsv_str(&get_or(c, "last_success", "never")),
-            ]);
-        }
-        o.data(&indent(&column(&rows)));
-        o.data(&failing);
-    }
-
-    o.say("");
-    o.say("  NODES");
-    let mut rows = vec![header("NAME\tADDRESS\tAGENT\tSTATE\tNOTE")];
-    for n in nodes {
-        let f = |k: &str| tostring(get(n, k).unwrap_or(&null));
-        let agent = match (get(n, "agent_version"), get(n, "agent")) {
-            (Some(v), _) if truthy(Some(v)) => tostring(v),
-            (_, Some(v)) if truthy(Some(v)) => tostring(v),
-            _ => "legacy".into(),
-        };
-        let reachable = get(n, "reachable").cloned().unwrap_or(Value::Null);
-        let ssh_ok = get(n, "ssh_ok").cloned().unwrap_or(Value::Null);
-        let state = if reachable == json!(true) && ssh_ok != json!(false) {
-            "✓ reachable"
-        } else if reachable == json!(true) {
-            "✗ ssh/agent failed"
-        } else if reachable == json!(false) {
-            "✗ UNREACHABLE"
-        } else {
-            "· not checked yet"
-        };
-        let note = if reachable == json!(false) || ssh_ok == json!(false) {
-            get_or(n, "error", "")
-        } else if !get(n, "last_seen").is_none_or(Value::is_null) && ssh_ok.is_null() {
-            format!("seen {}", f("last_seen"))
-        } else if let Some(skew) = get(n, "clock_skew_s").filter(|v| !v.is_null()) {
-            let plus = if skew.as_f64().is_some_and(|s| s >= 0.0) {
-                "+"
-            } else {
-                ""
-            };
-            format!("clock {plus}{}s", tostring(skew))
-        } else {
+    // the health in one line, then the tables
+    let cert_statuses: Vec<Status> = classified.iter().map(view::cert_status).collect();
+    let node_statuses: Vec<Status> = nodes.iter().map(node_row_status).collect();
+    let mut line = format!(
+        "{}{}   ·   {}{}",
+        plural(classified.len(), "cert"),
+        if cert_statuses.is_empty() {
             String::new()
-        };
-        rows.push(vec![
-            json::tsv(get(n, "name").unwrap_or(&null)),
-            json::tsv_str(&format!("{}:{}", f("ip"), f("port"))),
-            json::tsv_str(&agent),
-            json::tsv_str(state),
-            json::tsv_str(&note),
-        ]);
+        } else {
+            format!(": {}", counts(&style, &cert_statuses))
+        },
+        plural(nodes.len(), "node"),
+        if node_statuses.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", counts(&style, &node_statuses))
+        }
+    );
+    if is_live {
+        let d = get(summary, "drift").cloned().unwrap_or(Value::Null);
+        let n = |k: &str| get(&d, k).and_then(Value::as_i64).unwrap_or(0);
+        line.push_str(&format!(
+            "   ·   drift: {} critical, {} warning",
+            n("critical"),
+            n("warning")
+        ));
     }
-    o.data(&indent(&column(&rows)));
+    o.say("");
+    o.say(&line);
+    o.say("");
+    inventory::cert_table(ctx, classified, &Listing::table());
+    o.data("\n");
+    node_table(ctx, nodes, &style);
+
     if is_live {
         o.say("");
         if drift.is_empty() {
-            o.say("  DRIFT   none — every node holds what was issued");
+            o.say(&format!(
+                "{} no drift: every node holds what was issued",
+                style.mark(Mark::Success)
+            ));
         } else {
-            o.say("  DRIFT");
+            o.say(&style.paint(Tone::Structure, "Drift"));
+            let null = Value::Null;
             let mut text = String::new();
             for d in drift {
                 let f = |k: &str| tostring(get(d, k).unwrap_or(&null));
                 let mark = match get(d, "severity").and_then(Value::as_str) {
-                    Some("critical") => "✗",
-                    Some("warning") => "⚠",
-                    _ => "·",
+                    Some("critical") => style.mark(Mark::Error),
+                    Some("warning") => style.mark(Mark::Warning),
+                    _ => style.paint(Tone::Secondary, "·"),
                 };
                 let cert = match get(d, "cert") {
                     Some(c) if truthy(Some(c)) => format!("/{}", tostring(c)),
                     _ => String::new(),
                 };
                 text.push_str(&format!(
-                    "    {mark} {}  {}{cert}: {}\n",
+                    "{mark} {}  {}{cert}: {}\n",
                     f("type"),
                     f("node"),
                     f("detail")
@@ -380,47 +366,124 @@ fn print_status(
             o.data(&text);
         }
     }
-    o.say("");
-    let certs = get(summary, "certs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let parts: Vec<String> = certs
+
+    // what needs a person, one per line
+    let unreachable: Vec<String> = nodes
         .iter()
-        .filter(|(k, _)| *k != "total")
-        .map(|(k, v)| format!("{} {k}", tostring(v)))
+        .filter(|n| node_row_status(n) == Status::Unreachable)
+        .map(|n| tostring(get(n, "name").unwrap_or(&Value::Null)))
         .collect();
-    let nodes_s = get(summary, "nodes").cloned().unwrap_or(Value::Null);
-    let nf = |k: &str| tostring(get(&nodes_s, k).unwrap_or(&null));
-    let drift_s = get(summary, "drift").cloned().unwrap_or(Value::Null);
-    let drift_note = if is_live {
-        format!(
-            "   ·   drift: {} critical, {} warning",
-            tostring(get(&drift_s, "critical").unwrap_or(&null)),
-            tostring(get(&drift_s, "warning").unwrap_or(&null))
-        )
+    let mut needs = inventory::attention(classified, &unreachable, t, &style);
+    // drift that is more than information counts too (what `--check` exits 1 for); an unreachable
+    // node is already there
+    for d in drift {
+        let severe = matches!(
+            get(d, "severity").and_then(Value::as_str),
+            Some("critical" | "warning")
+        );
+        if !severe || get(d, "type").and_then(Value::as_str) == Some("node_unreachable") {
+            continue;
+        }
+        let f = |k: &str| tostring(get(d, k).unwrap_or(&Value::Null));
+        let cert = match get(d, "cert") {
+            Some(c) if truthy(Some(c)) => format!("/{}", tostring(c)),
+            _ => String::new(),
+        };
+        needs.push(format!(
+            "{} {}{cert}: {}",
+            f("type"),
+            f("node"),
+            f("detail")
+        ));
+    }
+    o.say("");
+    if needs.is_empty() {
+        o.say(&format!(
+            "{} nothing needs attention",
+            style.mark(Mark::Success)
+        ));
     } else {
-        String::new()
-    };
-    o.data(&format!(
-        "  {} cert(s){}   ·   {} node(s): {} reachable, {} unreachable, {} unchecked{drift_note}\n",
-        tostring(certs.get("total").unwrap_or(&null)),
-        if parts.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", parts.join(", "))
-        },
-        nf("total"),
-        nf("reachable"),
-        nf("unreachable"),
-        nf("unknown")
-    ));
+        o.say(&format!(
+            "{} {} need{} attention",
+            style.mark(Mark::Warning),
+            needs.len(),
+            if needs.len() == 1 { "s" } else { "" }
+        ));
+        for n in &needs {
+            o.say(&format!("  {n}"));
+        }
+    }
     o.say("");
 }
 
-/// `sed 's/^/    /'`
-fn indent(text: &str) -> String {
-    text.lines().map(|l| format!("    {l}\n")).collect()
+/// The nodes of `ca status`: the same table as `ca node ls`, with what was found (the error, the
+/// clock) in a NOTE column.
+fn node_table(ctx: &Ctx, nodes: &[Value], style: &Style) {
+    if nodes.is_empty() {
+        ctx.out
+            .say("No nodes enrolled yet — see: ca node add --help");
+        return;
+    }
+    let null = Value::Null;
+    let mut t = Table::new(vec![
+        Column::new("STATUS", 10).keep(),
+        Column::new("NODE", 10).keep().shrink(),
+        Column::new("ADDRESS", 8),
+        Column::new("AGENT", 5),
+        Column::new("NOTE", 7).shrink(),
+    ]);
+    let mut rows: Vec<(Status, &Value)> = nodes.iter().map(|n| (node_row_status(n), n)).collect();
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            tostring(get(a.1, "name").unwrap_or(&null))
+                .cmp(&tostring(get(b.1, "name").unwrap_or(&null)))
+        })
+    });
+    for (status, n) in rows {
+        let f = |k: &str| tostring(get(n, k).unwrap_or(&null));
+        let agent = match (get(n, "agent_version"), get(n, "agent")) {
+            (Some(v), _) if truthy(Some(v)) => tostring(v),
+            (_, Some(v)) if truthy(Some(v)) => tostring(v),
+            _ => "legacy".into(),
+        };
+        let reachable = get(n, "reachable").cloned().unwrap_or(Value::Null);
+        let ssh_ok = get(n, "ssh_ok").cloned().unwrap_or(Value::Null);
+        let note = if status == Status::Failing {
+            // reachable, but the ssh login or the agent failed
+            let why = get_or(n, "error", "");
+            if why.is_empty() {
+                "ssh/agent failed".to_owned()
+            } else {
+                format!("ssh/agent failed: {why}")
+            }
+        } else if reachable == json!(false) || ssh_ok == json!(false) {
+            get_or(n, "error", "")
+        } else if let Some(skew) = get(n, "clock_skew_s").filter(|v| !v.is_null()) {
+            let plus = if skew.as_f64().is_some_and(|s| s >= 0.0) {
+                "+"
+            } else {
+                ""
+            };
+            format!("clock {plus}{}s", tostring(skew))
+        } else if !get(n, "last_seen").is_none_or(Value::is_null) && ssh_ok.is_null() {
+            let seen = view::when(get(n, "last_seen"), now());
+            format!("seen {}", seen.text)
+        } else {
+            String::new()
+        };
+        t.row(vec![
+            status.cell(),
+            f("name").into(),
+            format!("{}:{}", f("ip"), f("port")).into(),
+            agent.into(),
+            if note.is_empty() {
+                Cell::none()
+            } else {
+                Cell::plain(note)
+            },
+        ]);
+    }
+    ctx.out.data(&t.render(style, Layout::default()));
 }
 
 /// `cmd_metrics`

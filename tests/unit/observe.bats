@@ -41,7 +41,7 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(jq -c '[.live, .summary.certs.ok, .summary.certs.total, .problems]' <<< "$output")" = '[false,2,2,0]' ]
   [ "$(jq -c '[.nodes[] | .reachable]' <<< "$output")" = '[true,true]' ]
   [ ! -s "$FAKE/calls" ]                                                       # no ssh at all
-  run "$CA" status;  [ "$status" -eq 0 ]; [[ "$output" == *"✓ ok"* && "$output" == *"stored state"* ]]
+  run "$CA" status;  [ "$status" -eq 0 ]; [[ "$output" == *"stored state"* ]]; grep -qE "^ok +" <<< "$output"
 }
 
 @test "status classifies certs: never issued, due, expiring, expired" {

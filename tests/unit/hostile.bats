@@ -47,5 +47,5 @@ two_nodes() {
   [ "$(jq -c '.summary.nodes | [.reachable, .unreachable]' <<< "$output")" = '[0,2]' ]
   [ "$(jq .problems <<< "$output")" -eq 2 ]
   run "$CA" status --live
-  [[ "$output" == *"ssh/agent failed"* && "$output" != *"✓ reachable"* ]]
+  [[ "$output" == *"ssh/agent failed"* ]]; ! grep -qE "^ok +(outreach-01|app-01) " <<< "$output"
 }

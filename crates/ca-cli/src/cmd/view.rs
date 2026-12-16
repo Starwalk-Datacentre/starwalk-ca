@@ -112,11 +112,13 @@ pub(super) fn exact(iso: Option<&Value>) -> Cell {
 pub(super) fn cert_status(c: &Value) -> Status {
     let word = json::get_or(c, "status", "ok");
     let failing = json::truthy(get(c, "last_error"));
+    // a cert the node does not hold (`ca status --live`) is as bad as one that fails to renew
+    let missing = get(c, "missing") == Some(&Value::Bool(true));
     match word.as_str() {
         "disabled" => Status::Disabled,
         "never" => Status::NeverIssued,
         "expired" => Status::Expired,
-        _ if failing => Status::Failing,
+        _ if failing || missing => Status::Failing,
         "expiring" => Status::Expiring,
         "due" => Status::RenewDue,
         _ => Status::Ok,
