@@ -11,7 +11,7 @@ anything below is a bug in the rewrite, unless this document is changed first.
 | SSH | Built in (`russh`). No OpenSSH client, no `sshpass`, no `ssh_config` |
 | Crypto | AWS-LC (`aws-lc-rs`), statically linked; a FIPS 140-3 build is possible later |
 | Upgrades | Drop-in: 2.0 installs over 1.2.x in place (`get.sh`, or 1.2.x's `ca upgrade --file`); rollback to 1.2.x works; old and new agents work together. 2.x's `ca upgrade` installs 2.0.0 and later only |
-| Output | 2.0 prints what 1.2.2 prints; `--json` is identical. Redesigns come after 2.0 |
+| Output | `--json` is what 1.2.2 printed, with additive keys only. 2.0 printed what 1.2.2 printed; the human output was redesigned in 2.1 (`docs/output.md`) |
 
 ## What is frozen
 
@@ -73,6 +73,37 @@ anything below is a bug in the rewrite, unless this document is changed first.
 8. **The HA protocol** (`docs/ha.md`): `ca ha recv` verbs, the tar.gz payload with its
    fixed names and sha256, and the checks before anything is replaced. A 2.0 primary and
    a 1.2.x standby work together, and the reverse.
+
+## The `ca doctor --json` document
+
+A monitoring probe, an appliance health check or a dashboard can rely on this for all of 2.x.
+
+```json
+{"ok": true,
+ "summary": {"ok": 17, "warn": 2, "fail": 0, "info": 2},
+ "checks": [
+   {"section": "Config", "status": "ok", "id": "conf", "message": "/etc/ca/ca.conf (fhs layout)", "hint": null},
+   {"section": "PKI", "status": "warn", "id": "root_key", "message": "the root key is still on this host", "hint": "sudo ca pki root export --output <offline media> --remove"}
+ ]}
+```
+
+- **Keys and their order**: `ok`, `summary`, `checks` at the top; `ok`, `warn`, `fail`, `info` in `summary`;
+  `section`, `status`, `id`, `message`, `hint` in each check. New keys may be added at the end; none is
+  removed or renamed.
+- **`ok`** is true when no check failed. A warning does not change it.
+- **`status`** is one of `ok`, `warn`, `fail`, `info`. **`hint`** is the fix as text or `null`; a `warn` and a `fail`
+  always carry one.
+- **`section` and `id`** name a check, and an existing pair keeps its meaning: it is not renamed, reused for
+  something else or dropped within 2.x. Checks are added over time, so a reader ignores ids it does not know.
+  Sections: `Tools`, `Config`, `PKI`, `Registry`, `State`, `Certs`, `Nodes`, `Scheduling`, `HA`, `Host`,
+  `Notifications`. Node checks are `<node>.<check>` in `Nodes` (`reach`, `clock`, `agent`, `hostkey`, `epoch`,
+  `version`, `templates`), plus `nodes` when they were skipped (`--offline`). Others include `conf`,
+  `signing_key`, `refs`, `certs`, `expired`, `timer`, `credential`, `sync`, `heartbeat`, `time`, `disk`.
+- **`message` and `hint` are text for people.** Their wording changes; match on `status`, `section` and `id`,
+  never on them. The human report (`docs/output.md`) is not part of this contract.
+- **Exit code**: `0` when nothing failed, `1` when a check failed, and with `--strict` also when one warned.
+  `--offline` does not contact the nodes. A healthy host still has warnings (the root key is on the host, no
+  notification destination, no standby), so a probe usually wants `ok` or `summary.fail`, not `--strict`.
 
 ## Security rules
 
