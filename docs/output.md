@@ -48,6 +48,11 @@ becomes `~`.
 
 All of them are in one table in `render.rs` (`Mark::symbol`), so changing a symbol is one line.
 
+A step that takes a while (`ca init` making the keys and encrypting the root key) is an
+`Out::step`: on a terminal one line with a spinner and the step's name, which becomes the `✔` line
+when it is done; piped, in CI (`CI` set), with `TERM=dumb` or with `--json` it is the `●` line
+followed by the `✔` line, as any other message.
+
 The marks start a message line everywhere: `ca` (`Out::info`, `ok`, `warn`, `err`), the node
 bootstrap (`ca-agent bootstrap`) and the shell installers (`install.sh`, `node/install.sh`,
 `get.sh`, `node/get.sh`, `packaging/repair-credential.sh`). The shell scripts and the bootstrap
@@ -175,7 +180,7 @@ Failed
 
 Warnings
   Nodes
-    ▲ no pinned host key (pinned on first contact): edge-01 edge-02 db-01
+    ▲ 3 nodes have no pinned host key (pinned on first contact): edge-01 edge-02 db-01
         → ca node pin <name>
 
 24 passing checks not shown: ca doctor --all lists them
@@ -186,8 +191,8 @@ Warnings
 - **Every failure and warning says what is wrong and what to do next** (the line after `→`, or `->`
   without UTF-8).
 - **A node's checks sit together** under `Nodes · <name>`, without repeating its name. The same
-  finding on three or more nodes at once (no pinned host key, a legacy node, an old agent) is one
-  line with the names.
+  finding on three or more nodes at once (did not answer, no pinned host key, a legacy node, an
+  old agent) is one line with the names.
 - Exit code: 1 when anything failed (`--strict`: also on warnings), as before.
 
 ## Where it is used
