@@ -61,7 +61,7 @@ echo "correct horse battery staple" > "$work/pass"
 printf 'name = Install test CA\npassphrase-file = %s\npassphrase-store = file\nno-timer = yes\n' \
   "$work/pass" > "$work/answers"
 ca init --answers "$work/answers" --yes
-ca doctor --offline > "$work/doctor" 2>&1 || true
+ca doctor --offline --all > "$work/doctor" 2>&1 || true
 grep -q "one static binary" "$work/doctor" || { cat "$work/doctor"; fail "ca doctor does not report the static binary"; }
 ca pki status >/dev/null || fail "ca pki status after init"
 ca template show services nginx >/dev/null || fail "templates are not readable from the release"
