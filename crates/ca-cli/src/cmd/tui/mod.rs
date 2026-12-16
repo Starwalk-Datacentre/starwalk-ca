@@ -18,7 +18,6 @@
 mod term;
 mod widgets;
 
-use ca_core::render::Mark;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -759,10 +758,10 @@ fn fmt_doctor(out: &Out, doc: &Value) -> Vec<String> {
             let status = get_str(c, "status");
             let msg = get_str(c, "message");
             lines.push(match status.as_str() {
-                "ok" => format!("    {} {msg}", out.mark(Mark::Success)),
-                "warn" => format!("    {} {msg}", out.mark(Mark::Warning)),
-                "fail" => format!("    {} {msg}", out.mark(Mark::Error)),
-                _ => format!("    {}· {msg}{}", out.dim(), out.reset()),
+                "ok" => format!("    {}[✓]{} {msg}", out.green(), out.reset()),
+                "warn" => format!("    {}[!]{} {msg}", out.yellow(), out.reset()),
+                "fail" => format!("    {}[✗]{} {msg}", out.red(), out.reset()),
+                _ => format!("    {}[·] {msg}{}", out.dim(), out.reset()),
             });
             if let Some(h) = get(c, "hint").filter(|v| !v.is_null()) {
                 lines.push(format!("        → {}", json::tostring(h)));

@@ -18,16 +18,10 @@
 # assets are then fetched through the API (needs jq). Fetch get.sh itself with the same token.
 
 set -euo pipefail
-
-# marks (docs/output.md): ✔ ▲ ✖ ●, or + ! x * where the locale is not UTF-8
-case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) M_OK="✔" M_WARN="▲" M_ERR="✖" M_INFO="●" ;;
-  *) M_OK="+" M_WARN="!" M_ERR="x" M_INFO="*" ;;
-esac
 REPO="${CA_RELEASE_REPO:-Starwalk-Datacentre/starwalk-ca}"
 VERSION="${1:-}"
 
-die() { echo "$M_ERR $*" >&2; exit 1; }
+die() { echo "[✗] $*" >&2; exit 1; }
 [[ "$EUID" -eq 0 || -n "${CA_GET_NOROOT:-}" ]] || die "Run as root: sudo bash get.sh"   # CA_GET_NOROOT: tests
 command -v curl >/dev/null || die "curl is required"
 command -v sha256sum >/dev/null || die "sha256sum is required"
@@ -78,7 +72,7 @@ fetch() {
   fi
 }
 
-echo "$M_INFO Downloading Starwalk CA v$VERSION"
+echo "[*] Downloading Starwalk CA v$VERSION"
 fetch "$name"      || die "Could not download $name"
 fetch SHA256SUMS   || die "Could not download SHA256SUMS"
 
@@ -88,15 +82,15 @@ if command -v cosign >/dev/null 2>&1; then
     --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/SHA256SUMS" >/dev/null 2>&1 || die "SHA256SUMS signature does not verify — aborting"
-  echo "$M_OK Signature verified (sigstore, built by GitHub Actions in $REPO)"
+  echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"
 elif [[ "${CA_REQUIRE_SIGNATURE:-}" == 1 ]]; then
   die "CA_REQUIRE_SIGNATURE=1 but cosign is not installed: install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and run again"
 else
-  echo "$M_WARN cosign not installed: verifying checksums only (install cosign to verify the signature)"
+  echo "[!] cosign not installed: verifying checksums only (install cosign to verify the signature)"
 fi
 
 (cd "$work" && grep " $name\$" SHA256SUMS | sha256sum -c --quiet -) || die "Checksum mismatch — aborting"
-echo "$M_OK Checksum verified"
+echo "[✓] Checksum verified"
 
 tar -xzf "$work/$name" -C "$work"
 exec bash "$work/starwalk-ca-$VERSION/install.sh"
