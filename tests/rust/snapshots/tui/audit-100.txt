@@ -1,7 +1,7 @@
 Test CA  standalone  ##:## UTC                                        certs 2 + 0 x 2   nodes 2 + 0
 1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
 TIME         USER       COMMAND                                                          RESULT
-##-## ##:##  uuuu       route add web --domain web.test --outreach outreach-01 --app app ok
+##-## ##:##  user       route add web --domain web.test --outreach outreach-01 --app app ok
 
 
 
