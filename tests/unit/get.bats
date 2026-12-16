@@ -39,7 +39,7 @@ CURL
 
 @test "public repository: plain downloads, checksum verified, installer runs" {
   run bash "$G" 2.9.9
-  [ "$status" -eq 0 ]; [[ "$output" == *"Checksum verified"* && "$output" == *INSTALLER-RAN* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum only"* && "$output" == *INSTALLER-RAN* ]]
   ! grep -q 'releases/assets' "$BATS_TEST_TMPDIR/curl.log"
 }
 
@@ -82,7 +82,7 @@ CURL
   printf '#!/bin/bash\necho "$*" >> "%s/cosign.log"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cosign"
   chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
   run bash "$G" 2.9.9
-  [ "$status" -eq 0 ]; [[ "$output" == *"Signature verified"* && "$output" == *INSTALLER-RAN* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum and sigstore signature"* && "$output" == *INSTALLER-RAN* ]]
   grep -qF '^https://github.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/release\.yml@refs/tags/v' "$BATS_TEST_TMPDIR/cosign.log"
 }
 
@@ -92,7 +92,7 @@ CURL
     export -f uname
     exec bash "'"$G"'" 2.9.9
   '
-  [ "$status" -ne 0 ]; [[ "$output" == *"No Starwalk CA release for architecture 'riscv64'"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"No StarWalk CA release for architecture 'riscv64'"* ]]
   [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
 }
 
@@ -116,6 +116,6 @@ CURL
   printf '#!/bin/bash\necho "$*" >> "%s/cosign.log"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cosign"
   chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
   CA_REQUIRE_SIGNATURE=1 run bash "$G" 2.9.9
-  [ "$status" -eq 0 ]; [[ "$output" == *"Signature verified"* && "$output" == *INSTALLER-RAN* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum and sigstore signature"* && "$output" == *INSTALLER-RAN* ]]
   grep -q 'verify-blob' "$BATS_TEST_TMPDIR/cosign.log"
 }
