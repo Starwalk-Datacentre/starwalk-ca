@@ -1,10 +1,11 @@
 //! The tabbed shell of `ca tui`: one screen with a header bar, tabs, a body and a hint line.
 //!
 //! - **Header**: the CA's name, its role, the clock, and the counts of certs and nodes by status.
-//! - **Tabs** on the number keys, `Tab` and the arrows: Overview, Certs, Nodes, then Routes, Renew,
-//!   HA, Doctor and Audit, which open today's screens (they move into the shell later).
-//! - **Certs and Nodes** are tables in the words and colours of the CLI (`render::Status`), with a
-//!   detail pane for the selected row.
+//! - **Tabs** on the number keys, `Tab` and the arrows: Overview, Certs, Nodes, Routes, Renew, HA,
+//!   Doctor and Audit.
+//! - **Certs, Nodes, Routes, Renew and Audit** are tables in the words and colours of the CLI
+//!   (`render::Status`), most with a detail pane for the selected row; **HA** and **Doctor** are
+//!   pages. The last five tabs are in `panels.rs`.
 //! - **Three widths** (docs/output.md): 120 columns or more shows table and detail side by side;
 //!   80 to 119 the table alone, `enter` opening the detail on top; under 80 a compact table.
 //!
@@ -24,6 +25,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState}
 
 use super::{Tui, get_str, get_str_opt};
 
+mod panels;
+
 const TABS: [&str; 8] = [
     "Overview", "Certs", "Nodes", "Routes", "Renew", "HA", "Doctor", "Audit",
 ];
@@ -31,6 +34,16 @@ const TABS_COMPACT: [&str; 8] = ["Ov", "Cert", "Node", "Rte", "Rnw", "HA", "Doc"
 const OVERVIEW: usize = 0;
 const CERTS: usize = 1;
 const NODES: usize = 2;
+const ROUTES: usize = 3;
+const RENEW: usize = 4;
+const HA: usize = 5;
+const DOCTOR: usize = 6;
+const AUDIT: usize = 7;
+
+/// The tabs that are a table of rows (a selection, a filter).
+fn is_table(tab: usize) -> bool {
+    matches!(tab, CERTS | NODES | ROUTES | RENEW | AUDIT)
+}
 
 /// How wide the terminal is, in the three layouts of docs/output.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,13 +69,26 @@ fn width_of(cols: u16) -> Width {
 /// What the shell shows and where the user is in it.
 struct Shell {
     tab: usize,
-    sel: [usize; 3],
+    /// the selected row of each tab
+    sel: [usize; 8],
     filter: String,
     /// the detail on top of the table (medium and compact widths)
     detail: bool,
     help: bool,
     status: Option<Value>,
     ha: Option<Value>,
+    /// `ca ha status`, as the classic screen's lines
+    ha_lines: Vec<String>,
+    /// `ca renew --due --dry-run`: what the timer would renew
+    due: Option<Value>,
+    /// `ca doctor` (read when the tab is opened), and whether it lists the passing checks
+    doctor: Option<Value>,
+    doctor_all: bool,
+    /// `ca audit --tail 200`
+    audit: Option<Value>,
+    /// the first line shown of a page (Doctor), and the furthest it can go (set when drawn)
+    scroll: usize,
+    scroll_max: std::cell::Cell<usize>,
     /// why the status could not be read
     err: String,
     style: CaStyle,
@@ -134,6 +160,9 @@ impl Shell {
         match self.tab {
             CERTS => self.cert_rows().len(),
             NODES => self.node_rows().len(),
+            ROUTES => self.route_rows().len(),
+            RENEW => self.renew_rows().len(),
+            AUDIT => self.audit_rows().len(),
             _ => 0,
         }
     }
@@ -195,6 +224,11 @@ fn role_of(ha: Option<&Value>) -> &'static str {
 fn clock() -> String {
     let now = ca_core::time::Utc::from_unix(ca_core::time::now());
     format!("{:02}:{:02} UTC", now.hour, now.minute)
+}
+
+/// `2026-12-16 10:24 UTC`
+fn clock_utc() -> String {
+    ca_core::time::Utc::from_unix(ca_core::time::now()).minute_utc()
 }
 
 /// How many rows have a status of each tone: (good, attention, broken).
@@ -284,7 +318,18 @@ fn draw_hint(f: &mut Frame, area: Rect, sh: &Shell, width: Width) {
             "/ filter   r renew selected   enter actions   ? help   q quit"
         }
         (CERTS | NODES, _) => "/ filter   r renew   enter detail   ? help   q quit",
-        _ => "enter open   1-8 or tab: switch   ? help   q quit",
+        (ROUTES, Width::Wide) => "/ filter   a add   r renew   enter actions   ? help   q quit",
+        (ROUTES, _) => "/ filter   a add   r renew   enter detail   ? help   q quit",
+        (RENEW, _) => "/ filter   d due   A all   enter renew selected   ? help   q quit",
+        (HA, _) => match role_of(sh.ha.as_ref()) {
+            "primary" => "s sync now   l ask the standby   R refresh   ? help   q quit",
+            "standby" => "p promote   R refresh   ? help   q quit",
+            _ => "R refresh   ? help   q quit",
+        },
+        (DOCTOR, _) => "up/down scroll   a passing checks   R run again   ? help   q quit",
+        (AUDIT, Width::Wide) => "/ filter   up/down move   R refresh   ? help   q quit",
+        (AUDIT, _) => "/ filter   enter detail   R refresh   ? help   q quit",
+        _ => "1-8 or tab: switch   ? help   q quit",
     };
     f.render_widget(
         Paragraph::new(Span::styled(
@@ -530,13 +575,15 @@ fn detail_lines(sh: &Shell) -> (String, Vec<Line<'static>>) {
             }
             (get_str(r.v, "name"), l)
         }
+        ROUTES => panels::route_detail(sh),
+        AUDIT => panels::audit_detail(sh),
         _ => none(),
     }
 }
 
 fn draw_detail(f: &mut Frame, area: Rect, sh: &Shell, wide: bool) {
     let (title, mut lines) = detail_lines(sh);
-    if !lines.is_empty() {
+    if !lines.is_empty() && sh.tab != AUDIT {
         lines.push(Line::default());
         lines.push(Line::from(vec![
             Span::styled("r", Style::default().add_modifier(Modifier::BOLD)),
@@ -654,24 +701,15 @@ fn cert_summary(rows: &[Row2<'_>]) -> String {
     parts.join(", ")
 }
 
-fn draw_other(f: &mut Frame, area: Rect, tab: usize) {
-    let name = TABS.get(tab).copied().unwrap_or("This tab");
-    f.render_widget(
-        Paragraph::new(vec![
-            Line::from(format!("{name} opens in the classic screen for now.")),
-            Line::default(),
-            Line::from("Press enter to open it; q or esc there brings you back here."),
-        ]),
-        area,
-    );
-}
-
 fn draw_help(f: &mut Frame, area: Rect) {
     let rows = [
         ("1-8, tab", "switch tabs"),
         ("up, down", "move in a table"),
         ("/", "filter the rows (empty clears)"),
-        ("r", "renew the selected cert or node's certs"),
+        ("r", "renew the selected cert, node or route"),
+        ("a", "add a route (Routes); show passing checks (Doctor)"),
+        ("d, A", "renew what is due, or everything (Renew)"),
+        ("s, l, p", "sync, ask the standby, promote (HA)"),
         (
             "enter",
             "actions for the row (the detail first on a narrow terminal)",
@@ -718,13 +756,15 @@ fn draw(f: &mut Frame, sh: &Shell) {
     draw_tabs(f, tabs, sh, width);
     match sh.tab {
         OVERVIEW => draw_overview(f, body, sh),
-        CERTS | NODES => {
-            let table = |f: &mut Frame, a: Rect| {
-                if sh.tab == CERTS {
-                    draw_certs_table(f, a, sh, width);
-                } else {
-                    draw_nodes_table(f, a, sh, width);
-                }
+        RENEW => panels::draw_renew(f, body, sh, width),
+        HA => panels::draw_ha(f, body, sh),
+        DOCTOR => panels::draw_doctor(f, body, sh),
+        CERTS | NODES | ROUTES | AUDIT => {
+            let table = |f: &mut Frame, a: Rect| match sh.tab {
+                CERTS => draw_certs_table(f, a, sh, width),
+                NODES => draw_nodes_table(f, a, sh, width),
+                ROUTES => panels::draw_routes_table(f, a, sh, width),
+                _ => panels::draw_audit_table(f, a, sh, width),
             };
             if width == Width::Wide {
                 let [left, right] =
@@ -739,7 +779,7 @@ fn draw(f: &mut Frame, sh: &Shell) {
                 }
             }
         }
-        t => draw_other(f, body, t),
+        _ => {}
     }
     if sh.help {
         draw_help(f, overlay_area(body));
@@ -749,8 +789,14 @@ fn draw(f: &mut Frame, sh: &Shell) {
 
 // ═══ The loop ════════════════════════════════════════════════════════════
 
+/// Read the status and the HA state again, and what the current tab shows.
 fn refresh(t: &mut Tui, sh: &mut Shell) {
     sh.ha = t.fetch(&["ha", "status"]).ok();
+    sh.ha_lines = sh
+        .ha
+        .as_ref()
+        .map(|h| super::fmt_ha(&t.out, h))
+        .unwrap_or_default();
     match t.fetch(&["status"]) {
         Ok(v) => {
             sh.status = Some(v);
@@ -760,6 +806,44 @@ fn refresh(t: &mut Tui, sh: &mut Shell) {
             sh.status = None;
             sh.err = t.err.clone();
         }
+    }
+    load_tab(t, sh);
+}
+
+/// What a tab shows beyond the status: the renewal plan, the checks, the audit log. Read when
+/// the tab is opened and when it is refreshed, not on every timer tick of the other tabs.
+fn load_tab(t: &mut Tui, sh: &mut Shell) {
+    match sh.tab {
+        RENEW => sh.due = t.fetch(&["renew", "--due", "--dry-run"]).ok(),
+        AUDIT => sh.audit = t.fetch(&["audit", "--tail", "200"]).ok(),
+        DOCTOR => {
+            t.tty.draw_once(|f| {
+                f.render_widget(
+                    Paragraph::new(
+                        "\n  Checking tools, config, PKI, registry, nodes, scheduling ..."
+                            .to_owned(),
+                    ),
+                    f.area(),
+                );
+            });
+            // a failed check makes `ca doctor` exit 1, but its JSON is the report all the same
+            let result = t.fetch(&["doctor"]);
+            sh.doctor = match result {
+                Ok(v) => Some(v),
+                Err(()) => t.last_json.clone().filter(|j| get(j, "checks").is_some()),
+            };
+            sh.scroll = 0;
+        }
+        _ => {}
+    }
+}
+
+/// Go to a tab and read what it shows.
+fn goto(t: &mut Tui, sh: &mut Shell, tab: usize) {
+    if sh.tab != tab {
+        sh.tab = tab;
+        sh.detail = false;
+        load_tab(t, sh);
     }
 }
 
@@ -783,12 +867,28 @@ fn move_sel(sh: &mut Shell, key: KeyCode) {
     }
 }
 
-/// The name of the selected cert (tab Certs) or node (tab Nodes).
+/// Scroll the Doctor page.
+fn scroll(sh: &mut Shell, key: KeyCode) {
+    let end = sh.scroll_max.get();
+    sh.scroll = match key {
+        KeyCode::Down | KeyCode::Char('j') => sh.scroll + 1,
+        KeyCode::Up | KeyCode::Char('k') => sh.scroll.saturating_sub(1),
+        KeyCode::PageDown => sh.scroll + 10,
+        KeyCode::PageUp => sh.scroll.saturating_sub(10),
+        KeyCode::Home => 0,
+        _ => end,
+    }
+    .min(end);
+}
+
+/// The name of the selected row: a cert's id, a node's or a route's name.
 fn selected_name(sh: &Shell) -> Option<String> {
     let i = sh.selected();
     match sh.tab {
         CERTS => sh.cert_rows().get(i).map(|r| get_str(r.v, "id")),
+        RENEW => sh.renew_rows().get(i).map(|r| get_str(r.v, "id")),
         NODES => sh.node_rows().get(i).map(|r| get_str(r.v, "name")),
+        ROUTES => sh.route_rows().get(i).map(|r| get_str(r.v, "name")),
         _ => None,
     }
 }
@@ -811,44 +911,65 @@ fn actions(t: &mut Tui, sh: &Shell) {
             }
         }
         NODES => super::node_menu(t, &name),
+        ROUTES => super::route_menu(t, &name),
+        RENEW => super::renew_go(t, &["--cert", &name]),
         _ => {}
     }
 }
 
-/// `r`: renew the selected cert, or the selected node's certs.
+/// `r`: renew the selected cert, node or route.
 fn renew_selected(t: &mut Tui, sh: &Shell) {
     let Some(name) = selected_name(sh) else {
         return;
     };
     match sh.tab {
-        CERTS => super::renew_go(t, &["--cert", &name]),
+        CERTS | RENEW => super::renew_go(t, &["--cert", &name]),
         NODES => super::renew_go(t, &["--node", &name]),
+        ROUTES => super::renew_go(t, &["--route", &name]),
         _ => {}
     }
 }
 
-/// Open the classic screen behind a tab (Routes, Renew, HA, Doctor, Audit).
-fn open_classic(t: &mut Tui, tab: usize) {
-    match tab {
-        3 => super::routes(t),
-        4 => super::renew_screen(t),
-        5 => super::ha_screen(t),
-        6 => super::doctor_screen(t),
-        7 => super::audit_screen(t),
-        _ => {}
+/// The keys of the page tabs (Renew, HA, Doctor), which are not about the selected row.
+fn tab_key(t: &mut Tui, sh: &mut Shell, key: KeyCode) -> bool {
+    match (sh.tab, key) {
+        (RENEW, KeyCode::Char('d')) => super::renew_go(t, &["--due"]),
+        (RENEW, KeyCode::Char('A')) => super::renew_go(t, &["--all"]),
+        (ROUTES, KeyCode::Char('a')) => super::route_add(t),
+        (HA, KeyCode::Char('s')) if role_of(sh.ha.as_ref()) == "primary" => {
+            t.run(&["ha", "sync"]);
+        }
+        (HA, KeyCode::Char('l')) if role_of(sh.ha.as_ref()) == "primary" => {
+            t.show("HA status, live", &["ha", "status", "--live"]);
+        }
+        (HA, KeyCode::Char('p')) if role_of(sh.ha.as_ref()) == "standby" => super::ha_promote(t),
+        (DOCTOR, KeyCode::Char('a')) => {
+            sh.doctor_all = !sh.doctor_all;
+            sh.scroll = 0;
+            return false;
+        }
+        _ => return false,
     }
+    true
 }
 
 /// Run the shell until the user quits. `true`: the classic menu's Quit ended the TUI too.
 pub(super) fn run(t: &mut Tui, refresh_secs: u64) {
     let mut sh = Shell {
         tab: OVERVIEW,
-        sel: [0; 3],
+        sel: [0; 8],
         filter: String::new(),
         detail: false,
         help: false,
         status: None,
         ha: None,
+        ha_lines: Vec::new(),
+        due: None,
+        doctor: None,
+        doctor_all: false,
+        audit: None,
+        scroll: 0,
+        scroll_max: std::cell::Cell::new(0),
         err: String::new(),
         style: CaStyle::detect(t.out.color, false),
     };
@@ -876,17 +997,14 @@ pub(super) fn run(t: &mut Tui, refresh_secs: u64) {
                     break;
                 }
             }
-            KeyCode::Char(d @ '1'..='8') => {
-                sh.tab = usize::from(d as u8 - b'1');
-                sh.detail = false;
-            }
+            KeyCode::Char(d @ '1'..='8') => goto(t, &mut sh, usize::from(d as u8 - b'1')),
             KeyCode::Tab | KeyCode::Right => {
-                sh.tab = (sh.tab + 1) % TABS.len();
-                sh.detail = false;
+                let to = (sh.tab + 1) % TABS.len();
+                goto(t, &mut sh, to);
             }
             KeyCode::BackTab | KeyCode::Left => {
-                sh.tab = (sh.tab + TABS.len() - 1) % TABS.len();
-                sh.detail = false;
+                let to = (sh.tab + TABS.len() - 1) % TABS.len();
+                goto(t, &mut sh, to);
             }
             KeyCode::Down
             | KeyCode::Up
@@ -895,23 +1013,30 @@ pub(super) fn run(t: &mut Tui, refresh_secs: u64) {
             | KeyCode::Home
             | KeyCode::End
             | KeyCode::Char('j' | 'k')
-                if matches!(sh.tab, CERTS | NODES) =>
+                if is_table(sh.tab) =>
             {
                 move_sel(&mut sh, key.code);
             }
-            KeyCode::Char('/') if matches!(sh.tab, CERTS | NODES) => {
-                if let Some(f) = t.ask_opt(
-                    "Filter by name, node or service (Enter alone clears)",
-                    "",
-                    "",
-                ) {
+            KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::PageDown
+            | KeyCode::PageUp
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::Char('j' | 'k')
+                if sh.tab == DOCTOR =>
+            {
+                scroll(&mut sh, key.code);
+            }
+            KeyCode::Char('/') if is_table(sh.tab) => {
+                if let Some(f) = t.ask_opt("Filter the rows (Enter alone clears)", "", "") {
                     sh.filter = f;
                     if let Some(s) = sh.sel.get_mut(sh.tab) {
                         *s = 0;
                     }
                 }
             }
-            KeyCode::Char('r') if matches!(sh.tab, CERTS | NODES) => {
+            KeyCode::Char('r') if matches!(sh.tab, CERTS | NODES | ROUTES | RENEW) => {
                 renew_selected(t, &sh);
                 refresh(t, &mut sh);
             }
@@ -924,7 +1049,7 @@ pub(super) fn run(t: &mut Tui, refresh_secs: u64) {
                 refresh(t, &mut sh);
             }
             KeyCode::Enter => match sh.tab {
-                CERTS | NODES => {
+                CERTS | NODES | ROUTES => {
                     let wide = width_of(t.tty.cols()) == Width::Wide;
                     if wide || sh.detail {
                         actions(t, &sh);
@@ -934,13 +1059,22 @@ pub(super) fn run(t: &mut Tui, refresh_secs: u64) {
                         sh.detail = true;
                     }
                 }
-                3..=7 => {
-                    open_classic(t, sh.tab);
+                AUDIT => {
+                    if width_of(t.tty.cols()) != Width::Wide {
+                        sh.detail = !sh.detail;
+                    }
+                }
+                RENEW => {
+                    actions(t, &sh);
                     refresh(t, &mut sh);
                 }
                 _ => {}
             },
-            _ => {}
+            code => {
+                if tab_key(t, &mut sh, code) {
+                    refresh(t, &mut sh);
+                }
+            }
         }
     }
     t.tty.shutdown();
