@@ -1,12 +1,15 @@
-//! `ca doctor [--offline] [--strict]` (commands/doctor.sh): a read-only health
-//! check of the whole setup, grouped by section. Each check is ok, warn, fail
-//! or info, and every warn/fail says what to do. Exit 1 if anything failed
-//! (`--strict`: also on warnings), so it works as a monitoring probe.
+//! `ca doctor [--offline] [--strict] [--all]`: a read-only health check of the whole setup,
+//! grouped by section. Each check is ok, warn, fail or info, and every warn/fail says what to do.
+//! Exit 1 if anything failed (`--strict`: also on warnings), so it works as a monitoring probe.
+//!
+//! What a person reads starts with the verdict, then lists what failed, the warnings and the
+//! notes; the checks that passed are counted, and listed with `--all`. `--json` always has every
+//! check.
 //!
 //! One deliberate difference: the Tools section. 1.2.x checks for bash, jq,
 //! ssh, openssl, step and friends; 2.0 needs none of them.
 
-use ca_core::render::Mark;
+use ca_core::render::{Mark, Style, Tone};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -16,7 +19,7 @@ use ca_core::json::{self, Value, get, json, tostring, truthy};
 use ca_core::paths::Layout;
 use ca_core::registry::Registry;
 use ca_core::state::State;
-use ca_core::time::{now, parse_iso};
+use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, VERSION, exit};
 use ca_pki::x509::Cert;
 
@@ -103,16 +106,17 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             &json!({"ok": fails == 0, "summary": summary, "checks": c.0}),
         );
     } else {
-        print(ctx, &c.0);
-        let notes = if infos > 0 {
-            format!(", {infos} note(s)")
-        } else {
-            String::new()
-        };
-        ctx.out.say(&format!(
-            "  {n_ok} ok, {warns} warning(s), {fails} failed{notes}"
-        ));
-        ctx.out.say("");
+        let style = super::view::style(ctx);
+        let text: String = report(
+            &style,
+            &c.0,
+            flag(p, "ALL"),
+            &Utc::from_unix(now()).minute_utc(),
+        )
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
+        ctx.out.data(&text);
     }
     if fails > 0 || (flag(p, "STRICT") && warns > 0) {
         return Ok(exit::FAIL);
@@ -134,25 +138,179 @@ pub(super) fn check_line(o: &ca_core::out::Out, status: &str, message: &str) -> 
     format!("    {mark} {msg}")
 }
 
-fn print(ctx: &Ctx, checks: &[Value]) {
-    let o = &ctx.out;
-    o.say("");
-    let mut prev = String::new();
-    for x in checks {
-        // (each field went through @tsv and back with `read -r`)
-        let f = |k: &str| json::tsv(get(x, k).unwrap_or(&Value::Null));
-        let section = f("section");
-        if section != prev {
-            o.say(&format!("  {}{section}{}", o.bold(), o.reset()));
-            prev = section;
+/// Node checks that, on three or more nodes at once, are shown as one line: the check's name (the
+/// end of its id) and what the line says.
+const REPEATED: [(&str, &str); 3] = [
+    ("hostkey", "no pinned host key (pinned on first contact)"),
+    ("agent", "legacy nodes without an agent (broad sudo rules)"),
+    ("version", "agent older than this control plane"),
+];
+
+/// What a check says, with the internal `[✗] ` / `[!] ` prefix of an agent's note dropped.
+fn plain(message: &str) -> String {
+    message.replace("[✗] ", "").replace("[!] ", "")
+}
+
+/// The report `ca doctor` prints, as lines, from the checks (the `--json` shape): the verdict
+/// first, then what failed, the warnings and the notes, each with what to do about it. The checks
+/// that passed are counted and only listed with `all`. Checks of one node are grouped under it.
+pub(super) fn report(style: &Style, checks: &[Value], all: bool, when: &str) -> Vec<String> {
+    let of = |s: &str| -> Vec<&Value> {
+        checks
+            .iter()
+            .filter(|x| get(x, "status").and_then(Value::as_str) == Some(s))
+            .collect()
+    };
+    let (fails, warns, infos, oks) = (of("fail"), of("warn"), of("info"), of("ok"));
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+
+    let mut lines = vec![
+        String::new(),
+        style.paint(Tone::Structure, &format!("CA doctor · {when}")),
+        String::new(),
+    ];
+    let notes = if infos.is_empty() {
+        String::new()
+    } else {
+        plural(infos.len(), "note", "notes")
+    };
+    if fails.is_empty() && warns.is_empty() {
+        let mut v = format!(
+            "{} all {} passed",
+            style.mark(Mark::Success),
+            plural(oks.len(), "check", "checks")
+        );
+        if !notes.is_empty() {
+            v.push_str(&format!("   ·   {notes}"));
         }
-        o.say(&check_line(o, &f("status"), &f("message")));
-        let hint = f("hint");
-        if !hint.is_empty() && hint != "null" {
-            o.say(&format!("        → {hint}"));
+        lines.push(v);
+    } else {
+        let mut parts = Vec::new();
+        if !fails.is_empty() {
+            parts.push(format!("{} failed", fails.len()));
         }
+        if !warns.is_empty() {
+            parts.push(plural(warns.len(), "warning", "warnings"));
+        }
+        parts.push(format!("{} passed", oks.len()));
+        if !notes.is_empty() {
+            parts.push(notes);
+        }
+        let lead = if fails.is_empty() {
+            style.mark(Mark::Warning)
+        } else {
+            style.mark(Mark::Error)
+        };
+        lines.push(format!("{lead} {}", parts.join("   ·   ")));
     }
-    o.say("");
+
+    let arrow = if style.unicode { "→" } else { "->" };
+    let mut block = |title: &str, items: &[&Value], mark: Mark| {
+        if items.is_empty() {
+            return;
+        }
+        lines.push(String::new());
+        lines.push(style.paint(Tone::Structure, title));
+        // one row per check, a node's checks under the node
+        struct Row {
+            heading: String,
+            node: String,
+            kind: String,
+            msg: String,
+            hint: String,
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        for x in items {
+            let f = |k: &str| json::tsv(get(x, k).unwrap_or(&Value::Null));
+            let (section, id, mut msg) = (f("section"), f("id"), plain(&f("message")));
+            let (mut heading, mut node, mut kind) = (section.clone(), String::new(), String::new());
+            if section == "Nodes"
+                && let Some((n, k)) = id.rsplit_once('.')
+            {
+                heading = format!("Nodes · {n}");
+                if let Some(rest) = msg.strip_prefix(&format!("{n}: ")) {
+                    msg = rest.to_owned();
+                }
+                (node, kind) = (n.to_owned(), k.to_owned());
+            }
+            let hint = f("hint");
+            let hint = if hint == "null" { String::new() } else { hint };
+            rows.push(Row {
+                heading,
+                node,
+                kind,
+                msg,
+                hint,
+            });
+        }
+        // the same finding on three or more nodes is one line: a fresh setup would otherwise
+        // repeat it once per node
+        for (kind, label) in REPEATED {
+            let hits: Vec<usize> = (0..rows.len())
+                .filter(|&i| rows.get(i).is_some_and(|r| r.kind == kind))
+                .collect();
+            let (Some(&first), true) = (hits.first(), hits.len() >= 3) else {
+                continue;
+            };
+            let names: Vec<&str> = hits
+                .iter()
+                .filter_map(|&i| rows.get(i).map(|r| r.node.as_str()))
+                .collect();
+            let hint = rows
+                .get(first)
+                .map(|r| r.hint.replace(&r.node, "<name>"))
+                .unwrap_or_default();
+            let merged = Row {
+                heading: "Nodes".to_owned(),
+                node: String::new(),
+                kind: String::new(),
+                msg: format!("{label}: {}", names.join(" ")),
+                hint,
+            };
+            let mut i = 0;
+            rows.retain(|r| {
+                i += 1;
+                r.kind != kind || i - 1 == first
+            });
+            if let Some(slot) = rows.get_mut(first) {
+                *slot = merged;
+            }
+        }
+        let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for r in rows {
+            match groups.iter_mut().find(|g| g.0 == r.heading) {
+                Some(g) => g.1.push((r.msg, r.hint)),
+                None => groups.push((r.heading, vec![(r.msg, r.hint)])),
+            }
+        }
+        for (heading, rows) in groups {
+            lines.push(format!("  {}", style.paint(Tone::Secondary, &heading)));
+            for (msg, hint) in rows {
+                lines.push(format!("    {} {msg}", style.mark(mark)));
+                if !hint.is_empty() {
+                    lines.push(format!("        {arrow} {hint}"));
+                }
+            }
+        }
+    };
+    block("Failed", &fails, Mark::Error);
+    block("Warnings", &warns, Mark::Warning);
+    block("Notes", &infos, Mark::Progress);
+    if all {
+        block("Passed", &oks, Mark::Success);
+    } else if !oks.is_empty() {
+        lines.push(String::new());
+        lines.push(style.paint(
+            Tone::Secondary,
+            &format!(
+                "{} not shown: ca doctor --all lists them",
+                plural(oks.len(), "passing check", "passing checks")
+            ),
+        ));
+    }
+    lines.push(String::new());
+    lines
 }
 
 // ── Tools ───────────────────────────────────────────────────────────────────
@@ -190,7 +348,7 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
                 "fail",
                 "conf",
                 &format!("{path} does not parse: [✗] {}", f.msg),
-                "",
+                &format!("fix the line it names in {path}, or restore a backup: ca restore --help"),
             );
             return None;
         }
@@ -266,7 +424,7 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 "fail",
                 &id,
                 &format!("{name} certificate missing: {file}"),
-                "",
+                "restore the file from a backup (ca restore --help): nothing can be issued without it",
             );
             continue;
         }
@@ -276,7 +434,7 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 "fail",
                 &id,
                 &format!("{name} certificate unreadable: {file}"),
-                "",
+                "the file is not a valid certificate: restore it from a backup (ca restore --help)",
             ),
             Some(d) if d < 30 => c.add(
                 "PKI",
@@ -321,7 +479,7 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             "fail",
             "trust",
             &format!("trust bundle missing: {chain}"),
-            "",
+            "restore it from a backup (ca restore --help): nodes verify against this bundle",
         );
     }
 
@@ -546,25 +704,32 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
             .iter()
             .any(|n| get(n, "name").unwrap_or(&Value::Null) == want)
     };
-    let mut problems: Vec<String> = Vec::new();
+    // (what is wrong, what to do)
+    let mut problems: Vec<(String, String)> = Vec::new();
     for r in list(&reg.doc, "routes") {
         for k in ["outreach_node", "app_node"] {
             if !enrolled(get(r, k)) {
-                problems.push(format!(
-                    "route {}: {} node {} is not enrolled",
-                    tostring(get(r, "name").unwrap_or(&Value::Null)),
-                    k.replacen("_node", "", 1),
-                    tostring(get(r, k).unwrap_or(&Value::Null))
+                let route = tostring(get(r, "name").unwrap_or(&Value::Null));
+                problems.push((
+                    format!(
+                        "route {route}: {} node {} is not enrolled",
+                        k.replacen("_node", "", 1),
+                        tostring(get(r, k).unwrap_or(&Value::Null))
+                    ),
+                    format!("ca route rm {route}, or enroll the node: ca node add <name>"),
                 ));
             }
         }
     }
     for x in list(&reg.doc, "certs") {
         if !enrolled(get(x, "node")) {
-            problems.push(format!(
-                "cert {}: node {} is not enrolled",
-                tostring(get(x, "id").unwrap_or(&Value::Null)),
-                tostring(get(x, "node").unwrap_or(&Value::Null))
+            let id = tostring(get(x, "id").unwrap_or(&Value::Null));
+            problems.push((
+                format!(
+                    "cert {id}: node {} is not enrolled",
+                    tostring(get(x, "node").unwrap_or(&Value::Null))
+                ),
+                format!("ca cert rm {id}, or enroll the node: ca node add <name>"),
             ));
         }
     }
@@ -581,7 +746,10 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
         .map(|p| format!("{p} "))
         .collect();
     if !bad.is_empty() {
-        problems.push(format!("unusable cert profile(s): {bad}"));
+        problems.push((
+            format!("unusable cert profile(s): {bad}"),
+            "ca profile ls shows the profiles that exist; ca profile apply <profile> --all repoints certs".to_owned(),
+        ));
     }
     let mut pairs: Vec<(String, String)> = all
         .iter()
@@ -601,7 +769,10 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
             .flat_map(|x| list(x, "services"))
             .any(|v| get(v, "name").and_then(Value::as_str) == Some(s.as_str()));
         if !has {
-            problems.push(format!("service {s} is not registered on node {n}"));
+            problems.push((
+                format!("service {s} is not registered on node {n}"),
+                format!("ca service add {s} --node {n}, or remove the cert that uses it"),
+            ));
         }
     }
     if problems.is_empty() {
@@ -613,8 +784,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
             "",
         );
     } else {
-        for p in problems {
-            c.add("Registry", "fail", "refs", &p, "");
+        for (p, hint) in problems {
+            c.add("Registry", "fail", "refs", &p, &hint);
         }
     }
 
@@ -1417,8 +1588,171 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
 
 #[cfg(test)]
 mod tests {
-    use super::check_line;
+    use super::{check_line, report};
+    use ca_core::json::{Value, json};
     use ca_core::out::Out;
+    use ca_core::render::Style;
+
+    fn check(section: &str, status: &str, id: &str, msg: &str, hint: &str) -> Value {
+        let hint = if hint.is_empty() {
+            Value::Null
+        } else {
+            Value::from(hint)
+        };
+        json!({"section": section, "status": status, "id": id, "message": msg, "hint": hint})
+    }
+
+    fn text(checks: &[Value], all: bool) -> String {
+        report(&Style::PLAIN, checks, all, "2026-12-16 10:00 UTC").join("\n")
+    }
+
+    #[test]
+    fn a_clean_setup_is_one_line_and_the_passing_checks_wait_for_all() {
+        let checks = [
+            check("Config", "ok", "conf", "/etc/ca/ca.conf (fhs layout)", ""),
+            check("PKI", "ok", "signing", "signed by the intermediate", ""),
+        ];
+        let out = text(&checks, false);
+        assert!(out.contains("✔ all 2 checks passed"), "{out}");
+        assert!(
+            out.contains("2 passing checks not shown: ca doctor --all"),
+            "{out}"
+        );
+        assert!(!out.contains("/etc/ca/ca.conf"), "{out}");
+        let all = text(&checks, true);
+        assert!(
+            all.contains("Passed") && all.contains("/etc/ca/ca.conf"),
+            "{all}"
+        );
+        assert!(!all.contains("not shown"), "{all}");
+    }
+
+    #[test]
+    fn the_verdict_comes_first_then_failures_then_warnings() {
+        let checks = [
+            check(
+                "Config",
+                "warn",
+                "conf_mode",
+                "ca.conf is readable by everyone",
+                "chmod 640 ca.conf",
+            ),
+            check(
+                "PKI",
+                "fail",
+                "trust",
+                "trust bundle missing: /x",
+                "restore it",
+            ),
+            check("PKI", "ok", "signing", "fine", ""),
+        ];
+        let out = text(&checks, false);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines.get(1),
+            Some(&"CA doctor · 2026-12-16 10:00 UTC"),
+            "{out}"
+        );
+        assert_eq!(
+            lines.get(3),
+            Some(&"✖ 1 failed   ·   1 warning   ·   1 passed"),
+            "{out}"
+        );
+        let (failed, warnings) = (out.find("Failed"), out.find("Warnings"));
+        assert!(
+            failed.is_some() && warnings.is_some() && failed < warnings,
+            "{out}"
+        );
+        assert!(out.contains("        → restore it"), "{out}");
+        assert!(out.contains("        → chmod 640 ca.conf"), "{out}");
+    }
+
+    #[test]
+    fn a_nodes_checks_sit_under_the_node_without_repeating_its_name() {
+        let checks = [
+            check(
+                "Nodes",
+                "warn",
+                "web-01.hostkey",
+                "web-01: no pinned host key",
+                "ca node pin web-01",
+            ),
+            check(
+                "Nodes",
+                "warn",
+                "web-01.agent",
+                "web-01: legacy node",
+                "ca node upgrade web-01",
+            ),
+            check(
+                "Nodes",
+                "warn",
+                "db-01.agent",
+                "db-01: legacy node",
+                "ca node upgrade db-01",
+            ),
+        ];
+        let out = text(&checks, false);
+        assert!(
+            out.contains("  Nodes · web-01\n    ▲ no pinned host key"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    ▲ legacy node\n        → ca node upgrade web-01"),
+            "{out}"
+        );
+        assert_eq!(out.matches("Nodes · web-01").count(), 1, "{out}");
+        assert!(out.contains("Nodes · db-01"), "{out}");
+        assert!(!out.contains("web-01: "), "{out}");
+    }
+
+    #[test]
+    fn the_same_finding_on_three_nodes_is_one_line() {
+        let pin = |n: &str| {
+            check(
+                "Nodes",
+                "warn",
+                &format!("{n}.hostkey"),
+                &format!("{n}: no pinned host key for 10.0.0.1:22"),
+                &format!("ca node pin {n}"),
+            )
+        };
+        let checks = [pin("a-01"), pin("b-01"), pin("c-01")];
+        let out = text(&checks, false);
+        assert!(
+            out.contains("no pinned host key (pinned on first contact): a-01 b-01 c-01"),
+            "{out}"
+        );
+        assert!(out.contains("→ ca node pin <name>"), "{out}");
+        assert_eq!(out.matches("▲").count(), 2, "{out}"); // the summary and the one line
+        // two nodes stay as they are
+        let two = text(&[pin("a-01"), pin("b-01")], false);
+        assert!(
+            two.contains("Nodes · a-01") && two.contains("Nodes · b-01"),
+            "{two}"
+        );
+    }
+
+    #[test]
+    fn ascii_terminals_get_ascii_marks_and_arrows() {
+        let checks = [check(
+            "PKI",
+            "fail",
+            "trust",
+            "trust bundle missing",
+            "restore it",
+        )];
+        let style = Style {
+            unicode: false,
+            ..Style::PLAIN
+        };
+        let out = report(&style, &checks, false, "now").join("\n");
+        assert!(
+            out.contains("x 1 failed") && out.contains("-> restore it"),
+            "{out}"
+        );
+        assert!(!out.contains('✖') && !out.contains('→'), "{out}");
+    }
 
     #[test]
     fn a_check_line_has_one_mark_and_info_is_a_progress_mark() {
