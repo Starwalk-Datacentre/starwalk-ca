@@ -243,7 +243,19 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(check passphrase)" = warn ]                                              # plain file in the test setup
   [ "$(jq -r '[.checks[] | select(.status == "warn") | .hint] | all(. != null)' <<< "$out")" = true ]
   run "$CA" doctor --offline --strict;   [ "$status" -eq 1 ]
-  run "$CA" doctor --offline;            [ "$status" -eq 0 ]; [[ "$output" == *"→"* && "$output" == *"warning(s)"* ]]
+  run env LC_ALL=C.UTF-8 "$CA" doctor --offline;  [ "$status" -eq 0 ]
+  [[ "$output" == *"CA doctor ·"* && "$output" == *"▲ "*" warning"* && "$output" == *" passed"* ]]
+  [[ "$output" == *"→"* && "$output" == *"Warnings"* ]]
+  [[ "$output" == *"passing checks not shown: ca doctor --all"* ]]
+  run env LC_ALL=C "$CA" doctor --offline;        [ "$status" -eq 0 ]; [[ "$output" == *"->"* && "$output" != *"→"* ]]
+}
+
+@test "doctor: the passing checks are listed with --all, and --json always has them" {
+  renewed
+  run env LC_ALL=C.UTF-8 "$CA" doctor --offline --all
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Passed"* && "$output" == *"✔ "* && "$output" != *"not shown"* ]]
+  [ "$(jq '[.checks[] | select(.status == "ok")] | length' <<< "$(doctor --offline)")" -gt 0 ]
 }
 
 @test "doctor: finds a wrong key, expired certs, dangling references, unreachable and skewed nodes" {
