@@ -2,6 +2,7 @@
 //! through the bootstrap window), `node pin`, `node set`, `node upgrade` and
 //! `node bundle`.
 
+use ca_core::render::Mark;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1049,9 +1050,8 @@ pub(super) fn bundle(ctx: &mut Ctx) -> Result<u8, Fail> {
     }
     let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), &b.script);
     ctx.out.stderr(&format!(
-        "{}[*]{} agent {}: copy it to the node and run 'sudo bash <file>' there; keys and config stay\n",
-        ctx.out.cyan(),
-        ctx.out.reset(),
+        "{} agent {}: copy it to the node and run 'sudo bash <file>' there; keys and config stay\n",
+        ctx.out.mark(Mark::Progress),
         b.release
     ));
     Ok(exit::OK)

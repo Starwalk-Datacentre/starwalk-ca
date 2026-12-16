@@ -757,12 +757,7 @@ fn fmt_doctor(out: &Out, doc: &Value) -> Vec<String> {
         for c in checks.iter().filter(|c| get_str(c, "section") == *sec) {
             let status = get_str(c, "status");
             let msg = get_str(c, "message");
-            lines.push(match status.as_str() {
-                "ok" => format!("    {}[✓]{} {msg}", out.green(), out.reset()),
-                "warn" => format!("    {}[!]{} {msg}", out.yellow(), out.reset()),
-                "fail" => format!("    {}[✗]{} {msg}", out.red(), out.reset()),
-                _ => format!("    {}[·] {msg}{}", out.dim(), out.reset()),
-            });
+            lines.push(super::doctor::check_line(out, &status, &msg));
             if let Some(h) = get(c, "hint").filter(|v| !v.is_null()) {
                 lines.push(format!("        → {}", json::tostring(h)));
             }

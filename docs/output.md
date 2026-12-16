@@ -48,6 +48,12 @@ becomes `~`.
 
 All of them are in one table in `render.rs` (`Mark::symbol`), so changing a symbol is one line.
 
+The marks start a message line everywhere: `ca` (`Out::info`, `ok`, `warn`, `err`), the node
+bootstrap (`ca-agent bootstrap`) and the shell installers (`install.sh`, `node/install.sh`,
+`get.sh`, `node/get.sh`, `packaging/repair-credential.sh`). The shell scripts and the bootstrap
+pick UTF-8 or ASCII by the same locale rule. A step that cannot go on is an error (`✖`), a
+problem that does not stop the run is a warning (`▲`).
+
 ## Tables
 
 - No divider bars, no leading indent, two spaces between columns, a bold header, and no trailing

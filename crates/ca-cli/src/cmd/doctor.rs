@@ -6,6 +6,7 @@
 //! One deliberate difference: the Tools section. 1.2.x checks for bash, jq,
 //! ssh, openssl, step and friends; 2.0 needs none of them.
 
+use ca_core::render::Mark;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -119,6 +120,20 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     Ok(exit::OK)
 }
 
+/// One check as a line: its mark, then its message. A message can carry the internal `[✗] ` or
+/// `[!] ` prefix of an agent's note; it is dropped here, so the line has one mark. (`--json` keeps
+/// the message as it is.)
+pub(super) fn check_line(o: &ca_core::out::Out, status: &str, message: &str) -> String {
+    let msg = message.replace("[✗] ", "").replace("[!] ", "");
+    let mark = match status {
+        "ok" => o.mark(Mark::Success),
+        "warn" => o.mark(Mark::Warning),
+        "fail" => o.mark(Mark::Error),
+        _ => o.mark(Mark::Progress),
+    };
+    format!("    {mark} {msg}")
+}
+
 fn print(ctx: &Ctx, checks: &[Value]) {
     let o = &ctx.out;
     o.say("");
@@ -131,13 +146,7 @@ fn print(ctx: &Ctx, checks: &[Value]) {
             o.say(&format!("  {}{section}{}", o.bold(), o.reset()));
             prev = section;
         }
-        let msg = f("message");
-        match f("status").as_str() {
-            "ok" => o.say(&format!("    {}[✓]{} {msg}", o.green(), o.reset())),
-            "warn" => o.say(&format!("    {}[!]{} {msg}", o.yellow(), o.reset())),
-            "fail" => o.say(&format!("    {}[✗]{} {msg}", o.red(), o.reset())),
-            _ => o.say(&format!("    {}[·] {msg}{}", o.dim(), o.reset())),
-        }
+        o.say(&check_line(o, &f("status"), &f("message")));
         let hint = f("hint");
         if !hint.is_empty() && hint != "null" {
             o.say(&format!("        → {hint}"));
@@ -1403,5 +1412,30 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 &format!("make {d} writable for the ca user (and ReadWritePaths= in the unit)"),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_line;
+    use ca_core::out::Out;
+
+    #[test]
+    fn a_check_line_has_one_mark_and_info_is_a_progress_mark() {
+        let o = Out::default();
+        let line = check_line(
+            &o,
+            "fail",
+            "web-01 unreachable: [✗] agent on web-01: fenced",
+        );
+        assert!(!line.contains("[✗]"), "{line}");
+        assert!(
+            line.ends_with("web-01 unreachable: agent on web-01: fenced"),
+            "{line}"
+        );
+        // an info check is neither ok nor a problem: the progress mark, not the old dot
+        let info = check_line(&o, "info", "skipped (--offline)");
+        assert!(info.contains('●') || info.contains(" * "), "{info}");
+        assert!(!info.contains('·'), "{info}");
     }
 }

@@ -7,6 +7,7 @@ mod plan;
 mod run;
 mod signer;
 
+use ca_core::render::Mark;
 use std::collections::HashMap;
 
 use ca_core::conf::Config;
@@ -430,11 +431,22 @@ fn print_summary(ctx: &Ctx, report: &Value) {
             let na = json::get(r, "not_after")
                 .filter(|v| json::truthy(Some(v)))
                 .map_or_else(|| "?".to_owned(), json::tostring);
-            text.push_str(&format!("    [✓] {id} ({node}/{svc}): valid until {na}\n"));
+            text.push_str(&format!(
+                "    {} {id} ({node}/{svc}): valid until {na}\n",
+                ctx.out.mark(Mark::Success)
+            ));
         } else if json::truthy(json::get(r, "halted")) {
-            text.push_str(&format!("    [~] {id} ({node}/{svc}): {}\n", s(r, "error")));
+            text.push_str(&format!(
+                "    {} {id} ({node}/{svc}): {}\n",
+                ctx.out.mark(Mark::Warning),
+                s(r, "error")
+            ));
         } else {
-            text.push_str(&format!("    [✗] {id} ({node}/{svc}): {}\n", s(r, "error")));
+            text.push_str(&format!(
+                "    {} {id} ({node}/{svc}): {}\n",
+                ctx.out.mark(Mark::Error),
+                s(r, "error")
+            ));
         }
     }
     ctx.out.data(&text);

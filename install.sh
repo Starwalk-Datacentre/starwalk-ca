@@ -33,14 +33,19 @@ for a in "$@"; do
 done
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-  RED=$'\033[0;31m' GREEN=$'\033[0;32m' YELLOW=$'\033[1;33m' CYAN=$'\033[0;36m' BOLD=$'\033[1m' RESET=$'\033[0m'
+  RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' DIM=$'\033[2m' BOLD=$'\033[1m' RESET=$'\033[0m'
 else
-  RED="" GREEN="" YELLOW="" CYAN="" BOLD="" RESET=""
+  RED="" GREEN="" YELLOW="" DIM="" BOLD="" RESET=""
 fi
-info()    { echo "${CYAN}[*]${RESET} $*"; }
-ok()      { echo "${GREEN}[✓]${RESET} $*"; }
-warn()    { echo "${YELLOW}[!]${RESET} $*" >&2; }
-fail()    { echo "${RED}[✗]${RESET} $*" >&2; exit 1; }
+# marks (docs/output.md): ✔ ▲ ✖ ●, or + ! x * where the locale is not UTF-8
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) M_OK="✔" M_WARN="▲" M_ERR="✖" M_INFO="●" ;;
+  *) M_OK="+" M_WARN="!" M_ERR="x" M_INFO="*" ;;
+esac
+info()    { echo "${DIM}${M_INFO}${RESET} $*"; }
+ok()      { echo "${GREEN}${M_OK}${RESET} $*"; }
+warn()    { echo "${YELLOW}${M_WARN}${RESET} $*" >&2; }
+fail()    { echo "${RED}${M_ERR}${RESET} $*" >&2; exit 1; }
 heading() { echo ""; echo "${BOLD}$*${RESET}"; }
 
 VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$SRC_DIR/lib/core.sh")"
