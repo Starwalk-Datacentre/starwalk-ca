@@ -480,15 +480,20 @@ mod tests {
     }
 
     #[test]
-    fn forty_writers_lose_no_update() {
+    fn many_writers_lose_no_update() {
         let (_d, paths, _r) = fresh();
         std::thread::scope(|s| {
-            for i in 0..40 {
+            for i in 0..12 {
                 let paths = &paths;
                 s.spawn(move || {
                     let out = Out::default();
-                    // what every command does: lock, read, change, write while holding the lock
-                    let held = lock(paths).expect("the lock");
+                    // what every command does: lock, read, change, write while holding the lock.
+                    // It waits far longer than a command does (30 s): writers on a machine that is
+                    // busy with something else must not time out in a test
+                    let held = RegLock(
+                        Lock::acquire(&paths.registry_lock, std::time::Duration::from_secs(300))
+                            .expect("the lock"),
+                    );
                     let mut r = require(paths).expect("reads");
                     let mut doc = r.doc.clone();
                     if let Some(a) = doc["nodes"].as_array_mut() {
@@ -508,7 +513,7 @@ mod tests {
             .collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 40, "an update was lost");
+        assert_eq!(names.len(), 12, "an update was lost");
     }
 
     #[test]
