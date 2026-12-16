@@ -28,13 +28,141 @@ use crate::Ctx;
 use crate::remote::{self, Link, agent_raw, hello_json};
 use crate::spec::Parsed;
 
+/// Every check `ca doctor` can emit. A check is added with one of these, so none can be emitted
+/// without being listed here, and `docs/rust/contract.md` documents the same list (a unit test
+/// compares the two). Within 2.x a section and id pair is not renamed, reused or dropped.
+mod ids {
+    /// A check: its section and its id.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct Id {
+        section: &'static str,
+        name: &'static str,
+    }
+
+    /// A check made once per node: its id is `<node>.<name>`, in the `Nodes` section.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct NodeId {
+        name: &'static str,
+    }
+
+    impl Id {
+        pub(super) fn section(self) -> &'static str {
+            self.section
+        }
+        pub(super) fn name(self) -> &'static str {
+            self.name
+        }
+    }
+
+    impl NodeId {
+        pub(super) fn name(self) -> &'static str {
+            self.name
+        }
+    }
+
+    macro_rules! checks {
+        (plain { $($c:ident = ($section:literal, $id:literal);)* }
+         node { $($n:ident = $nid:literal;)* }) => {
+            $(pub(super) const $c: Id = Id { section: $section, name: $id };)*
+            $(pub(super) const $n: NodeId = NodeId { name: $nid };)*
+
+            /// `Section/id` of every check, a node's as `Nodes/<node>.name`.
+            #[cfg(test)]
+            pub(super) fn listing() -> Vec<String> {
+                let mut all: Vec<String> = vec![
+                    $(format!("{}/{}", $c.section, $c.name),)*
+                    $(format!("Nodes/<node>.{}", $n.name),)*
+                ];
+                all.sort();
+                all
+            }
+        };
+    }
+
+    checks! {
+        plain {
+            TOOLS_BINARY = ("Tools", "binary");
+            CONFIG_CONF = ("Config", "conf");
+            CONFIG_CONF_MODE = ("Config", "conf_mode");
+            CONFIG_DATA_DIR = ("Config", "data_dir");
+            CONFIG_LAYOUT = ("Config", "layout");
+            PKI_INTERMEDIATE_CERT = ("PKI", "intermediate_cert");
+            PKI_PASSPHRASE = ("PKI", "passphrase");
+            PKI_ROOT_CERT = ("PKI", "root_cert");
+            PKI_ROOT_KEY = ("PKI", "root_key");
+            PKI_SIGNING = ("PKI", "signing");
+            PKI_SIGNING_KEY = ("PKI", "signing_key");
+            PKI_TRUST = ("PKI", "trust");
+            REGISTRY_REFS = ("Registry", "refs");
+            REGISTRY_REGISTRY = ("Registry", "registry");
+            REGISTRY_SCHEMA = ("Registry", "schema");
+            STATE_LAST_RUN = ("State", "last_run");
+            STATE_STATE = ("State", "state");
+            STATE_TICK = ("State", "tick");
+            CERTS_CERTS = ("Certs", "certs");
+            CERTS_EXPIRED = ("Certs", "expired");
+            CERTS_EXPIRING = ("Certs", "expiring");
+            CERTS_FAILING = ("Certs", "failing");
+            CERTS_NEVER = ("Certs", "never");
+            NODES_SKIPPED = ("Nodes", "nodes");
+            SCHEDULING_CREDENTIAL = ("Scheduling", "credential");
+            SCHEDULING_CRON = ("Scheduling", "cron");
+            SCHEDULING_SERVICE = ("Scheduling", "service");
+            SCHEDULING_TIMER = ("Scheduling", "timer");
+            HA_DATA = ("HA", "data");
+            HA_FAILOVER = ("HA", "failover");
+            HA_HEARTBEAT = ("HA", "heartbeat");
+            HA_ROLE = ("HA", "role");
+            HA_STANDBY = ("HA", "standby");
+            HA_SYNC = ("HA", "sync");
+            HOST_DISK = ("Host", "disk");
+            HOST_TIME = ("Host", "time");
+            HOST_WRITABLE = ("Host", "writable");
+            NOTIFICATIONS_METRICS = ("Notifications", "metrics");
+            NOTIFICATIONS_NONE = ("Notifications", "none");
+            NOTIFICATIONS_WEBHOOKS = ("Notifications", "webhooks");
+        }
+        node {
+            NODE_AGENT = "agent";
+            NODE_CLOCK = "clock";
+            NODE_EPOCH = "epoch";
+            NODE_HOSTKEY = "hostkey";
+            NODE_REACH = "reach";
+            NODE_TEMPLATES = "templates";
+            NODE_VERSION = "version";
+        }
+    }
+}
+
 /// The checks so far, in order.
 #[derive(Default)]
 struct Checks(Vec<Value>);
 
 impl Checks {
     /// `_dr <section> <ok|warn|fail|info> <id> <message> [hint]`
-    fn add(&mut self, section: &str, status: &str, id: &str, msg: &str, hint: &str) {
+    fn add(&mut self, check: ids::Id, status: &str, msg: &str, hint: &str) {
+        self.push(check.section(), check.name(), status, msg, hint);
+    }
+
+    /// A check made once per node: its id is `<node>.<name>`, in the `Nodes` section.
+    fn add_node(&mut self, node: &str, check: ids::NodeId, status: &str, msg: &str, hint: &str) {
+        self.push(
+            "Nodes",
+            &format!("{node}.{}", check.name()),
+            status,
+            msg,
+            hint,
+        );
+    }
+
+    fn push(&mut self, section: &str, id: &str, status: &str, msg: &str, hint: &str) {
+        // a warn or a fail added without a hint is a bug in that check: tests stop on it, and a
+        // release still keeps the promise of docs/rust/contract.md (see `hint_of`)
+        debug_assert!(
+            !hint.is_empty() || !matches!(status, "warn" | "fail"),
+            "the {status} check {section}/{id} has no hint"
+        );
+        let hint = hint_of(status, hint);
         let hint = if hint.is_empty() {
             Value::Null
         } else {
@@ -43,6 +171,19 @@ impl Checks {
         self.0
             .push(json!({"section": section, "status": status, "id": id,
                            "message": msg, "hint": hint}));
+    }
+}
+
+/// What a `warn` or a `fail` says when it was added without a hint.
+const FALLBACK_HINT: &str = "see docs/troubleshooting.md";
+
+/// The hint to print. docs/rust/contract.md promises every `warn` and `fail` a hint, so one that
+/// has none gets `FALLBACK_HINT`: the promise is kept in the one place every check goes through.
+fn hint_of<'a>(status: &str, hint: &'a str) -> &'a str {
+    if hint.is_empty() && matches!(status, "warn" | "fail") {
+        FALLBACK_HINT
+    } else {
+        hint
     }
 }
 
@@ -81,7 +222,7 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     if registry_ok && config_ok {
         if offline {
-            c.add("Nodes", "info", "nodes", "skipped (--offline)", "");
+            c.add(ids::NODES_SKIPPED, "info", "skipped (--offline)", "");
         } else {
             nodes(ctx, &mut c);
         }
@@ -337,9 +478,8 @@ pub(super) fn report(style: &Style, checks: &[Value], all: bool, when: &str) -> 
 
 fn tools(c: &mut Checks) {
     c.add(
-        "Tools",
+        ids::TOOLS_BINARY,
         "ok",
-        "binary",
         &format!("ca {VERSION}: one static binary — no jq, ssh, openssl or step needed"),
         "",
     );
@@ -351,9 +491,8 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
     let path = ctx.paths.conf.display().to_string();
     if !ctx.paths.conf.is_file() {
         c.add(
-            "Config",
+            ids::CONFIG_CONF,
             "fail",
-            "conf",
             &format!("no CA config at {path}"),
             "create the CA: sudo ca init --name <name>",
         );
@@ -364,9 +503,8 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
         Ok(conf) => conf,
         Err(f) => {
             c.add(
-                "Config",
+                ids::CONFIG_CONF,
                 "fail",
-                "conf",
                 &format!("{path} does not parse: [✗] {}", f.msg),
                 &format!("fix the line it names in {path}, or restore a backup: ca restore --help"),
             );
@@ -378,9 +516,8 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
     }
     let layout = ctx.paths.layout;
     c.add(
-        "Config",
+        ids::CONFIG_CONF,
         "ok",
-        "conf",
         &format!("{path} ({} layout)", layout.as_str()),
         "",
     );
@@ -388,9 +525,8 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
         && !m.ends_with('0')
     {
         c.add(
-            "Config",
+            ids::CONFIG_CONF_MODE,
             "warn",
-            "conf_mode",
             &format!("{path} is readable by everyone (mode {m})"),
             &format!("chmod 640 {path}"),
         );
@@ -399,16 +535,14 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
         let data = ctx.paths.data_dir.display().to_string();
         match mode_of(&ctx.paths.data_dir) {
             Some(m) if m == "700" => c.add(
-                "Config",
+                ids::CONFIG_DATA_DIR,
                 "ok",
-                "data_dir",
                 &format!("{data} is private (mode 700)"),
                 "",
             ),
             Some(m) => c.add(
-                "Config",
+                ids::CONFIG_DATA_DIR,
                 "warn",
-                "data_dir",
                 &format!("{data} has mode {m} — it holds the CA keys"),
                 &format!("chmod 700 {data}"),
             ),
@@ -417,9 +551,8 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
     }
     if layout == Layout::Legacy {
         c.add(
-            "Config",
+            ids::CONFIG_LAYOUT,
             "warn",
-            "layout",
             "legacy /opt/ca layout",
             "sudo ca migrate --layout",
         );
@@ -430,19 +563,20 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
 // ── PKI ─────────────────────────────────────────────────────────────────────
 
 fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
-    for (name, file) in [
-        ("root", conf.get("CA_CERT")),
-        ("intermediate", conf.get("CA_INTERMEDIATE_CERT")),
+    for (name, ca_cert, file) in [
+        ("root", ids::PKI_ROOT_CERT, conf.get("CA_CERT")),
+        (
+            "intermediate",
+            ids::PKI_INTERMEDIATE_CERT,
+            conf.get("CA_INTERMEDIATE_CERT"),
+        ),
     ] {
         if file.is_empty() {
             continue;
         }
-        let id = format!("{name}_cert");
         if !Path::new(file).is_file() {
-            c.add(
-                "PKI",
+            c.add(ca_cert,
                 "fail",
-                &id,
                 &format!("{name} certificate missing: {file}"),
                 "restore the file from a backup (ca restore --help): nothing can be issued without it",
             );
@@ -450,33 +584,24 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
         }
         match days_left(file) {
             None => c.add(
-                "PKI",
+                ca_cert,
                 "fail",
-                &id,
                 &format!("{name} certificate unreadable: {file}"),
                 "the file is not a valid certificate: restore it from a backup (ca restore --help)",
             ),
             Some(d) if d < 30 => c.add(
-                "PKI",
+                ca_cert,
                 "fail",
-                &id,
                 &format!("{name} CA expires in {d} day(s)"),
                 &format!("issue a new {name} CA before it expires — every cert chains to it"),
             ),
             Some(d) if d < 180 => c.add(
-                "PKI",
+                ca_cert,
                 "warn",
-                &id,
                 &format!("{name} CA expires in {d} days"),
                 "plan the CA rotation",
             ),
-            Some(d) => c.add(
-                "PKI",
-                "ok",
-                &id,
-                &format!("{name} CA valid for {d} days"),
-                "",
-            ),
+            Some(d) => c.add(ca_cert, "ok", &format!("{name} CA valid for {d} days"), ""),
         }
     }
     let chain = conf.get("CA_CHAIN");
@@ -487,17 +612,15 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             .filter(|l| l.contains("BEGIN CERTIFICATE"))
             .count();
         c.add(
-            "PKI",
+            ids::PKI_TRUST,
             "ok",
-            "trust",
             &format!("trust bundle {chain} ({n} certificate(s))"),
             "",
         );
     } else {
         c.add(
-            "PKI",
+            ids::PKI_TRUST,
             "fail",
-            "trust",
             &format!("trust bundle missing: {chain}"),
             "restore it from a backup (ca restore --help): nodes verify against this bundle",
         );
@@ -507,33 +630,29 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
     let key_enc = conf.get("CA_KEY_ENC");
     if inter.is_empty() {
         c.add(
-            "PKI",
+            ids::PKI_SIGNING,
             "warn",
-            "signing",
             "certs are signed with the root key",
             "sudo ca pki use-intermediate",
         );
     } else {
         c.add(
-            "PKI",
+            ids::PKI_SIGNING,
             "ok",
-            "signing",
             "certs are signed by the intermediate CA",
             "",
         );
         if is_file(key_enc) {
             c.add(
-                "PKI",
+                ids::PKI_ROOT_KEY,
                 "warn",
-                "root_key",
                 &format!("the root key is still on this host ({key_enc})"),
                 "sudo ca pki root export --output <offline media> --remove",
             );
         } else {
             c.add(
-                "PKI",
+                ids::PKI_ROOT_KEY,
                 "ok",
-                "root_key",
                 "the root key is not on this host",
                 "",
             );
@@ -554,9 +673,8 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             .is_ok_and(|s| s.success());
         let how = if tpm { "TPM available" } else { "host key" };
         c.add(
-            "PKI",
+            ids::PKI_PASSPHRASE,
             "ok",
-            "passphrase",
             &format!("passphrase sealed with systemd-creds ({how})"),
             "",
         );
@@ -566,9 +684,8 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             f => f,
         };
         c.add(
-            "PKI",
+            ids::PKI_PASSPHRASE,
             "warn",
-            "passphrase",
             &format!("passphrase kept in a plain file ({file}), not sealed"),
             "re-seal it with systemd-creds, or accept the risk for this host",
         );
@@ -580,9 +697,8 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
         ca_core::secret::ca_passphrase(&ctx.paths, conf, &muted).filter(|p| !p.is_empty())
     else {
         c.add(
-            "PKI",
+            ids::PKI_SIGNING_KEY,
             "info",
-            "signing_key",
             "signing key not tested (passphrase not available to this user — run: sudo ca doctor)",
             "",
         );
@@ -604,17 +720,15 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             });
         if matches {
             c.add(
-                "PKI",
+                ids::PKI_SIGNING_KEY,
                 "ok",
-                "signing_key",
                 "the signing key decrypts and matches its certificate",
                 "",
             );
         } else {
             c.add(
-                "PKI",
+                ids::PKI_SIGNING_KEY,
                 "fail",
-                "signing_key",
                 &format!(
                     "the signing key does not decrypt with the passphrase, or does not match {cert}"
                 ),
@@ -630,26 +744,23 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
         });
         if ok {
             c.add(
-                "PKI",
+                ids::PKI_SIGNING_KEY,
                 "ok",
-                "signing_key",
                 "the root key decrypts with the passphrase",
                 "",
             );
         } else {
             c.add(
-                "PKI",
+                ids::PKI_SIGNING_KEY,
                 "fail",
-                "signing_key",
                 "the root key does not decrypt with the passphrase",
                 broken,
             );
         }
     } else {
         c.add(
-            "PKI",
+            ids::PKI_SIGNING_KEY,
             "fail",
-            "signing_key",
             "no signing key found",
             &format!(
                 "check CA_INTERMEDIATE_KEY / CA_KEY_ENC in {}",
@@ -676,9 +787,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
         .filter(Value::is_object)
     else {
         c.add(
-            "Registry",
+            ids::REGISTRY_REGISTRY,
             "fail",
-            "registry",
             &format!("{rpath} is not valid JSON"),
             &format!("restore: {rpath}.bak"),
         );
@@ -690,9 +800,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     };
     if schema != "2" {
         c.add(
-            "Registry",
+            ids::REGISTRY_SCHEMA,
             "warn",
-            "schema",
             &format!("registry schema is {schema}"),
             "any ca command upgrades it, or: sudo ca migrate --registry",
         );
@@ -706,9 +815,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
         _ => "0".into(),
     };
     c.add(
-        "Registry",
+        ids::REGISTRY_SCHEMA,
         "ok",
-        "schema",
         &format!(
             "registry schema 2: {n_nodes} node(s), {} route(s), {} cert(s)",
             list(&reg.doc, "routes").len(),
@@ -797,15 +905,14 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     }
     if problems.is_empty() {
         c.add(
-            "Registry",
+            ids::REGISTRY_REFS,
             "ok",
-            "refs",
             "all routes and certs point at enrolled nodes, registered services and usable profiles",
             "",
         );
     } else {
         for (p, hint) in problems {
-            c.add("Registry", "fail", "refs", &p, &hint);
+            c.add(ids::REGISTRY_REFS, "fail", &p, &hint);
         }
     }
 
@@ -813,9 +920,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     let spath = ctx.paths.state_file.display().to_string();
     if !ctx.paths.state_file.is_file() {
         c.add(
-            "State",
+            ids::STATE_STATE,
             "info",
-            "state",
             "no state yet — nothing has been renewed",
             "",
         );
@@ -825,12 +931,11 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
             .and_then(|b| json::parse(&String::from_utf8_lossy(&b)))
             .is_some_and(|d| get(&d, "schema").is_some_and(|s| json::eq(s, &json!(1))));
         if good {
-            c.add("State", "ok", "state", &format!("{spath} readable"), "");
+            c.add(ids::STATE_STATE, "ok", &format!("{spath} readable"), "");
         } else {
             c.add(
-                "State",
+                ids::STATE_STATE,
                 "fail",
-                "state",
                 &format!("{spath} is unreadable"),
                 "it only holds history: move it aside and renew again",
             );
@@ -840,32 +945,29 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     let t = now();
     match st.get("last_tick") {
         Value::Null | Value::Bool(false) => {
-            c.add("State", "info", "tick", "no renew run recorded yet", "");
+            c.add(ids::STATE_TICK, "info", "no renew run recorded yet", "");
         }
         tick => {
             let tick = tostring(&tick);
             let age = (t - parse_iso(&tick).unwrap_or(0)) / 60;
             if age > 360 {
                 c.add(
-                    "State",
+                    ids::STATE_TICK,
                     "fail",
-                    "tick",
                     &format!("no renew run for {age} minutes (last: {tick})"),
                     "the timer is not running: systemctl status ca-renew.timer",
                 );
             } else if age > 60 {
                 c.add(
-                    "State",
+                    ids::STATE_TICK,
                     "warn",
-                    "tick",
                     &format!("last renew run {age} minutes ago ({tick})"),
                     "the timer should fire every 15 minutes",
                 );
             } else {
                 c.add(
-                    "State",
+                    ids::STATE_TICK,
                     "ok",
-                    "tick",
                     &format!("last renew run {age} minute(s) ago"),
                     "",
                 );
@@ -880,9 +982,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     let lr_raw = |k: &str| tostring(get(&last_run, k).unwrap_or(&Value::Null));
     if lr("failed") != "0" || lr("halted") != "0" {
         c.add(
-            "State",
+            ids::STATE_LAST_RUN,
             "warn",
-            "last_run",
             &format!(
                 "the last renewal run had {} failure(s) and {} halted",
                 lr_raw("failed"),
@@ -911,23 +1012,21 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     let expiring = with(&status_is("expiring"));
     let failing = with(&|x: &Value| !get(x, "last_error").is_none_or(Value::is_null));
     if classified.is_empty() {
-        c.add("Certs", "info", "certs", "no enabled certs", "");
+        c.add(ids::CERTS_CERTS, "info", "no enabled certs", "");
         return;
     }
     if !expired.is_empty() {
         c.add(
-            "Certs",
+            ids::CERTS_EXPIRED,
             "fail",
-            "expired",
             &format!("{} cert(s) expired: {}", expired.len(), expired.join(", ")),
             "ca renew --due",
         );
     }
     if !expiring.is_empty() {
         c.add(
-            "Certs",
+            ids::CERTS_EXPIRING,
             "warn",
-            "expiring",
             &format!(
                 "{} cert(s) close to expiry and not renewed: {}",
                 expiring.len(),
@@ -938,9 +1037,8 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     }
     if !failing.is_empty() {
         c.add(
-            "Certs",
+            ids::CERTS_FAILING,
             "warn",
-            "failing",
             &format!(
                 "{} cert(s) failing to renew: {}",
                 failing.len(),
@@ -951,18 +1049,16 @@ fn registry_state(ctx: &Ctx, c: &mut Checks) {
     }
     if !never.is_empty() {
         c.add(
-            "Certs",
+            ids::CERTS_NEVER,
             "warn",
-            "never",
             &format!("{} cert(s) never issued: {}", never.len(), never.join(", ")),
             "ca renew --due",
         );
     }
     if expired.len() + expiring.len() + failing.len() + never.len() == 0 {
         c.add(
-            "Certs",
+            ids::CERTS_CERTS,
             "ok",
-            "certs",
             &format!("{} cert(s), all current", classified.len()),
             "",
         );
@@ -1002,30 +1098,30 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
             _ => "legacy".into(),
         };
         if nodeops::pinned(ctx, &ip, &port).is_empty() {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_HOSTKEY,
                 "warn",
-                &format!("{n}.hostkey"),
                 &format!("{n}: no pinned host key for {ip}:{port} (pinned on first contact)"),
                 &format!("ca node pin {n}"),
             );
         }
         if !remote::tcp_probe(&ip, &port, 3) {
             seen(&n, false, "port not reachable", None);
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_REACH,
                 "fail",
-                &format!("{n}.reach"),
                 &format!("{n}: {ip}:{port} is not reachable"),
                 "check the node, the network and the firewall",
             );
             continue;
         }
         if agent == "legacy" {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_AGENT,
                 "warn",
-                &format!("{n}.agent"),
                 &format!(
                     "{n}: legacy node (no agent) — broad sudo rules, keys made on the control plane"
                 ),
@@ -1056,10 +1152,10 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 None,
             );
             if why.contains("fenced") {
-                c.add(
-                    "Nodes",
+                c.add_node(
+                    &n,
+                    ids::NODE_EPOCH,
                     "fail",
-                    &format!("{n}.epoch"),
                     &format!("{n} refuses this control plane: {}", after_colon(&why)),
                     "a newer control plane (epoch) has taken over; this one must not renew",
                 );
@@ -1069,10 +1165,8 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 } else {
                     format!(" ({why})")
                 };
-                c.add(
-                    "Nodes",
+                c.add_node(&n, ids::NODE_REACH,
                     "fail",
-                    &format!("{n}.reach"),
                     &format!("{n}: the agent did not answer{paren}"),
                     &format!(
                         "ca node pin {n} --reset if the host key changed; check the control plane key in authorized_keys"
@@ -1094,46 +1188,46 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
             .filter(|f| f.abs() < 1e12)
             .map_or(999_999_999, |f| f as i64);
         seen(&n, true, "", Some(skew));
-        c.add(
-            "Nodes",
+        c.add_node(
+            &n,
+            ids::NODE_REACH,
             "ok",
-            &format!("{n}.reach"),
             &format!("{n}: agent {ver} answers (epoch {hepoch})"),
             "",
         );
         if let Some(rel) = &release
             && &ver != rel
         {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_VERSION,
                 "info",
-                &format!("{n}.version"),
                 &format!("{n}: agent {ver}, this control plane ships {rel}"),
                 &format!("ca node upgrade {n}"),
             );
         }
         let abs = skew.abs();
         if abs > 300 {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_CLOCK,
                 "fail",
-                &format!("{n}.clock"),
                 &format!("{n}: clock is {skew}s off"),
                 "fix time sync on the node — short-lived certs fail on skewed clocks",
             );
         } else if abs > 60 {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_CLOCK,
                 "warn",
-                &format!("{n}.clock"),
                 &format!("{n}: clock is {skew}s off"),
                 "check chrony/timesyncd on the node",
             );
         } else {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_CLOCK,
                 "ok",
-                &format!("{n}.clock"),
                 &format!("{n}: clock within {skew}s"),
                 "",
             );
@@ -1149,10 +1243,10 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
             .filter(|t| !t.is_empty() && !have.contains(&format!(",{t},")))
             .collect();
         if !missing.is_empty() {
-            c.add(
-                "Nodes",
+            c.add_node(
+                &n,
+                ids::NODE_TEMPLATES,
                 "warn",
-                &format!("{n}.templates"),
                 &format!(
                     "{n}: no service template on the node for: {}",
                     missing.join(" ")
@@ -1209,9 +1303,8 @@ fn scheduling(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 next
             };
             c.add(
-                "Scheduling",
+                ids::SCHEDULING_TIMER,
                 "ok",
-                "timer",
                 &format!("ca-renew.timer is enabled and active ({next})"),
                 "",
             );
@@ -1220,9 +1313,8 @@ fn scheduling(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             let en = if en.is_empty() { "not installed" } else { &en };
             let act = if act.is_empty() { "inactive" } else { &act };
             c.add(
-                "Scheduling",
+                ids::SCHEDULING_TIMER,
                 if fhs { "fail" } else { "warn" },
-                "timer",
                 &format!("ca-renew.timer is {en}/{act}"),
                 "sudo systemctl enable --now ca-renew.timer",
             );
@@ -1235,17 +1327,15 @@ fn scheduling(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 .any(|l| l.starts_with("LoadCredentialEncrypted=ca-pass:"))
             {
                 c.add(
-                    "Scheduling",
+                    ids::SCHEDULING_CREDENTIAL,
                     "ok",
-                    "credential",
                     "ca-renew.service receives the sealed CA passphrase",
                     "",
                 );
             } else {
                 c.add(
-                    "Scheduling",
+                    ids::SCHEDULING_CREDENTIAL,
                     "fail",
-                    "credential",
                     "ca-renew.service has no passphrase credential: the timer cannot sign anything",
                     &format!(
                         "sudo sh {}/packaging/repair-credential.sh",
@@ -1257,27 +1347,24 @@ fn scheduling(ctx: &Ctx, conf: &Config, c: &mut Checks) {
         let res = systemctl(&["show", "ca-renew.service", "-p", "Result", "--value"]);
         if !res.is_empty() && res != "success" {
             c.add(
-                "Scheduling",
+                ids::SCHEDULING_SERVICE,
                 "warn",
-                "service",
                 &format!("the last ca-renew.service run ended with '{res}'"),
                 "journalctl -u ca-renew -n 40",
             );
         }
     } else {
         c.add(
-            "Scheduling",
+            ids::SCHEDULING_TIMER,
             "info",
-            "timer",
             "systemd is not running here — schedule 'ca renew --due' every 15 minutes yourself",
             "",
         );
     }
     if Path::new("/etc/cron.d/ca-renewal").exists() {
         c.add(
-            "Scheduling",
+            ids::SCHEDULING_CRON,
             "warn",
-            "cron",
             "the old cron job /etc/cron.d/ca-renewal still exists",
             "sudo ca migrate --layout (moves to the timer), or remove it",
         );
@@ -1295,10 +1382,8 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
         _ => d.to_owned(),
     };
     match role.as_str() {
-        "standalone" => c.add(
-            "HA",
+        "standalone" => c.add(ids::HA_ROLE,
             "info",
-            "role",
             "no standby: if this host is down, nothing renews until it is back (certs last through their renewal window)",
             "sudo ca ha standby add --host <standby>",
         ),
@@ -1309,10 +1394,8 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                 .map(tostring)
                 .unwrap_or_default();
             if peer_host.is_empty() {
-                c.add(
-                    "HA",
+                c.add(ids::HA_ROLE,
                     "info",
-                    "role",
                     &format!(
                         "primary at epoch {epoch}, with no standby (took over from {})",
                         rs("previous_primary", "?")
@@ -1323,10 +1406,8 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
             }
             let sync = ha::ha_file(&ctx.paths, "sync.json");
             if sync.is_null() {
-                c.add(
-                    "HA",
+                c.add(ids::HA_SYNC,
                     "warn",
-                    "sync",
                     "primary, but nothing has been synced to the standby yet",
                     "ca ha sync",
                 );
@@ -1334,29 +1415,23 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                 let at = tostring(get(&sync, "at").unwrap_or(&Value::Null));
                 let age = (now() - parse_iso(&at).unwrap_or(0)) / 60;
                 if age > 10 {
-                    c.add(
-                        "HA",
+                    c.add(ids::HA_SYNC,
                         "warn",
-                        "sync",
                         &format!(
                             "primary at epoch {epoch}; the last successful sync was {age} minutes ago"
                         ),
                         "is ca-ha.timer running? systemctl status ca-ha.timer",
                     );
                 } else {
-                    c.add(
-                        "HA",
+                    c.add(ids::HA_SYNC,
                         "ok",
-                        "sync",
                         &format!("primary at epoch {epoch}; standby synced {age} minute(s) ago"),
                         "",
                     );
                 }
             } else {
-                c.add(
-                    "HA",
+                c.add(ids::HA_SYNC,
                     "fail",
-                    "sync",
                     &format!(
                         "the standby is not receiving syncs: {} ({} in a row)",
                         tostring(get(&sync, "error").unwrap_or(&Value::Null)),
@@ -1372,10 +1447,8 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                 if code == 0 && out.lines().any(|l| l == "OK") {
                     let v = remote::ha_reply(&out, "version");
                     if v == VERSION {
-                        c.add(
-                            "HA",
+                        c.add(ids::HA_STANDBY,
                             "ok",
-                            "standby",
                             &format!(
                                 "the standby answers (same release, role {})",
                                 remote::ha_reply(&out, "role")
@@ -1383,19 +1456,15 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                             "",
                         );
                     } else {
-                        c.add(
-                            "HA",
+                        c.add(ids::HA_STANDBY,
                             "warn",
-                            "standby",
                             &format!("the standby runs {v}, this host {VERSION}"),
                             "upgrade both to the same release",
                         );
                     }
                 } else {
-                    c.add(
-                        "HA",
+                    c.add(ids::HA_STANDBY,
                         "fail",
-                        "standby",
                         &format!(
                             "the standby does not answer: {}",
                             live::last_nonblank(&out)
@@ -1409,20 +1478,16 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
             let mins = ha::heartbeat_age(&ctx.paths, now()) / 60;
             let stale = ha::stale_minutes(conf);
             if mins >= stale {
-                c.add(
-                    "HA",
+                c.add(ids::HA_HEARTBEAT,
                     "fail",
-                    "heartbeat",
                     &format!(
                         "standby: the primary has been silent for {mins} minutes (alert after {stale})"
                     ),
                     "check the primary; to take over: ca ha promote",
                 );
             } else {
-                c.add(
-                    "HA",
+                c.add(ids::HA_HEARTBEAT,
                     "ok",
-                    "heartbeat",
                     &format!(
                         "standby of {}; heard from the primary {mins} minute(s) ago",
                         rs("primary_host", "?")
@@ -1431,19 +1496,15 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                 );
             }
             if !ctx.paths.conf.is_file() {
-                c.add(
-                    "HA",
+                c.add(ids::HA_DATA,
                     "warn",
-                    "data",
                     "no state received from the primary yet",
                     "wait for the next sync (2 minutes)",
                 );
             }
             if conf.get("HA_AUTO_PROMOTE") == "true" {
-                c.add(
-                    "HA",
+                c.add(ids::HA_FAILOVER,
                     "info",
-                    "failover",
                     &format!(
                         "automatic takeover is ON (after {} minutes, only if the primary is also unreachable)",
                         ha::promote_minutes(conf)
@@ -1451,13 +1512,11 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                     "",
                 );
             } else {
-                c.add("HA", "info", "failover", "takeover is manual: ca ha promote", "");
+                c.add(ids::HA_FAILOVER, "info", "takeover is manual: ca ha promote", "");
             }
         }
-        "fenced" => c.add(
-            "HA",
+        "fenced" => c.add(ids::HA_ROLE,
             "fail",
-            "role",
             &format!(
                 "this control plane was fenced by a newer one: {}",
                 rs("fenced_by", "?")
@@ -1480,11 +1539,10 @@ fn host(ctx: &Ctx, c: &mut Checks) {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
             .unwrap_or_default();
         match sync.as_str() {
-            "yes" => c.add("Host", "ok", "time", "clock is synchronised", ""),
+            "yes" => c.add(ids::HOST_TIME, "ok", "clock is synchronised", ""),
             "no" => c.add(
-                "Host",
+                ids::HOST_TIME,
                 "warn",
-                "time",
                 "the clock is not synchronised",
                 "enable chrony or systemd-timesyncd — certs are short-lived",
             ),
@@ -1497,17 +1555,15 @@ fn host(ctx: &Ctx, c: &mut Checks) {
         let free = (u128::from(s.f_bavail) * u128::from(s.f_frsize)).div_ceil(1 << 20);
         if free < 100 {
             c.add(
-                "Host",
+                ids::HOST_DISK,
                 "fail",
-                "disk",
                 &format!("only {free} MB free on {data}"),
                 "free some space",
             );
         } else {
             c.add(
-                "Host",
+                ids::HOST_DISK,
                 "ok",
-                "disk",
                 &format!("{free} MB free on {data}"),
                 "",
             );
@@ -1517,17 +1573,15 @@ fn host(ctx: &Ctx, c: &mut Checks) {
         .unwrap_or_else(|| rustix::process::geteuid().as_raw().to_string());
     if rustix::fs::access(&ctx.paths.data_dir, rustix::fs::Access::WRITE_OK).is_ok() {
         c.add(
-            "Host",
+            ids::HOST_WRITABLE,
             "ok",
-            "writable",
             &format!("{data} is writable by {me}"),
             "",
         );
     } else {
         c.add(
-            "Host",
+            ids::HOST_WRITABLE,
             "warn",
-            "writable",
             &format!("{data} is not writable by {me}"),
             "run as the ca user or root",
         );
@@ -1542,9 +1596,8 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
     let hooks = conf.get("NOTIFY_WEBHOOKS");
     if dests.is_empty() {
         c.add(
-            "Notifications",
+            ids::NOTIFICATIONS_NONE,
             "warn",
-            "none",
             "no notification destination — failures are only in the journal",
             &format!(
                 "set NOTIFY_WEBHOOKS in {} (Slack, Discord, ntfy…)",
@@ -1559,9 +1612,8 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             .collect();
         if bad.is_empty() {
             c.add(
-                "Notifications",
+                ids::NOTIFICATIONS_WEBHOOKS,
                 "ok",
-                "webhooks",
                 &format!(
                     "{} destination(s) configured (test: ca notify test)",
                     dests.len()
@@ -1570,9 +1622,8 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             );
         } else {
             c.add(
-                "Notifications",
+                ids::NOTIFICATIONS_WEBHOOKS,
                 "fail",
-                "webhooks",
                 &format!("malformed webhook URL(s): {}", bad.join(" ")),
                 "https://… or text+https://…",
             );
@@ -1587,18 +1638,16 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             .unwrap_or_else(|| Path::new("."));
         if rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_ok() {
             c.add(
-                "Notifications",
+                ids::NOTIFICATIONS_METRICS,
                 "ok",
-                "metrics",
                 &format!("metrics written to {metrics}"),
                 "",
             );
         } else {
             let d = dir.display();
             c.add(
-                "Notifications",
+                ids::NOTIFICATIONS_METRICS,
                 "warn",
-                "metrics",
                 &format!("cannot write {metrics}"),
                 &format!("make {d} writable for the ca user (and ReadWritePaths= in the unit)"),
             );
@@ -1608,7 +1657,7 @@ fn notifications(ctx: &Ctx, conf: &Config, c: &mut Checks) {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_line, report};
+    use super::{FALLBACK_HINT, check_line, hint_of, ids, report};
     use ca_core::json::{Value, json};
     use ca_core::out::Out;
     use ca_core::render::Style;
@@ -1626,112 +1675,65 @@ mod tests {
         report(&Style::PLAIN, checks, all, "2026-12-16 10:00 UTC").join("\n")
     }
 
-    /// Every check `ca doctor` can emit, as `Section/id`; `{n}` is a node's name and `{name}` is
-    /// `root` or `intermediate`. This is the set docs/rust/contract.md promises for 2.x: a pair
-    /// is not renamed, reused or dropped, and a new check is added here with its release.
-    const DOCUMENTED: &[&str] = &[
-        "Certs/certs",
-        "Certs/expired",
-        "Certs/expiring",
-        "Certs/failing",
-        "Certs/never",
-        "Config/conf",
-        "Config/conf_mode",
-        "Config/data_dir",
-        "Config/layout",
-        "HA/data",
-        "HA/failover",
-        "HA/heartbeat",
-        "HA/role",
-        "HA/standby",
-        "HA/sync",
-        "Host/disk",
-        "Host/time",
-        "Host/writable",
-        "Nodes/nodes",
-        "Nodes/{n}.agent",
-        "Nodes/{n}.clock",
-        "Nodes/{n}.epoch",
-        "Nodes/{n}.hostkey",
-        "Nodes/{n}.reach",
-        "Nodes/{n}.templates",
-        "Nodes/{n}.version",
-        "Notifications/metrics",
-        "Notifications/none",
-        "Notifications/webhooks",
-        "PKI/passphrase",
-        "PKI/root_key",
-        "PKI/signing",
-        "PKI/signing_key",
-        "PKI/trust",
-        "PKI/{name}_cert",
-        "Registry/refs",
-        "Registry/registry",
-        "Registry/schema",
-        "Scheduling/credential",
-        "Scheduling/cron",
-        "Scheduling/service",
-        "Scheduling/timer",
-        "State/last_run",
-        "State/state",
-        "State/tick",
-        "Tools/binary",
-    ];
-
-    /// The `Section/id` of every `c.add(...)` in this file's own code (not its tests).
-    fn emitted() -> Vec<String> {
-        let src = include_str!("doctor.rs");
-        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let mut out: Vec<String> = code
-            .split("c.add(")
-            .skip(1)
-            .filter_map(|call| {
-                let rest = call.trim_start().strip_prefix('"')?;
-                let (section, rest) = rest.split_once('"')?;
-                let rest = rest.trim_start().strip_prefix(',')?;
-                // the status argument ends at the next comma outside brackets
-                let mut depth = 0i32;
-                let mut cut = None;
-                for (i, ch) in rest.char_indices() {
-                    match ch {
-                        '(' | '[' | '{' => depth += 1,
-                        ')' | ']' | '}' => depth -= 1,
-                        ',' if depth == 0 => {
-                            cut = Some(i);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                let rest = rest.get(cut? + 1..)?.trim_start();
-                let id = if let Some(r) = rest.strip_prefix('"') {
-                    r.split_once('"')?.0.to_owned()
-                } else if let Some(r) = rest.strip_prefix("&format!(\"") {
-                    r.split_once('"')?.0.to_owned()
-                } else if rest.starts_with("&id") {
-                    "{name}_cert".to_owned()
-                } else {
-                    return None;
-                };
-                Some(format!("{section}/{id}"))
-            })
-            .collect();
+    /// The `Section/id` pairs in the table of docs/rust/contract.md (the section "The `ca doctor
+    /// --json` document"), a node's as `Nodes/<node>.name`.
+    fn documented() -> Vec<String> {
+        let doc = include_str!("../../../../docs/rust/contract.md");
+        let from = doc
+            .find("## The `ca doctor --json` document")
+            .expect("the contract has a section for the doctor document");
+        let section = &doc[from..];
+        let to = section[3..].find("\n## ").map_or(section.len(), |i| i + 3);
+        let mut out = Vec::new();
+        for line in section[..to].lines().filter(|l| l.starts_with('|')) {
+            let mut cells = line.trim().trim_matches('|').split('|').map(str::trim);
+            let (Some(name), Some(checks)) = (cells.next(), cells.next()) else {
+                continue;
+            };
+            let name = name.trim_matches('`');
+            if name == "Section" || name.starts_with('-') {
+                continue; // the header and the rule under it
+            }
+            for id in checks.split(',') {
+                out.push(format!("{name}/{}", id.trim().trim_matches('`')));
+            }
+        }
         out.sort();
-        out.dedup();
         out
     }
 
     #[test]
-    fn the_documented_checks_are_exactly_the_ones_doctor_emits() {
-        let mut documented: Vec<String> = DOCUMENTED.iter().map(|s| (*s).to_owned()).collect();
-        documented.sort();
-        let emitted = emitted();
-        let gone: Vec<&String> = documented.iter().filter(|d| !emitted.contains(d)).collect();
-        let new: Vec<&String> = emitted.iter().filter(|e| !documented.contains(e)).collect();
+    fn a_warn_or_a_fail_always_has_a_hint_and_an_ok_or_info_may_have_none() {
+        assert_eq!(hint_of("warn", ""), FALLBACK_HINT);
+        assert_eq!(hint_of("fail", ""), FALLBACK_HINT);
+        assert_eq!(hint_of("warn", "chmod 640 ca.conf"), "chmod 640 ca.conf");
+        assert_eq!(hint_of("ok", ""), "");
+        assert_eq!(hint_of("info", ""), "");
+        assert_eq!(hint_of("info", "ca ha standby add"), "ca ha standby add");
+    }
+
+    #[test]
+    fn the_contract_lists_exactly_the_checks_doctor_can_emit() {
+        let documented = documented();
         assert!(
-            gone.is_empty() && new.is_empty(),
-            "docs/rust/contract.md promises these check ids for 2.x. Renamed or removed: {gone:?}. \
-             Added without being listed in DOCUMENTED: {new:?}"
+            documented.len() > 40,
+            "the table of checks in docs/rust/contract.md was not found: {documented:?}"
+        );
+        let code = ids::listing();
+        // a pair names one check
+        for (what, list) in [("the contract", &documented), ("doctor.rs", &code)] {
+            let mut once = list.clone();
+            once.dedup();
+            assert_eq!(&once, list, "{what} lists a check twice");
+        }
+        let undocumented: Vec<&String> = code.iter().filter(|c| !documented.contains(c)).collect();
+        let gone: Vec<&String> = documented.iter().filter(|d| !code.contains(d)).collect();
+        assert!(
+            undocumented.is_empty() && gone.is_empty(),
+            "docs/rust/contract.md promises these check ids for all of 2.x, and `ids` in doctor.rs \
+             is what `ca doctor` can emit; they differ. Emitted but not in the contract table (a \
+             new check goes in the table with its release): {undocumented:?}. In the contract but not emitted (a \
+             rename or removal, which 2.x does not allow): {gone:?}"
         );
     }
 

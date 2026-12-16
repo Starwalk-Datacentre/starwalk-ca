@@ -89,6 +89,10 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
  ]}
 ```
 
+`checks` is abridged here: it has one entry for every check that ran.
+
+- **Output.** `ca doctor --json` prints this one document on stdout and nothing else there. Anything
+  else (a warning about the config, say) goes to stderr.
 - **Keys and their order**: `ok`, `summary`, `checks` at the top; `ok`, `warn`, `fail`, `info` in `summary`;
   `section`, `status`, `id`, `message`, `hint` in each check. New keys may be added at the end; none is
   removed or renamed.
@@ -96,17 +100,36 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 - **`status`** is one of `ok`, `warn`, `fail`, `info`. **`hint`** is the fix as text or `null`; a `warn` and a `fail`
   always carry one.
 - **`section` and `id`** name a check, and an existing pair keeps its meaning: it is not renamed, reused for
-  something else or dropped within 2.x. Checks are added over time, so a reader ignores ids it does not know.
-  Sections: `Tools`, `Config`, `PKI`, `Registry`, `State`, `Certs`, `Nodes`, `Scheduling`, `HA`, `Host`,
-  `Notifications`. Node checks are `<node>.<check>` in `Nodes` (`reach`, `clock`, `agent`, `hostkey`, `epoch`,
-  `version`, `templates`), plus `nodes` when they were skipped (`--offline`). The complete list of
-  pairs is `DOCUMENTED` in the unit tests of `crates/ca-cli/src/cmd/doctor.rs`: a test fails when a check
-  is renamed, removed, or added without being listed there.
+  something else or dropped within 2.x. The table below is the complete set. Checks are added over time (a
+  new pair is added to the table in the release that adds it), so a reader ignores ids it does not know.
+  A node's checks are `<node>.<name>`, with the node's name in front. `nodes` is the one check that appears
+  when the nodes were not contacted (`--offline`).
 - **`message` and `hint` are text for people.** Their wording changes; match on `status`, `section` and `id`,
   never on them. The human report (`docs/output.md`) is not part of this contract.
 - **Exit code**: `0` when nothing failed, `1` when a check failed, and with `--strict` also when one warned.
-  `--offline` does not contact the nodes. A healthy host still has warnings (the root key is on the host, no
-  notification destination, no standby), so a probe usually wants `ok` or `summary.fail`, not `--strict`.
+  A healthy host still has warnings (the root key is on the host, no notification destination, no standby),
+  so a probe usually wants `ok` or `summary.fail`, not `--strict`. Any other exit code means `ca doctor` did
+  not run and there is no document: `3` when `ca` cannot start (the `ca` system user is missing, say), `64`
+  for a usage error. A probe treats those as "could not check", never as "healthy".
+
+| Section | Checks |
+|---|---|
+| `Tools` | `binary` |
+| `Config` | `conf`, `conf_mode`, `data_dir`, `layout` |
+| `PKI` | `root_cert`, `intermediate_cert`, `trust`, `signing`, `signing_key`, `root_key`, `passphrase` |
+| `Registry` | `registry`, `schema`, `refs` |
+| `State` | `state`, `last_run`, `tick` |
+| `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |
+| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates` |
+| `Scheduling` | `timer`, `service`, `credential`, `cron` |
+| `HA` | `role`, `standby`, `sync`, `heartbeat`, `failover`, `data` |
+| `Host` | `time`, `disk`, `writable` |
+| `Notifications` | `none`, `webhooks`, `metrics` |
+
+Every check is added from one list in `crates/ca-cli/src/cmd/doctor.rs`, so none can be emitted that is not on it.
+A unit test (`the_contract_lists_exactly_the_checks_doctor_can_emit`) reads this table and compares it with that list:
+a new check has to be added here, and renaming or dropping a documented one, which 2.x does not allow, shows up as a
+change to this table in the pull request.
 
 ## Security rules
 
