@@ -261,11 +261,17 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
 @test "doctor --json: the document docs/rust/contract.md promises" {
   renewed
   out="$(doctor || true)"
-  [ "$(jq -c 'keys_unsorted' <<< "$out")" = '["ok","summary","checks"]' ]
-  [ "$(jq -c '.summary | keys_unsorted' <<< "$out")" = '["ok","warn","fail","info"]' ]
-  [ "$(jq -c '[.checks[] | keys_unsorted] | unique' <<< "$out")" = '[["section","status","id","message","hint"]]' ]
+  # the documented keys, in order, first: a key added at the end is allowed (docs/rust/contract.md)
+  [ "$(jq -c 'keys_unsorted[:3]' <<< "$out")" = '["ok","summary","checks"]' ]
+  [ "$(jq -c '.summary | keys_unsorted[:4]' <<< "$out")" = '["ok","warn","fail","info"]' ]
+  [ "$(jq -c '[.checks[] | keys_unsorted[:5]] | unique' <<< "$out")" = '[["section","status","id","message","hint"]]' ]
   [ "$(jq -r '[.checks[].status] | unique | all(. == "ok" or . == "warn" or . == "fail" or . == "info")' <<< "$out")" = true ]
   [ "$(jq -r '[.checks[].section] | unique | all(. == "Tools" or . == "Config" or . == "PKI" or . == "Registry" or . == "State" or . == "Certs" or . == "Nodes" or . == "Scheduling" or . == "HA" or . == "Host" or . == "Notifications")' <<< "$out")" = true ]
+  # the checks a reader can rely on keep their id and their section: new ones may appear, these may not go
+  [ "$(jq -r '[.checks[] | "\(.section)/\(.id)"] as $have
+      | ["Tools/binary","Config/conf","PKI/signing","PKI/signing_key","PKI/passphrase","Registry/refs","Certs/certs",
+         "Notifications/none","Nodes/outreach-01.reach","Nodes/outreach-01.clock","Nodes/app-01.reach","Nodes/app-01.clock"]
+      | all(. as $want | $have | index($want) != null)' <<< "$out")" = true ]
   # ok follows the failures, not the warnings; the summary counts the checks
   [ "$(jq -r '.ok == (.summary.fail == 0)' <<< "$out")" = true ]
   [ "$(jq -r '.summary.ok + .summary.warn + .summary.fail + .summary.info == (.checks | length)' <<< "$out")" = true ]

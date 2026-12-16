@@ -32,9 +32,11 @@ anything below is a bug in the rewrite, unless this document is changed first.
    (`crates/ca-cli/src/spec_data.rs`, now the source of truth). `ca ha recv`, the standby's
    forced command, has no declaration and is added by hand in phase 5.
 
-2. **Output.** `--json` output is identical after normalization (same keys, same order,
-   same values). Human-readable output is identical too, including alignment. Both are
-   recorded in `tests/golden/expected/` (see "How it is checked").
+2. **Output.** `--json` output is what 1.2.2 printed after normalization (same keys, same
+   order, same values). A command may gain keys, only at the end of an object (`ca status`
+   gained `ca_name`), never lose or rename one. Human-readable output was identical to 1.2.2's
+   in 2.0, including alignment; 2.1 redesigned it (`docs/output.md`), and it is not part of the
+   contract: tools read `--json`.
 3. **Files**, read and written in the same formats, with the same owners and modes
    (`docs/architecture.md`, "Layout and privileges"):
    - `/etc/ca/ca.conf` and `ca.local.conf`: `KEY="value"` lines, parsed and never sourced,
