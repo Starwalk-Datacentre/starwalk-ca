@@ -2,6 +2,7 @@
 //! re-issues certs and comes with the renewal engine.
 
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::render::Mark;
 use ca_core::store::{self, Lock};
 use ca_core::templates::Templates;
 use ca_core::{Fail, exit};
@@ -133,7 +134,7 @@ fn write_profile(ctx: &Ctx, name: &str, values: &Value) -> Result<(), Fail> {
     if let Err(e) = ca_core::templates::profile_check_text(&tmp.to_string_lossy(), &text) {
         ctx.out.err(&format!("Profile '{name}' failed validation:"));
         ctx.out
-            .stderr(&format!("{}[✗]{} {e}\n", ctx.out.red(), ctx.out.reset()));
+            .stderr(&format!("{} {e}\n", ctx.out.mark(Mark::Error)));
         let _ = std::fs::remove_file(&tmp);
         return Err(fail());
     }
