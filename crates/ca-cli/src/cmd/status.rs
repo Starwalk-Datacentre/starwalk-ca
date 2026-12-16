@@ -171,7 +171,7 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             .count();
 
     if ctx.out.json {
-        let v = json!({"generated": Utc::from_unix(t).iso(), "live": is_live, "summary": summary,
+        let v = json!({"generated": Utc::from_unix(t).iso(), "ca_name": conf.get("CA_NAME"), "live": is_live, "summary": summary,
                        "problems": problems, "nodes": node_rows, "certs": classified,
                        "routes": routes, "drift": drift});
         print_json(ctx, &v);
@@ -224,7 +224,7 @@ fn stored_nodes(
 }
 
 /// The status word of a node row of `ca status`: what was last learned, or just now with `--live`.
-fn node_row_status(n: &Value) -> Status {
+pub(super) fn node_row_status(n: &Value) -> Status {
     let reachable = get(n, "reachable").cloned().unwrap_or(Value::Null);
     let ssh_failed = matches!(get(n, "ssh_ok"), Some(Value::Bool(false)));
     if reachable == json!(false) {
