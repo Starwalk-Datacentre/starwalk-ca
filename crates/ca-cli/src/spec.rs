@@ -114,6 +114,78 @@ fn pad_bytes(s: &str, width: usize) -> String {
     out
 }
 
+/// Text for a machine: the placeholders the terminal help fills in at run time become fixed words,
+/// so the same binary always prints the same document.
+fn plain(text: &str) -> String {
+    let mut s = text
+        .replace("{yyyymmdd}", "YYYYMMDD")
+        .replace("{template_dir}", "/etc/ca/templates");
+    for kind in ["services", "profiles", "snippets"] {
+        s = s.replace(
+            &format!("{{tpl:{kind}}}"),
+            &format!("ca template ls --kind {kind}"),
+        );
+    }
+    s
+}
+
+/// `ca help --json`: every command with its words, description, arguments, flags and examples,
+/// generated from the same table as `--help` and the shell completion, so it cannot drift from the
+/// binary. Commands marked internal are left out.
+pub(crate) fn commands_json(version: &str) -> ca_core::json::Value {
+    use ca_core::json::{Value, json};
+    let commands: Vec<Value> = crate::spec_data::COMMANDS
+        .iter()
+        .filter(|c| !c.desc.starts_with("(internal)"))
+        .map(|c| {
+            let (noun, verb) = c.path.split_once(' ').unwrap_or((c.path, ""));
+            let flags: Vec<Value> = c
+                .opts
+                .iter()
+                .map(|o| {
+                    json!({
+                        "flag": o.flag,
+                        "type": o.kind.label(),
+                        "required": o.required,
+                        "default": if o.default.is_empty() { Value::Null } else { Value::from(o.default) },
+                        "help": plain(o.help),
+                    })
+                })
+                .collect();
+            json!({
+                "path": c.path,
+                "noun": noun,
+                "verb": verb,
+                "description": plain(c.desc),
+                "args": c.args.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>(),
+                "flags": flags,
+                "globals": c.globals.split_whitespace().collect::<Vec<_>>(),
+                "examples": c.examples.iter().map(|e| plain(e)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "schema": 1,
+        "version": version,
+        "global_flags": [
+            {"flag": "--json", "help": "Machine-readable output on stdout"},
+            {"flag": "--dry-run", "help": "Show what would change, change nothing"},
+            {"flag": "--yes", "short": "-y", "help": "Do not ask for confirmation"},
+            {"flag": "--quiet", "short": "-q", "help": "Only print warnings and errors"},
+            {"flag": "--no-color", "help": "Disable colored output"},
+            {"flag": "--help", "short": "-h", "help": "Show help"},
+        ],
+        "exit_codes": {
+            "0": "ok",
+            "1": "failed (renew: some targets failed)",
+            "2": "renew: every target failed",
+            "3": "precondition failed (config, CA key, lock, unknown target)",
+            "64": "usage error",
+        },
+        "commands": commands,
+    })
+}
+
 /// `ca <command> --help`
 pub(crate) fn help(spec: &CommandSpec, ctx: &crate::Ctx) -> String {
     let mut h = format!("\nUsage:\n  ca {}", spec.path);
@@ -571,6 +643,29 @@ mod tests {
                 "{args:?} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn the_command_list_is_complete_deterministic_and_has_no_placeholders() {
+        let doc = commands_json("9.9.9");
+        let text = ca_core::json::pretty(&doc);
+        assert!(
+            !text.contains("{tpl:")
+                && !text.contains("{yyyymmdd}")
+                && !text.contains("{template_dir}"),
+            "{text}"
+        );
+        assert!(!text.contains("(internal)"));
+        let n = doc
+            .get("commands")
+            .and_then(ca_core::json::Value::as_array)
+            .map_or(0, Vec::len);
+        let internal = crate::spec_data::COMMANDS
+            .iter()
+            .filter(|c| c.desc.starts_with("(internal)"))
+            .count();
+        assert_eq!(n, crate::spec_data::COMMANDS.len() - internal);
+        assert_eq!(text, ca_core::json::pretty(&commands_json("9.9.9")));
     }
 
     #[test]

@@ -12,6 +12,32 @@ add_route() { "$CA" route add web --domain web.test --outreach outreach-01 --app
   run "$CA" help;    [ "$status" -eq 0 ]; [[ "$output" == *"node add"* ]]
 }
 
+@test "ca help --json: every command, generated from the same table as --help" {
+  run --separate-stderr "$CA" help --json
+  [ "$status" -eq 0 ]
+  doc="$output"
+  [ "$(jq -c 'keys_unsorted' <<< "$doc")" = '["schema","version","global_flags","exit_codes","commands"]' ]
+  [ "$(jq -r .schema <<< "$doc")" = 1 ]
+  [ "$(jq -r .version <<< "$doc")" = "$("$CA" version | sed 's/^ca v//')" ]
+  [ "$(jq '.commands | length' <<< "$doc")" -ge 60 ]
+  [ "$(jq -c '[.commands[] | keys_unsorted] | unique' <<< "$doc")" = '[["path","noun","verb","description","args","flags","globals","examples"]]' ]
+  [ "$(jq -c '[.commands[].flags[] | keys_unsorted] | unique' <<< "$doc")" = '[["flag","type","required","default","help"]]' ]
+  # a command, its required flag and its type
+  [ "$(jq -r '.commands[] | select(.path == "node add") | .flags[] | select(.flag == "--port") | "\(.type) \(.required)"' <<< "$doc")" = "port true" ]
+  [ "$(jq -r '.commands[] | select(.path == "node add") | "\(.noun)|\(.verb)"' <<< "$doc")" = "node|add" ]
+  # nothing internal, no placeholder the terminal help fills in
+  [ "$(jq -r '[.commands[].path] | index("ha adopt")' <<< "$doc")" = null ]
+  [[ "$doc" != *"{tpl:"* && "$doc" != *"{yyyymmdd}"* && "$doc" != *"(internal)"* ]]
+  # every command in the plain help is in the list
+  for c in "node add" "cert add" "route add" "renew" "doctor" "status" "backup" "restore" "upgrade" "tui"; do
+    [ "$(jq -r --arg c "$c" '[.commands[].path] | index($c) != null' <<< "$doc")" = true ]
+  done
+  # the same without a config, as a user who has not installed anything, and from --help too
+  run env -u CA_HOME "$CA" --help --json;  [ "$status" -eq 0 ]; [[ "$output" == *'"commands"'* ]]
+  # without --json it is the overview, as before
+  run "$CA" help;  [ "$status" -eq 0 ]; [[ "$output" == *"Usage:"* && "$output" != *'"commands"'* ]]
+}
+
 @test "unknown command and unknown verb exit 64" {
   run "$CA" frobnicate; [ "$status" -eq 64 ]
   run "$CA" node frob;  [ "$status" -eq 64 ]
