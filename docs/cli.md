@@ -30,6 +30,15 @@ everything that does not need root.
 | `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
 | `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
 
+## First setup
+
+`sudo ca init` on a terminal with no options asks four questions, each with its default in
+brackets (Enter keeps it): the CA's name, the control plane's DNS name, the admin e-mail, and
+where the passphrase is kept (`systemd-creds` where available, else `file`). It then asks for the
+passphrase, shows what it will create and asks to go on. If you give any option (`--name`,
+`--dns`, `--provisioner`, `--passphrase-file`, `--passphrase-store`) or `--answers`, only a missing
+name is asked.
+
 ## Unattended setup
 
 ```sh
