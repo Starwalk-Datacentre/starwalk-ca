@@ -121,9 +121,9 @@ crt_count() { grep -c 'BEGIN CERTIFICATE' "$1"; }
   [ "$(jq -c '.jobs | map(.nodes)' <<< "$output")" = '[["outreach-01","app-01","n3"]]' ]
 
   rm "$FAKE/nodes/10.0.0.2/valid"                                  # the second member breaks
-  run env LC_ALL=C "$CA" renew --all --parallel 4     # C locale: the plain ASCII marks
+  run "$CA" renew --all --parallel 4
   [ "$status" -eq 1 ]
-  [[ "$output" == *"! g-n3"* && "$output" == *"halted"* ]]
+  [[ "$output" == *"[~] g-n3"* && "$output" == *"halted"* ]]
   [ -f "$FAKE/nodes/10.0.0.1/etc/certs/g-outreach-01.crt" ]        # first member renewed
   [ ! -e "$FAKE/nodes/10.0.0.2/etc/certs/g-app-01.crt" ]           # second rolled back
   [ ! -e "$FAKE/nodes/10.0.0.3/etc/certs/g-n3.crt" ]               # third never touched
