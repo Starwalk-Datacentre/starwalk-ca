@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use ca_core::render::{Cell, Column, Layout, Mark, Status, Style, Table, Tone, relative};
+use ca_core::render::{Block, Cell, Column, Layout, Mark, Status, Style, Table, Tone, relative};
 
 fn snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -284,4 +284,34 @@ fn the_marks_in_each_style() {
         ));
     }
     snapshot("marks", &out);
+}
+
+#[test]
+fn a_show_block() {
+    let block = Block::new()
+        .title("api-internal-2")
+        .pair(
+            "status",
+            vec![
+                Status::Failing.cell(),
+                Cell::plain("expires in 18h"),
+                Cell::toned("2026-12-16T06:00:00Z", Tone::Secondary),
+            ],
+        )
+        .text("node/service", "app-01 / nginx")
+        .text("type", "server")
+        .text("sans", "api2.test, 10.0.0.2")
+        .pair("route", vec![Cell::none()])
+        .text(
+            "profile",
+            "default (7d lifetime, renew at 56h left, ec-p256)",
+        )
+        .gap()
+        .text("last renewed", "6d ago")
+        .pair(
+            "last error",
+            vec![Cell::toned("ssh timeout (3 in a row)", Tone::Broken)],
+        );
+    snapshot("block-plain", &block.render(&Style::PLAIN));
+    snapshot("block-color", &block.render(&style(None, true, true)));
 }

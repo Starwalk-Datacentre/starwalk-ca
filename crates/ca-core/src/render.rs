@@ -550,6 +550,100 @@ impl Table {
     }
 }
 
+// ── key and value blocks ────────────────────────────────────────────────────
+
+/// What `ca node show`, `ca cert show` and `ca route show` print: a bold title, then lines of a
+/// dim key and its value, the keys aligned, sections apart by a blank line. A value is made of
+/// cells, so a status word keeps its colour next to plain text (`expiring  in 8h`).
+#[derive(Debug, Clone, Default)]
+pub struct Block {
+    rows: Vec<BlockRow>,
+}
+
+#[derive(Debug, Clone)]
+enum BlockRow {
+    Title(String),
+    Gap,
+    Pair(String, Vec<Cell>),
+}
+
+impl Block {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The first line, in bold.
+    #[must_use]
+    pub fn title(mut self, text: impl Into<String>) -> Self {
+        self.rows.push(BlockRow::Title(text.into()));
+        self
+    }
+
+    /// A blank line: the next lines are another section.
+    #[must_use]
+    pub fn gap(mut self) -> Self {
+        self.rows.push(BlockRow::Gap);
+        self
+    }
+
+    /// A key and its value, in cells.
+    #[must_use]
+    pub fn pair(mut self, key: impl Into<String>, value: Vec<Cell>) -> Self {
+        self.rows.push(BlockRow::Pair(key.into(), value));
+        self
+    }
+
+    /// A key and a plain value.
+    #[must_use]
+    pub fn text(self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.pair(key, vec![Cell::plain(value)])
+    }
+
+    /// A key and a value that is not there: a dim `-`.
+    #[must_use]
+    pub fn none(self, key: impl Into<String>) -> Self {
+        self.pair(key, vec![Cell::none()])
+    }
+
+    /// The block as text: keys padded to the widest, two spaces before the value, no trailing
+    /// spaces. Values are never cut: a long one wraps with the terminal.
+    pub fn render(&self, style: &Style) -> String {
+        let width = self
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                BlockRow::Pair(k, _) => Some(k.chars().count()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let mut out = String::new();
+        for row in &self.rows {
+            match row {
+                BlockRow::Title(t) => out.push_str(&style.paint(Tone::Structure, t)),
+                BlockRow::Gap => {}
+                BlockRow::Pair(k, cells) => {
+                    out.push_str(&style.paint(Tone::Secondary, k));
+                    out.extend(std::iter::repeat_n(' ', width - k.chars().count() + GAP));
+                    let parts: Vec<String> = cells
+                        .iter()
+                        .map(|c| match c.tone {
+                            Some(t) => style.paint(t, &c.text),
+                            None => c.text.clone(),
+                        })
+                        .collect();
+                    out.push_str(&parts.join("  "));
+                }
+            }
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,6 +974,32 @@ mod tests {
             "a  in 8h\n"
         );
         assert_eq!(t.names(0), "a\n");
+    }
+
+    #[test]
+    fn a_block_aligns_its_keys_and_keeps_colour_to_the_words() {
+        let b = Block::new()
+            .title("api-internal-2")
+            .pair(
+                "status",
+                vec![Status::Expiring.cell(), Cell::plain("in 8h")],
+            )
+            .text("node", "app-01")
+            .gap()
+            .text("last renewed", "6d ago")
+            .none("last error");
+        assert_eq!(
+            b.render(&Style::PLAIN),
+            "api-internal-2\nstatus        expiring  in 8h\nnode          app-01\n\nlast renewed  6d ago\nlast error    -\n"
+        );
+        let on = Style {
+            color: true,
+            ..Style::PLAIN
+        };
+        let text = b.render(&on);
+        assert!(text.starts_with("\x1b[1mapi-internal-2\x1b[0m\n\x1b[2mstatus\x1b[0m        \x1b[33mexpiring\x1b[0m  in 8h\n"), "{text:?}");
+        assert!(text.lines().all(|l| !l.ends_with(' ')));
+        assert_eq!(Block::new().render(&Style::PLAIN), "");
     }
 
     #[test]
