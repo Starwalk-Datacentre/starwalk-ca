@@ -1,0 +1,10 @@
+api-internal-2
+status        failing  expires in 18h  2026-12-16T06:00:00Z
+node/service  app-01 / nginx
+type          server
+sans          api2.test, 10.0.0.2
+route         -
+profile       default (7d lifetime, renew at 56h left, ec-p256)
+
+last renewed  6d ago
+last error    ssh timeout (3 in a row)

@@ -4,7 +4,7 @@
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, get_or, json, tostring, truthy};
 use ca_core::registry::{Registry, route_apps, route_outreach, route_roles, with};
-use ca_core::render::{Cell, Column, Mark, Status, Style, Table, Tone, relative, shorten};
+use ca_core::render::{Block, Cell, Column, Mark, Status, Style, Table, Tone, relative, shorten};
 use ca_core::state::State;
 use ca_core::{Fail, exit};
 use ca_pki::x509::Cert;
@@ -273,6 +273,7 @@ pub(super) fn node_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .into_iter()
         .filter(|c| get(c, "node").and_then(Value::as_str) == Some(name))
         .collect();
+    let raw_certs = certs.clone();
     let certs = with_state(certs, &st);
     let routes = reg.routes_using(name);
 
@@ -288,104 +289,157 @@ pub(super) fn node_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
 
-    let g = |k: &str, d: &str| get_or(node, k, d);
+    let now = ca_core::time::now();
+    let seen = st.nodes();
     let nm = tostring(get(node, "name").unwrap_or(&Value::Null));
-    let mut t = String::new();
-    let mut line = |s: String| {
-        t.push_str(&s);
-        t.push('\n');
-    };
-    line(format!(
-        "  {nm}  [{ip}:{}]  distro: {}",
-        g("ssh_port", "22"),
-        g("distro_family", "-")
-    ));
-    line(format!("  cert user:    {}", g("cert_user", "cert")));
-    line(format!(
-        "  agent:        {}",
-        g(
-            "agent",
-            &format!(
-                "none (legacy node: CA keys are made on the control plane) — run: ca node upgrade {nm}"
+    let g = |k: &str, d: &str| get_or(node, k, d);
+    let mut b = Block::new().title(nm.clone());
+    let nstate = get(&seen, name).cloned().unwrap_or(Value::Null);
+    b = b.pair(
+        "status",
+        std::iter::once(node_status(&seen, name).cell())
+            .chain(
+                get(&nstate, "last_seen")
+                    .filter(|v| truthy(Some(v)))
+                    .map(|v| Cell::plain(format!("last seen {}", view::when(Some(v), now).text))),
             )
+            .collect(),
+    );
+    b = b
+        .text("address", format!("{ip}:{}", g("ssh_port", "22")))
+        .text("distro", g("distro_family", "-"))
+        .text("cert user", g("cert_user", "cert"));
+    b = match get(node, "agent").filter(|v| truthy(Some(v))) {
+        Some(v) => b.text("agent", tostring(v)),
+        None => b.pair(
+            "agent",
+            vec![
+                Cell::toned("none", Tone::Attention),
+                Cell::plain(format!(
+                    "legacy node: its keys are made on the control plane; run: ca node upgrade {nm}"
+                )),
+            ],
+        ),
+    };
+    b = b
+        .text(
+            "key",
+            format!(
+                "{}  ({})",
+                tostring(get(node, "key").unwrap_or(&Value::Null)),
+                g("fingerprint", "-")
+            ),
         )
-    ));
-    line(format!(
-        "  key:          {}  ({})",
-        tostring(get(node, "key").unwrap_or(&Value::Null)),
-        g("fingerprint", "-")
-    ));
-    line(format!("  enrolled:     {}", g("enrolled_at", "-")));
-    line(String::new());
-    line("  services:".into());
+        .pair("enrolled", view::moment(get(node, "enrolled_at"), now));
+    b = if pinned.is_empty() {
+        b.pair(
+            "host key",
+            vec![
+                Cell::toned("NOT PINNED", Tone::Attention),
+                Cell::plain(format!(
+                    "pinned on next contact, or run: ca node pin {name}"
+                )),
+            ],
+        )
+    } else {
+        b.text("host key", format!("pinned {}", pinned.join(" ")))
+    };
+    view::show(ctx, &b);
+
     let services = get(node, "services")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    ctx.out.data("\n");
+    ctx.out.data(&view::heading(ctx, "Services"));
     if services.is_empty() {
-        line("    none".into());
-    }
-    for s in &services {
-        let sname = tostring(get(s, "name").unwrap_or(&Value::Null));
-        let tpl = get_or(s, "template", &sname);
-        let reload = if truthy(get(s, "reload")) {
-            format!(
-                "    reload: {}",
-                tostring(get(s, "reload").unwrap_or(&Value::Null))
-            )
-        } else {
-            String::new()
-        };
-        line(format!("    {sname}    template: {tpl}{reload}"));
-    }
-    line(String::new());
-    line("  certs:".into());
-    if certs.is_empty() {
-        line("    none".into());
-    }
-    for c in &certs {
-        let f = |k: &str| tostring(get(c, k).unwrap_or(&Value::Null));
-        let route = if truthy(get(c, "route")) {
-            format!("  route={}", f("route"))
-        } else {
-            String::new()
-        };
-        let disabled = if matches!(get(c, "enabled"), Some(Value::Bool(false))) {
-            "  (disabled)"
-        } else {
-            ""
-        };
-        let renewed =
-            get(c, "state").map_or("never".into(), |s| get_or(s, "last_success", "never"));
-        line(format!(
-            "    {}  {}  {}  profile={}{route}{disabled}  renewed: {renewed}",
-            f("id"),
-            f("service"),
-            f("type"),
-            f("profile")
-        ));
-    }
-    line(String::new());
-    line("  routes:".into());
-    if routes.is_empty() {
-        line("    none".into());
-    }
-    for r in &routes {
-        line(format!(
-            "    {}  {}  ({})",
-            tostring(get(r, "name").unwrap_or(&Value::Null)),
-            tostring(get(r, "domain").unwrap_or(&Value::Null)),
-            route_roles(r, name)
-        ));
-    }
-    ctx.out.data(&t);
-    ctx.out.say("");
-    let pinned = if pinned.is_empty() {
-        format!("NOT PINNED (pinned on next contact, or run: ca node pin {name})")
+        ctx.out.data("none\n");
     } else {
-        pinned.join(" ")
-    };
-    ctx.out.say(&format!("  pinned host key: {pinned}"));
+        let mut t = Table::new(vec![
+            Column::new("SERVICE", 10).keep(),
+            Column::new("TEMPLATE", 8),
+            Column::new("RELOAD", 5).shrink(),
+        ]);
+        for s in &services {
+            let sname = tostring(get(s, "name").unwrap_or(&Value::Null));
+            t.row(vec![
+                sname.clone().into(),
+                Cell::plain(get_or(s, "template", &sname)),
+                match get(s, "reload").filter(|v| truthy(Some(v))) {
+                    Some(v) => Cell::plain(tostring(v)),
+                    None => Cell::none(),
+                },
+            ]);
+        }
+        view::table(ctx, &t);
+    }
+
+    ctx.out.data("\n");
+    ctx.out.data(&view::heading(ctx, "Certs"));
+    if raw_certs.is_empty() {
+        ctx.out.data("none\n");
+    } else {
+        let classified = classify(&raw_certs, &st, &templates(ctx), now);
+        let mut t = Table::new(view::columns(
+            "CERT",
+            &[
+                ("SERVICE", 6),
+                ("TYPE", 3),
+                ("EXPIRES", 9),
+                ("RENEWED", 5),
+                ("ROUTE", 4),
+            ],
+        ));
+        for (status, c) in cert_rows(&classified) {
+            let f = |k: &str| {
+                get(c, k)
+                    .filter(|v| !v.is_null())
+                    .map(tostring)
+                    .unwrap_or_default()
+            };
+            t.row(vec![
+                status.cell(),
+                f("id").into(),
+                f("service").into(),
+                f("type").into(),
+                if status == Status::Disabled {
+                    Cell::none()
+                } else {
+                    view::when(get(c, "not_after"), now)
+                },
+                match get(c, "last_success").filter(|v| truthy(Some(v))) {
+                    Some(v) => view::when(Some(v), now),
+                    None => Cell::toned("never", Tone::Secondary),
+                },
+                if f("route").is_empty() {
+                    Cell::none()
+                } else {
+                    f("route").into()
+                },
+            ]);
+        }
+        view::table(ctx, &t);
+    }
+
+    ctx.out.data("\n");
+    ctx.out.data(&view::heading(ctx, "Routes"));
+    if routes.is_empty() {
+        ctx.out.data("none\n");
+    } else {
+        let mut t = Table::new(vec![
+            Column::new("ROUTE", 10).keep().shrink(),
+            Column::new("DOMAIN", 8).shrink(),
+            Column::new("ROLE", 6),
+        ]);
+        for r in &routes {
+            t.row(vec![
+                tostring(get(r, "name").unwrap_or(&Value::Null)).into(),
+                tostring(get(r, "domain").unwrap_or(&Value::Null)).into(),
+                route_roles(r, name).into(),
+            ]);
+        }
+        view::table(ctx, &t);
+    }
     Ok(exit::OK)
 }
 
@@ -566,69 +620,92 @@ pub(super) fn cert_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         print_json(ctx, &v);
         return Ok(exit::OK);
     }
+    let now = ca_core::time::now();
+    let classified = classify(std::slice::from_ref(&c), &st, &templates(ctx), now);
+    let shown = classified.first().cloned().unwrap_or(Value::Null);
+    let status = view::cert_status(&shown);
     let null = Value::Null;
     let f = |k: &str| tostring(get(&c, k).unwrap_or(&null));
     let sans: Vec<String> = get(&c, "sans")
         .and_then(Value::as_array)
         .map(|a| a.iter().map(tostring).collect())
         .unwrap_or_default();
-    let mut t = String::new();
-    let mut line = |s: String| {
-        t.push_str(&s);
-        t.push('\n');
-    };
-    let disabled = if truthy(get(&c, "enabled")) {
-        ""
+    let sf = |k: &str| tostring(get(&state, k).unwrap_or(&null));
+
+    let mut b = Block::new().title(f("id"));
+    // the status word, then how long is left (or how long ago it ended)
+    let mut st_cells = vec![status.cell()];
+    if status != Status::Disabled
+        && let Some(na) = get(&state, "not_after").filter(|v| truthy(Some(v)))
+    {
+        let left = view::when(Some(na), now);
+        st_cells.push(Cell::plain(if left.text.ends_with("ago") {
+            format!("ended {}", left.text)
+        } else {
+            format!("expires {}", left.text)
+        }));
+    }
+    b = b
+        .pair("status", st_cells)
+        .text("node", f("node"))
+        .text("service", f("service"))
+        .text("type", f("type"))
+        .text("cn", f("cn"))
+        .text("sans", sans.join(", "));
+    b = if truthy(get(&c, "route")) {
+        b.text("route", format!("{} ({})", f("route"), f("role")))
     } else {
-        "  (disabled)"
+        b.none("route")
     };
-    line(format!("  {}{disabled}", f("id")));
-    line(format!("  node/service: {} → {}", f("node"), f("service")));
-    line(format!("  type:         {}    cn: {}", f("type"), f("cn")));
-    line(format!("  sans:         {}", sans.join(", ")));
-    let route = if truthy(get(&c, "route")) {
-        format!("{} ({})", f("route"), f("role"))
-    } else {
-        "-".into()
+    b = match get(&c, "group").filter(|v| truthy(Some(v))) {
+        Some(g) => b.text("group", tostring(g)),
+        None => b.none("group"),
     };
-    line(format!("  route:        {route}"));
-    line(format!("  group:        {}", get_or(&c, "group", "-")));
-    let pdesc = if truthy(Some(&profile)) {
+    b = if truthy(Some(&profile)) {
         let pf = |k: &str| tostring(get(&profile, k).unwrap_or(&null));
-        format!(
-            "  ({} lifetime, renew at {} left, {})",
-            pf("lifetime"),
-            pf("renew_before"),
-            pf("key_type")
+        b.text(
+            "profile",
+            format!(
+                "{}  ({} lifetime, renew at {} left, {})",
+                f("profile"),
+                pf("lifetime"),
+                pf("renew_before"),
+                pf("key_type")
+            ),
         )
     } else {
-        "  (missing!)".into()
+        b.pair(
+            "profile",
+            vec![
+                Cell::plain(f("profile")),
+                Cell::toned("missing!", Tone::Broken),
+            ],
+        )
     };
-    line(format!("  profile:      {}{pdesc}", f("profile")));
-    line(String::new());
-    line(format!(
-        "  last success: {}",
-        get_or(&state, "last_success", "never")
-    ));
-    line(format!(
-        "  last attempt: {}",
-        get_or(&state, "last_attempt", "never")
-    ));
-    let sf = |k: &str| tostring(get(&state, k).unwrap_or(&null));
+    b = b
+        .gap()
+        .pair(
+            "last renewed",
+            view::moment(get(&state, "last_success"), now),
+        )
+        .pair(
+            "last attempt",
+            view::moment(get(&state, "last_attempt"), now),
+        );
     if truthy(get(&state, "last_error")) {
-        line(format!(
-            "  last error:   {}  ({} consecutive)",
-            sf("last_error"),
-            sf("failures")
-        ));
+        b = b.pair(
+            "last error",
+            vec![
+                Cell::toned(sf("last_error"), Tone::Broken),
+                Cell::plain(format!("({} in a row)", sf("failures"))),
+            ],
+        );
     }
     if truthy(get(&state, "serial")) {
-        line(format!("  serial:       {}", sf("serial")));
-        line(format!(
-            "  valid:        {} → {}",
-            sf("not_before"),
-            sf("not_after")
-        ));
+        b = b.text("serial", sf("serial")).text(
+            "valid",
+            format!("{} to {}", sf("not_before"), sf("not_after")),
+        );
     }
     for r in &revs {
         let rf = |k: &str| tostring(get(r, k).unwrap_or(&null));
@@ -642,21 +719,46 @@ pub(super) fn cert_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         } else {
             String::new()
         };
-        line(format!(
-            "  revoked:      {} at {}{reason}{until}",
-            rf("serial"),
-            rf("at")
-        ));
+        b = b.pair(
+            "revoked",
+            vec![Cell::toned(
+                format!("{} at {}{reason}{until}", rf("serial"), rf("at")),
+                Tone::Attention,
+            )],
+        );
     }
-    ctx.out.data(&t);
+    view::show(ctx, &b);
+
+    // what is in the certificate file on this host
     if let Some(lines) = issued_lines {
-        ctx.out.say("");
-        ctx.out.say(&format!("  issued file ({file}):"));
-        let body: Vec<String> = lines
-            .iter()
-            .map(|l| format!("      {}", l.trim_start()))
-            .collect();
-        ctx.out.say(&body.join("\n"));
+        ctx.out.data("\n");
+        let mut fb = Block::new().title(format!("Issued file {file}"));
+        let mut it = lines.iter();
+        while let Some(l) = it.next() {
+            if let Some(name) = l
+                .strip_prefix("X509v3 Subject Alternative Name:")
+                .map(|_| "alt names")
+                .or_else(|| {
+                    l.strip_prefix("X509v3 Extended Key Usage:")
+                        .map(|_| "key usage")
+                })
+            {
+                fb = fb.text(
+                    name,
+                    it.next().map_or(String::new(), |v| v.trim().to_owned()),
+                );
+            } else if let Some((k, v)) = l.split_once('=') {
+                let key = match k {
+                    "notBefore" => "not before",
+                    "notAfter" => "not after",
+                    other => other,
+                };
+                fb = fb.text(key, v);
+            } else {
+                fb = fb.text("note", l.trim());
+            }
+        }
+        view::show(ctx, &fb);
     }
     Ok(exit::OK)
 }
@@ -781,13 +883,6 @@ fn route_table(ctx: &Ctx, routes: &[Value], certs: &[Value], listing: &Listing) 
     listing.print(ctx, &t, 1);
 }
 
-/// jq's `(. + "        ")[0:n]`: pad with spaces, then cut to n characters.
-fn pad_cut(s: &str, pad: usize, n: usize) -> String {
-    let mut t = s.to_owned();
-    t.extend(std::iter::repeat_n(' ', pad));
-    t.chars().take(n).collect()
-}
-
 /// `route_show`
 pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (reg, st) = load(ctx)?;
@@ -804,71 +899,88 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .into_iter()
         .filter(|c| get(c, "route").and_then(Value::as_str) == Some(name))
         .collect();
+    let certs_raw = certs.clone();
     let certs = with_state(certs, &st);
     if ctx.out.json {
         print_json(ctx, &with(&route, "certs", Value::Array(certs)));
         return Ok(exit::OK);
     }
+    let now = ca_core::time::now();
+    let classified = classify(&certs_raw, &st, &templates(ctx), now);
     let null = Value::Null;
     let f = |k: &str| tostring(get(&route, k).unwrap_or(&null));
-    let mut t = String::new();
-    let mut line = |s: String| {
-        t.push_str(&s);
-        t.push('\n');
-    };
-    let disabled = if matches!(get(&route, "enabled"), Some(Value::Bool(false))) {
-        "   (disabled)"
-    } else {
-        ""
-    };
-    line(format!("  {}  →  {}{disabled}", f("name"), f("domain")));
-    line(format!(
-        "  outreach pool: {}    app pool: {}  (port {})",
-        join_nodes(&route, "outreach_nodes", ", "),
-        join_nodes(&route, "app_nodes", ", "),
-        f("app_port")
-    ));
-    line(format!(
-        "  service: {}   profile: {}   created: {}",
-        get_or(&route, "service", "nginx"),
-        get_or(&route, "profile", "default"),
-        get_or(&route, "created_at", "-")
-    ));
-    line(String::new());
-    for c in &certs {
-        let cf = |k: &str| tostring(get(c, k).unwrap_or(&null));
-        let s = get(c, "state").unwrap_or(&null);
-        let sans: Vec<String> = get(c, "sans")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().map(tostring).collect())
-            .unwrap_or_default();
-        line(format!(
-            "  {} {} {}  ({}; sans {})",
-            pad_cut(&cf("role"), 8, 9),
-            pad_cut(&cf("node"), 16, 16),
-            cf("id"),
-            cf("type"),
-            sans.join(",")
-        ));
-        let err = if truthy(get(s, "last_error")) {
+    let status = route_status(&route, &classified);
+    let b = Block::new()
+        .title(f("name"))
+        .pair("status", vec![status.cell()])
+        .text("domain", f("domain"))
+        .text("outreach", join_nodes(&route, "outreach_nodes", ", "))
+        .text(
+            "app",
             format!(
-                "\n            ✗ last error: {}",
-                tostring(get(s, "last_error").unwrap_or(&null))
-            )
-        } else {
-            String::new()
+                "{}:{}",
+                join_nodes(&route, "app_nodes", ", "),
+                f("app_port")
+            ),
+        )
+        .text("service", get_or(&route, "service", "nginx"))
+        .text("profile", get_or(&route, "profile", "default"))
+        .pair("created", view::moment(get(&route, "created_at"), now))
+        .pair(
+            "last renewed",
+            view::moment(get(&route, "last_renewed"), now),
+        );
+    view::show(ctx, &b);
+
+    ctx.out.data("\n");
+    ctx.out.data(&view::heading(ctx, "Certs"));
+    let mut t = Table::new(view::columns(
+        "CERT",
+        &[
+            ("ROLE", 6),
+            ("NODE", 8),
+            ("TYPE", 3),
+            ("EXPIRES", 9),
+            ("RENEWED", 5),
+        ],
+    ));
+    let mut problems = Vec::new();
+    for (status, c) in cert_rows(&classified) {
+        let cf = |k: &str| {
+            get(c, k)
+                .filter(|v| !v.is_null())
+                .map(tostring)
+                .unwrap_or_default()
         };
-        line(format!(
-            "            last success: {}   expires: {}{err}",
-            get_or(s, "last_success", "never"),
-            get_or(s, "not_after", "-")
-        ));
+        t.row(vec![
+            status.cell(),
+            cf("id").into(),
+            cf("role").into(),
+            cf("node").into(),
+            cf("type").into(),
+            if status == Status::Disabled {
+                Cell::none()
+            } else {
+                view::when(get(c, "not_after"), now)
+            },
+            match get(c, "last_success").filter(|v| truthy(Some(v))) {
+                Some(v) => view::when(Some(v), now),
+                None => Cell::toned("never", Tone::Secondary),
+            },
+        ]);
+        if truthy(get(c, "last_error")) {
+            problems.push(format!("{}: {}", cf("id"), cf("last_error")));
+        }
     }
-    line(String::new());
-    line(format!(
-        "  Config for both ends: ca route snippet {}",
+    view::table(ctx, &t);
+    let style = view::style(ctx);
+    for p in problems {
+        ctx.out.data(&format!("{} {p}\n", style.mark(Mark::Error)));
+    }
+    ctx.out.say("");
+    ctx.out.say(&format!(
+        "Config for both ends: ca route snippet {}",
         f("name")
     ));
-    ctx.out.data(&t);
     Ok(exit::OK)
 }
