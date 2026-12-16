@@ -98,4 +98,12 @@ grep -q "Rolled back to $version" "$work/rollback" || { cat "$work/rollback"; fa
 ca pki status >/dev/null || fail "the CA after the rollback"
 pass "ca upgrade --rollback goes back"
 
+# uninstall --purge leaves nothing of the CA behind: not even the audit entry for the uninstall
+ca uninstall --purge --yes > "$work/uninstall" 2>&1 || { cat "$work/uninstall"; fail "ca uninstall --purge"; }
+for gone in /opt/starwalk-ca /etc/ca /var/lib/ca /usr/bin/ca /etc/systemd/system/ca-renew.service.d; do
+  [[ -e "$gone" ]] && fail "$gone is still there after uninstall --purge"
+done
+id ca >/dev/null 2>&1 && fail "the 'ca' user is still there after uninstall --purge"
+pass "ca uninstall --purge removes everything, the audit entry included"
+
 echo "install-release: all checks passed for $version"
