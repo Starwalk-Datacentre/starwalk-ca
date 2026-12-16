@@ -32,21 +32,81 @@ for a in "$@"; do
   esac
 done
 
+# >>> installer output: the same block is in install.sh, packaging/get.sh, node/get.sh and
+# node/install.sh (tests/unit/installer-ui.bats checks they match). docs/output.md has the rules.
+# Steps are numbered ([2/5] ✔ Installing v2.1.0), with a spinner on a terminal and plain lines
+# when piped or in CI. The output of system tools is kept (quiet) and shown only when one fails.
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' DIM=$'\033[2m' BOLD=$'\033[1m' RESET=$'\033[0m'
 else
   RED="" GREEN="" YELLOW="" DIM="" BOLD="" RESET=""
 fi
-# marks (docs/output.md): ✔ ▲ ✖ ●, or + ! x * where the locale is not UTF-8
+# marks: ✔ ▲ ✖ ●, or + ! x * where the locale is not UTF-8
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) M_OK="✔" M_WARN="▲" M_ERR="✖" M_INFO="●" ;;
-  *) M_OK="+" M_WARN="!" M_ERR="x" M_INFO="*" ;;
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) M_OK="✔" M_WARN="▲" M_ERR="✖" M_INFO="●" UI_FRAMES="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" ;;
+  *) M_OK="+" M_WARN="!" M_ERR="x" M_INFO="*" UI_FRAMES="|/-\\" ;;
 esac
-info()    { echo "${DIM}${M_INFO}${RESET} $*"; }
-ok()      { echo "${GREEN}${M_OK}${RESET} $*"; }
-warn()    { echo "${YELLOW}${M_WARN}${RESET} $*" >&2; }
-fail()    { echo "${RED}${M_ERR}${RESET} $*" >&2; exit 1; }
-heading() { echo ""; echo "${BOLD}$*${RESET}"; }
+UI_SPIN=false
+[[ -t 1 && "${TERM:-dumb}" != dumb && -z "${CI:-}" ]] && UI_SPIN=true
+UI_STEP="${CA_UI_STEP:-0}" UI_TOTAL="${CA_UI_TOTAL:-0}" UI_TITLE="" UI_PID="" UI_LATER=()
+
+ui_label() { if (( UI_TOTAL > 0 )); then printf '[%s/%s] ' "$UI_STEP" "$UI_TOTAL"; fi; }
+ui_spin_stop() {
+  [[ -n "$UI_PID" ]] || return 0
+  kill "$UI_PID" 2>/dev/null || true
+  { wait "$UI_PID"; } 2>/dev/null || true
+  UI_PID=""
+  printf '\r\033[K'
+}
+ui_spin_start() {
+  [[ "$UI_SPIN" == true ]] || return 0
+  ui_spin_stop
+  (
+    i=0
+    while :; do
+      printf '\r\033[K%s%s%s %s' "$(ui_label)" "${UI_FRAMES:i%${#UI_FRAMES}:1}" "${RESET}" "$UI_TITLE"
+      i=$((i + 1)); sleep 0.1
+    done
+  ) &
+  UI_PID=$!
+}
+# step <title>: a step begins (the spinner runs until stepdone)
+step() { UI_STEP=$((UI_STEP + 1)); UI_TITLE="$1"; ui_spin_start; }
+# stepdone [detail]: the step is over; the notes and warnings it collected follow its line
+stepdone() {
+  ui_spin_stop
+  printf '%s%s%s%s %s' "$(ui_label)" "$GREEN" "$M_OK" "$RESET" "$UI_TITLE"
+  [[ -z "${1:-}" ]] || printf '  %s%s%s' "$DIM" "$1" "$RESET"
+  printf '\n'
+  local i
+  for (( i = 0; i < ${#UI_LATER[@]}; i++ )); do
+    case "${UI_LATER[i]}" in
+      W*) echo "    ${YELLOW}${M_WARN}${RESET} ${UI_LATER[i]#W}" >&2 ;;
+      *)  echo "    ${DIM}${M_INFO}${RESET} ${UI_LATER[i]#N}" ;;
+    esac
+  done
+  UI_LATER=()
+}
+# a line for what happened in the step, printed under its line
+ui_note() { UI_LATER+=("N$*"); }
+ui_warn() { UI_LATER+=("W$*"); }
+# a heading, and a line that says it worked
+ui_title() { echo "${BOLD}$*${RESET}"; }
+ui_done()  { echo "${GREEN}${M_OK}${RESET} ${BOLD}$*${RESET}"; }
+fail()    { ui_spin_stop; echo "${RED}${M_ERR}${RESET} $*" >&2; exit 1; }
+# quiet <command...>: runs it with its output kept; shown, indented, only if it fails
+quiet() {
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  (( rc == 0 )) && return 0
+  ui_spin_stop
+  echo "${RED}${M_ERR}${RESET} ${UI_TITLE:+$UI_TITLE: }$1 failed (exit $rc)" >&2
+  [[ -z "$out" ]] || printf '%s\n' "$out" | sed 's/^/    /' >&2
+  exit 1
+}
+ui_cleanup() { ui_spin_stop; }
+trap ui_cleanup EXIT
+# <<< installer output
 
 VERSION="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$SRC_DIR/lib/core.sh")"
 [[ -n "$VERSION" ]] || fail "Cannot read CA_VERSION from $SRC_DIR/lib/core.sh"
@@ -55,11 +115,16 @@ RELEASE_DIR="$PREFIX/releases/$VERSION"
 [[ "$(LC_ALL=C head -c 4 "$SRC_DIR/ca" 2>/dev/null || true)" == $'\177ELF' ]] \
   || fail "$SRC_DIR/ca is not a compiled ca: run this from a release tarball (https://github.com/Starwalk-Datacentre/starwalk-ca/releases)"
 
-echo ""
-echo "${BOLD}Starwalk CA installer — v$VERSION${RESET}"
+# get.sh numbers its own steps first and passes on where it got to
+UI_TOTAL="${CA_UI_TOTAL:-4}"
+if [[ -z "${CA_UI_STEP:-}" ]]; then
+  echo ""
+  echo "${BOLD}StarWalk CA installer${RESET}  ${DIM}v$VERSION${RESET}"
+  echo ""
+fi
 
 # ── Preflight ───────────────────────────────────────────────────────────────
-heading "Preflight"
+step "Checking this host"
 
 [[ "$EUID" -eq 0 ]] || fail "Run as root: sudo bash install.sh"
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || fail "bash >= 4.4 required (found $BASH_VERSION)"
@@ -71,54 +136,55 @@ elif command -v pacman  >/dev/null 2>&1; then PKG=pacman
 fi
 # Subshell: os-release defines VERSION, which must not clobber ours
 OS_NAME="$( (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}") || true)"
-ok "OS: ${OS_NAME:-unknown} (package manager: ${PKG:-none})"
+HOST_DETAIL="${OS_NAME:-unknown OS}"
 
 SYSTEMD=false
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   SYSTEMD=true
-  ok "systemd $(systemctl --version | awk 'NR==1{print $2}')"
+  HOST_DETAIL="$HOST_DETAIL, systemd $(systemctl --version | awk 'NR==1{print $2}')"
 else
-  warn "systemd is not running (container?) — units are installed but nothing is enabled"
+  ui_warn "systemd is not running (container?): the units are installed, nothing is enabled"
 fi
 
 if [[ "$SYSTEMD" == true ]] && command -v timedatectl >/dev/null 2>&1; then
-  if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; then
-    ok "Clock synchronised (NTP)"
-  else
-    warn "Clock is not NTP-synchronised. Short-lived certificates need accurate time:"
-    warn "  enable chrony or systemd-timesyncd before going to production"
+  if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ]]; then
+    ui_warn "The clock is not NTP-synchronised. Short-lived certificates need accurate time: enable chrony or systemd-timesyncd before production"
   fi
 fi
 
 avail_mb="$(df -Pm /opt 2>/dev/null | awk 'NR==2{print $4}')"
 [[ -n "$avail_mb" && "$avail_mb" -lt 100 ]] && fail "Less than 100 MB free under /opt"
+stepdone "$HOST_DETAIL"
 
 # ── Dependencies ────────────────────────────────────────────────────────────
-heading "Dependencies"
+step "Checking tools"
 
 # The binary signs, talks SSH, draws `ca tui` and parses JSON itself. It runs curl
 # only to download a release (`ca upgrade`) and to send mail notifications.
 if [[ "$INSTALL_DEPS" == true ]] && ! command -v curl >/dev/null 2>&1; then
   case "$PKG" in
-    apt)    DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates >/dev/null ;;
-    dnf)    dnf install -y -q curl ca-certificates >/dev/null ;;
-    pacman) pacman -S --noconfirm --needed curl ca-certificates >/dev/null ;;
+    apt)    DEBIAN_FRONTEND=noninteractive quiet apt-get update -q
+            DEBIAN_FRONTEND=noninteractive quiet apt-get install -y -q --no-install-recommends curl ca-certificates ;;
+    dnf)    quiet dnf install -y -q curl ca-certificates ;;
+    pacman) quiet pacman -S --noconfirm --needed curl ca-certificates ;;
   esac
 fi
-if command -v curl >/dev/null 2>&1; then ok "curl present (ca upgrade, mail notifications)"
-else warn "curl is not installed: 'ca upgrade' and mail notifications need it, nothing else does"; fi
-ok "No other tools needed: ca is one static binary"
+if command -v curl >/dev/null 2>&1; then TOOLS_DETAIL="ca is one static binary; curl is there for ca upgrade and mail"
+else
+  TOOLS_DETAIL="ca is one static binary"
+  ui_warn "curl is not installed: 'ca upgrade' and mail notifications need it, nothing else does"
+fi
 # 1.2.x put step and gum in /usr/local/bin. They are left alone because something else may
 # use them; ca never runs them.
 left=()
 for t in step gum; do [[ -x "/usr/local/bin/$t" ]] && left+=("/usr/local/bin/$t"); done
 if (( ${#left[@]} )); then
-  info "1.2.x installed ${left[*]}, which ca never runs. If nothing else here needs it: sudo rm ${left[*]}"
+  ui_note "1.2.x installed ${left[*]}, which ca never runs. If nothing else here needs it: sudo rm ${left[*]}"
 fi
+stepdone "$TOOLS_DETAIL"
 
 # ── Code ────────────────────────────────────────────────────────────────────
-heading "Install v$VERSION"
+step "Installing v$VERSION"
 
 mkdir -p "$PREFIX/releases"
 staging="$PREFIX/releases/.$VERSION.new"
@@ -153,7 +219,6 @@ ln -sfn "$PREFIX/current/ca" "$BIN_LINK"
 if [[ -L "$LEGACY_LINK" || -e "$LEGACY_LINK" ]]; then
   ln -sfn "$PREFIX/current/ca" "$LEGACY_LINK"
 fi
-ok "Release $RELEASE_DIR is current; $BIN_LINK → $PREFIX/current/ca"
 
 # Shell completion: symlinks into `current`, so an upgrade updates them too. zsh: the
 # /usr/local site-functions directory is in every distribution's default $fpath (Debian's
@@ -166,9 +231,10 @@ if [[ -f "$PREFIX/current/completions/ca.fish" ]]; then
   install -d /usr/share/fish/vendor_completions.d
   ln -sfn "$PREFIX/current/completions/ca.fish" /usr/share/fish/vendor_completions.d/ca.fish
 fi
+stepdone "$RELEASE_DIR"
 
 # ── System integration ──────────────────────────────────────────────────────
-heading "System integration"
+step "Setting up the account, directories and timers"
 
 install -D -m 644 "$SRC_DIR/packaging/sysusers.d/starwalk-ca.conf" /etc/sysusers.d/starwalk-ca.conf
 install -D -m 644 "$SRC_DIR/packaging/tmpfiles.d/starwalk-ca.conf" /etc/tmpfiles.d/starwalk-ca.conf
@@ -177,62 +243,75 @@ install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/sys
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.service"    /etc/systemd/system/ca-ha.service
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.timer"      /etc/systemd/system/ca-ha.timer
 # an existing CA keeps its sealed passphrase, but `ca uninstall` removed the drop-in that hands it to the timer
-sh "$SRC_DIR/packaging/repair-credential.sh" || warn "could not restore the passphrase drop-in for ca-renew.service — see packaging/repair-credential.sh"
+if ! repair_out="$(sh "$SRC_DIR/packaging/repair-credential.sh" 2>&1)"; then
+  ui_warn "could not restore the passphrase drop-in for ca-renew.service: see packaging/repair-credential.sh"
+fi
+[[ -z "${repair_out:-}" ]] || ui_note "${repair_out#* }"
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
-  systemd-sysusers /etc/sysusers.d/starwalk-ca.conf
+  quiet systemd-sysusers /etc/sysusers.d/starwalk-ca.conf
 elif ! id ca >/dev/null 2>&1; then
-  useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin --comment "Starwalk CA" ca
+  quiet useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin --comment "StarWalk CA" ca
 fi
 id ca >/dev/null 2>&1 || fail "Could not create the 'ca' system user"
-ok "System user: $(id ca)"
 
 if command -v systemd-tmpfiles >/dev/null 2>&1 && [[ "$SYSTEMD" == true ]]; then
-  systemd-tmpfiles --create /etc/tmpfiles.d/starwalk-ca.conf
+  quiet systemd-tmpfiles --create /etc/tmpfiles.d/starwalk-ca.conf
 else
   install -d -m 750 -o root -g ca /etc/ca
   install -d -m 700 -o ca -g ca /var/lib/ca /run/ca
 fi
-ok "Directories: /etc/ca /var/lib/ca /run/ca"
 
 # Before 0.6 `ca init --renew-at` wrote a daily schedule drop-in; the timer now runs
 # every 15 minutes and renews what is due, so a leftover daily override is removed.
 SCHEDULE_DROPIN=/etc/systemd/system/ca-renew.timer.d/10-schedule.conf
 if [[ -f "$SCHEDULE_DROPIN" ]] && grep -q '^# Written by ca init' "$SCHEDULE_DROPIN"; then
   rm -f "$SCHEDULE_DROPIN"; rmdir /etc/systemd/system/ca-renew.timer.d 2>/dev/null || true
-  ok "Removed the old daily schedule override — the timer now runs every 15 minutes"
+  ui_note "Removed the old daily schedule override: the timer now runs every 15 minutes"
 fi
 
 if [[ "$SYSTEMD" == true ]]; then
-  systemctl daemon-reload
-  ok "Units installed: ca-renew.service/.timer, ca-ha.service/.timer (the HA timer is enabled by: ca ha standby add)"
+  quiet systemctl daemon-reload
   # `ca uninstall` (without --purge) left a note of the timers that were running
   if [[ -f /var/lib/ca/.timers-enabled && -f /etc/ca/ca.conf ]]; then
     while IFS= read -r unit; do
       case "$unit" in
-        ca-renew.timer|ca-ha.timer) systemctl enable --now "$unit" >/dev/null 2>&1 && ok "Re-enabled $unit (it ran before the uninstall)" \
-                                      || warn "Could not re-enable $unit — run: systemctl enable --now $unit" ;;
+        ca-renew.timer|ca-ha.timer)
+          if systemctl enable --now "$unit" >/dev/null 2>&1; then ui_note "Re-enabled $unit (it ran before the uninstall)"
+          else ui_warn "Could not re-enable $unit: run systemctl enable --now $unit"; fi ;;
       esac
     done < /var/lib/ca/.timers-enabled
     rm -f /var/lib/ca/.timers-enabled
   fi
 fi
+stepdone "the 'ca' user, /etc/ca, /var/lib/ca, ca-renew.timer, ca-ha.timer"
 
 # ── What next ───────────────────────────────────────────────────────────────
-heading "Done — ca v$VERSION"
+echo ""
+ui_done "StarWalk CA v$VERSION is installed"
+echo ""
+echo "  Program   $BIN_LINK, run from $PREFIX/current"
+echo "  Config    /etc/ca"
+echo "  Data      /var/lib/ca"
 echo ""
 if [[ -f /etc/ca/ca.conf ]]; then
-  echo "  Existing CA in /etc/ca + /var/lib/ca: updated in place, nothing else changed."
-  [[ "$SYSTEMD" == true ]] && echo "  Timer: $(systemctl is-enabled ca-renew.timer 2>/dev/null || echo disabled)"
+  echo "  The CA in /etc/ca was updated in place; nothing else changed."
+  if [[ "$SYSTEMD" == true ]]; then
+    echo "  Renewal timer: $(systemctl is-enabled ca-renew.timer 2>/dev/null || echo disabled)"
+  fi
+  echo ""
+  ui_title "Next"
+  echo "  sudo ca doctor"
 elif [[ -f /opt/ca/config/ca.conf ]]; then
   echo "  A v0.1/0.2 CA was found in /opt/ca. It keeps working with this release"
   echo "  (its cron job now runs v$VERSION). Move it to the new layout when ready:"
   echo ""
-  echo "    sudo ca migrate --layout --dry-run"
-  echo "    sudo ca migrate --layout"
+  ui_title "Next"
+  echo "  sudo ca migrate --layout --dry-run"
+  echo "  sudo ca migrate --layout"
 else
-  echo "  Create the CA:"
-  echo ""
-  echo "    sudo ca init --name \"<your datacenter>\""
+  ui_title "Next"
+  echo "  sudo ca init"
+  echo "  ${DIM}asks for a name, DNS name, admin e-mail and where to keep the passphrase${RESET}"
 fi
 echo ""
