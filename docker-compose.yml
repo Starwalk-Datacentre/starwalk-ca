@@ -23,7 +23,7 @@ services:
   ca:
     # Pinned to a release. The same image is also tagged 2.0 (newest 2.0.x),
     # 2 (newest 2.x) and latest.
-    image: ghcr.io/starwalk-datacentre/starwalk-ca:2.0.4
+    image: ghcr.io/starwalk-datacentre/starwalk-ca:2.1.0
     init: true
     volumes:
       - ca-data:/data

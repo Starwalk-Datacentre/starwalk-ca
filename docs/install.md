@@ -36,7 +36,7 @@ curl -fsSL https://getca.starwalk.tech/node | sudo bash
 ```
 
 It downloads the `node-install.sh` asset of the latest release, checks its sigstore signature when
-`cosign` is installed, and runs it. Add `-s -- 2.0.4` to use a given release. The script creates the
+`cosign` is installed, and runs it. Add `-s -- 2.1.0` to use a given release. The script creates the
 `cert` user and `/etc/certs`, then opens a temporary SSH window on port 2222 for 15 minutes. It does
 not touch the server's own sshd or its ports. `ca node add` uses that window, and the window closes
 when the server is enrolled.
@@ -67,7 +67,7 @@ The full walkthrough is in the [README](../README.md#1-prepare-the-server).
 architecture, check it and run it:
 
 ```sh
-v=2.0.4
+v=2.1.0
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
 curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
