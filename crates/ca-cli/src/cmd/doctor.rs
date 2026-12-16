@@ -1626,6 +1626,115 @@ mod tests {
         report(&Style::PLAIN, checks, all, "2026-12-16 10:00 UTC").join("\n")
     }
 
+    /// Every check `ca doctor` can emit, as `Section/id`; `{n}` is a node's name and `{name}` is
+    /// `root` or `intermediate`. This is the set docs/rust/contract.md promises for 2.x: a pair
+    /// is not renamed, reused or dropped, and a new check is added here with its release.
+    const DOCUMENTED: &[&str] = &[
+        "Certs/certs",
+        "Certs/expired",
+        "Certs/expiring",
+        "Certs/failing",
+        "Certs/never",
+        "Config/conf",
+        "Config/conf_mode",
+        "Config/data_dir",
+        "Config/layout",
+        "HA/data",
+        "HA/failover",
+        "HA/heartbeat",
+        "HA/role",
+        "HA/standby",
+        "HA/sync",
+        "Host/disk",
+        "Host/time",
+        "Host/writable",
+        "Nodes/nodes",
+        "Nodes/{n}.agent",
+        "Nodes/{n}.clock",
+        "Nodes/{n}.epoch",
+        "Nodes/{n}.hostkey",
+        "Nodes/{n}.reach",
+        "Nodes/{n}.templates",
+        "Nodes/{n}.version",
+        "Notifications/metrics",
+        "Notifications/none",
+        "Notifications/webhooks",
+        "PKI/passphrase",
+        "PKI/root_key",
+        "PKI/signing",
+        "PKI/signing_key",
+        "PKI/trust",
+        "PKI/{name}_cert",
+        "Registry/refs",
+        "Registry/registry",
+        "Registry/schema",
+        "Scheduling/credential",
+        "Scheduling/cron",
+        "Scheduling/service",
+        "Scheduling/timer",
+        "State/last_run",
+        "State/state",
+        "State/tick",
+        "Tools/binary",
+    ];
+
+    /// The `Section/id` of every `c.add(...)` in this file's own code (not its tests).
+    fn emitted() -> Vec<String> {
+        let src = include_str!("doctor.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let mut out: Vec<String> = code
+            .split("c.add(")
+            .skip(1)
+            .filter_map(|call| {
+                let rest = call.trim_start().strip_prefix('"')?;
+                let (section, rest) = rest.split_once('"')?;
+                let rest = rest.trim_start().strip_prefix(',')?;
+                // the status argument ends at the next comma outside brackets
+                let mut depth = 0i32;
+                let mut cut = None;
+                for (i, ch) in rest.char_indices() {
+                    match ch {
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => depth -= 1,
+                        ',' if depth == 0 => {
+                            cut = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let rest = rest.get(cut? + 1..)?.trim_start();
+                let id = if let Some(r) = rest.strip_prefix('"') {
+                    r.split_once('"')?.0.to_owned()
+                } else if let Some(r) = rest.strip_prefix("&format!(\"") {
+                    r.split_once('"')?.0.to_owned()
+                } else if rest.starts_with("&id") {
+                    "{name}_cert".to_owned()
+                } else {
+                    return None;
+                };
+                Some(format!("{section}/{id}"))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn the_documented_checks_are_exactly_the_ones_doctor_emits() {
+        let mut documented: Vec<String> = DOCUMENTED.iter().map(|s| (*s).to_owned()).collect();
+        documented.sort();
+        let emitted = emitted();
+        let gone: Vec<&String> = documented.iter().filter(|d| !emitted.contains(d)).collect();
+        let new: Vec<&String> = emitted.iter().filter(|e| !documented.contains(e)).collect();
+        assert!(
+            gone.is_empty() && new.is_empty(),
+            "docs/rust/contract.md promises these check ids for 2.x. Renamed or removed: {gone:?}. \
+             Added without being listed in DOCUMENTED: {new:?}"
+        );
+    }
+
     #[test]
     fn a_clean_setup_is_one_line_and_the_passing_checks_wait_for_all() {
         let checks = [
