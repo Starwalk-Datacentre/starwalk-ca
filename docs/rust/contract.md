@@ -99,8 +99,9 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
   something else or dropped within 2.x. Checks are added over time, so a reader ignores ids it does not know.
   Sections: `Tools`, `Config`, `PKI`, `Registry`, `State`, `Certs`, `Nodes`, `Scheduling`, `HA`, `Host`,
   `Notifications`. Node checks are `<node>.<check>` in `Nodes` (`reach`, `clock`, `agent`, `hostkey`, `epoch`,
-  `version`, `templates`), plus `nodes` when they were skipped (`--offline`). Others include `conf`,
-  `signing_key`, `refs`, `certs`, `expired`, `timer`, `credential`, `sync`, `heartbeat`, `time`, `disk`.
+  `version`, `templates`), plus `nodes` when they were skipped (`--offline`). The complete list of
+  pairs is `DOCUMENTED` in the unit tests of `crates/ca-cli/src/cmd/doctor.rs`: a test fails when a check
+  is renamed, removed, or added without being listed there.
 - **`message` and `hint` are text for people.** Their wording changes; match on `status`, `section` and `id`,
   never on them. The human report (`docs/output.md`) is not part of this contract.
 - **Exit code**: `0` when nothing failed, `1` when a check failed, and with `--strict` also when one warned.
