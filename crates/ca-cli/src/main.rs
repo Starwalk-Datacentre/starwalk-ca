@@ -189,7 +189,13 @@ fn dispatch(ctx: &mut Ctx, cmd: &str, args: &[String]) -> u8 {
         "add-cert" => usage(ctx, &removed("add-cert", "ca cert add")),
         "add-route" => usage(ctx, &removed("add-route", "ca route add")),
         "help" | "--help" | "-h" => {
-            ctx.out.stdout(&overview());
+            // `ca help --json`: the command list for tools (docs, completion, the website)
+            if rest.iter().any(|a| a == "--json") {
+                ctx.out
+                    .stdout(&ca_core::json::pretty(&spec::commands_json(VERSION)));
+            } else {
+                ctx.out.stdout(&overview());
+            }
             exit::OK
         }
         other => {
