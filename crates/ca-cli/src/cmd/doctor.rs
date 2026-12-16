@@ -6,6 +6,7 @@
 //! One deliberate difference: the Tools section. 1.2.x checks for bash, jq,
 //! ssh, openssl, step and friends; 2.0 needs none of them.
 
+use ca_core::render::Mark;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -133,10 +134,10 @@ fn print(ctx: &Ctx, checks: &[Value]) {
         }
         let msg = f("message");
         match f("status").as_str() {
-            "ok" => o.say(&format!("    {}[✓]{} {msg}", o.green(), o.reset())),
-            "warn" => o.say(&format!("    {}[!]{} {msg}", o.yellow(), o.reset())),
-            "fail" => o.say(&format!("    {}[✗]{} {msg}", o.red(), o.reset())),
-            _ => o.say(&format!("    {}[·] {msg}{}", o.dim(), o.reset())),
+            "ok" => o.say(&format!("    {} {msg}", o.mark(Mark::Success))),
+            "warn" => o.say(&format!("    {} {msg}", o.mark(Mark::Warning))),
+            "fail" => o.say(&format!("    {} {msg}", o.mark(Mark::Error))),
+            _ => o.say(&format!("    {}· {msg}{}", o.dim(), o.reset())),
         }
         let hint = f("hint");
         if !hint.is_empty() && hint != "null" {

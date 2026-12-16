@@ -272,7 +272,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             added.join(" ")
         ));
     }
-    o.say(&format!("[✓] Route '{name}' registered"));
+    o.ok(&format!("Route '{name}' registered"));
     o.say("");
     o.say(&format!("  Domain:    {domain}"));
     let r = reg.route(name).cloned().unwrap_or(Value::Null);

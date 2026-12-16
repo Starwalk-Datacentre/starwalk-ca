@@ -6,6 +6,7 @@
 //!   output is not JSON, unless `--no-color` says never (`CLICOLOR_FORCE=1`
 //!   forces them on); see `render::Style`, which decides.
 
+use crate::render::Mark;
 use std::io::Write;
 
 /// `--no-color` (never) or automatic.
@@ -30,6 +31,8 @@ pub struct Out {
     pub json: bool,
     pub color: ColorMode,
     colors: bool,
+    /// UTF-8 marks (`✔ ▲ ✖ ●`); plain ASCII (`+ ! x *`) where the locale is not UTF-8
+    unicode: bool,
     /// prints nothing at all (`2>/dev/null` around a helper)
     mute: bool,
 }
@@ -41,6 +44,7 @@ impl Default for Out {
             json: false,
             color: ColorMode::Auto,
             colors: false,
+            unicode: true,
             mute: false,
         };
         o.init_colors();
@@ -53,7 +57,20 @@ impl Out {
     pub fn init_colors(&mut self) {
         // the same rules as everything else that draws (render.rs, docs/output.md): a terminal,
         // not `NO_COLOR`, not `--no-color`, not `--json`; `CLICOLOR_FORCE=1` colours a pipe
-        self.colors = crate::render::Style::detect(self.color, self.json).color;
+        let style = crate::render::Style::detect(self.color, self.json);
+        self.colors = style.color;
+        self.unicode = style.unicode;
+    }
+
+    /// The mark that starts a message line, painted: `✔ ▲ ✖ ●`, or `+ ! x *` in plain ASCII.
+    #[must_use]
+    pub fn mark(&self, mark: Mark) -> String {
+        crate::render::Style {
+            color: self.colors,
+            unicode: self.unicode,
+            width: None,
+        }
+        .mark(mark)
     }
 
     /// The same settings, printing nothing.
@@ -103,11 +120,11 @@ impl Out {
     }
 
     pub fn info(&self, msg: &str) {
-        self.say(&format!("{}[*]{} {msg}", self.cyan(), self.reset()));
+        self.say(&format!("{} {msg}", self.mark(Mark::Progress)));
     }
 
     pub fn ok(&self, msg: &str) {
-        self.say(&format!("{}[✓]{} {msg}", self.green(), self.reset()));
+        self.say(&format!("{} {msg}", self.mark(Mark::Success)));
     }
 
     pub fn warn(&self, msg: &str) {
@@ -116,9 +133,8 @@ impl Out {
         }
         let _ = writeln!(
             std::io::stderr().lock(),
-            "{}[!]{} {msg}",
-            self.yellow(),
-            self.reset()
+            "{} {msg}",
+            self.mark(Mark::Warning)
         );
     }
 
@@ -126,12 +142,7 @@ impl Out {
         if self.mute {
             return;
         }
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "{}[✗]{} {msg}",
-            self.red(),
-            self.reset()
-        );
+        let _ = writeln!(std::io::stderr().lock(), "{} {msg}", self.mark(Mark::Error));
     }
 
     /// Raw text to stderr (continuation lines of an error).
