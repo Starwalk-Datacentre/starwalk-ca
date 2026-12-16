@@ -7,6 +7,7 @@ mod plan;
 mod run;
 mod signer;
 
+use ca_core::registry::Kind;
 use ca_core::render::Mark;
 use std::collections::HashMap;
 
@@ -78,13 +79,13 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
 
     // ── Select certs ──
     if !cert.is_empty() && !reg.all_certs().iter().any(|c| s(c, "id") == cert) {
-        return Err(die(format!("Cert '{cert}' not found")));
+        return Err(die(reg.not_found(Kind::Cert, &cert)));
     }
     if !route.is_empty() && reg.route(&route).is_none() {
-        return Err(die(format!("Route '{route}' not found")));
+        return Err(die(reg.not_found(Kind::Route, &route)));
     }
     if !node.is_empty() && reg.node(&node).is_none() {
-        return Err(die(format!("Node '{node}' not found")));
+        return Err(die(reg.not_found(Kind::Node, &node)));
     }
     let selected: Vec<Value> =
         reg.all_certs()

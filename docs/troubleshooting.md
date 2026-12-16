@@ -18,7 +18,7 @@ sudo ca doctor
 
 | You see | Do this |
 |---|---|
-| `Could not read a host key from …:2222` | The control plane cannot reach port 2222. Check the firewall, and that the 15 minutes have not run out |
+| `Could not read a host key from …:2222` | The control plane cannot reach port 2222. Check the firewall, and that the 15 minutes have not run out: run the node installer again to open the window |
 | `Bootstrap login failed` | Wrong user or password, or the window closed. Run the node installer again and use the new ones |
 | `Port 2222 is already in use on this host` | Something on the server already uses it. Free it, then run the node installer again |
 | `The agent did not answer over the new key` | If SSH is not on port 22, add `--ssh-port <port>`. Check that the server's sshd allows key logins, and the `cert` user if you use `AllowUsers` |
@@ -35,6 +35,8 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 |---|---|
 | The service's check or reload failed | The old files are back in place. Fix the service on the server (for nginx, `sudo nginx -t`), then renew again |
 | `No certs match` | `sudo ca cert ls` lists the ids |
+| `Node 'x' not found — did you mean 'y'?` (also Cert, Route) | A typo: the name it suggests is the closest one that exists. `ca node ls`, `ca cert ls` and `ca route ls` list them all |
+| `<node> did not answer: …` | The node is down, or the network or its firewall is in the way. Its certs are skipped this run and the others still renew. When it is back: `sudo ca renew --node <node>` |
 | `… is disabled` | `sudo ca cert enable <id>` |
 | `Another 'ca renew' is already running` | The timer is busy. Try again in a minute |
 | Nothing renews by itself | `systemctl status ca-renew.timer`, and `journalctl -u ca-renew` for the reason |

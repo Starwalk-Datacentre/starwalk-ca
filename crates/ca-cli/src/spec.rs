@@ -168,6 +168,21 @@ pub(crate) enum Stop {
     Exit(u8),
 }
 
+/// `Unexpected argument: x`, and, when the command has a required option that has no value yet,
+/// the option it was probably meant for (`ca restore my.cabackup` wants `--input`).
+fn unexpected(spec: &CommandSpec, p: &Parsed, arg: &str) -> String {
+    let wanted = spec.opts.iter().find(|o| {
+        o.required && o.kind != Kind::Bool && o.kind != Kind::List && p.get(o.var).is_empty()
+    });
+    match wanted {
+        Some(o) => format!(
+            "Unexpected argument: {arg} — did you mean: ca {} {} {arg}?",
+            spec.path, o.flag
+        ),
+        None => format!("Unexpected argument: {arg}"),
+    }
+}
+
 /// A usage error: the message and how to get help (`_cli_usage_error`).
 pub(crate) fn usage_error(out: &Out, spec: &CommandSpec, msg: &str) -> Stop {
     out.err(msg);
@@ -327,11 +342,7 @@ pub(crate) fn parse(
             return Err(usage_error(&ctx.out, spec, &format!("Unknown flag: {arg}")));
         } else {
             let Some(&var) = spec.args.get(pos) else {
-                return Err(usage_error(
-                    &ctx.out,
-                    spec,
-                    &format!("Unexpected argument: {arg}"),
-                ));
+                return Err(usage_error(&ctx.out, spec, &unexpected(spec, &p, arg)));
             };
             pos += 1;
             // a positional fills the same variable as its flag, and is checked like it
@@ -358,11 +369,16 @@ pub(crate) fn parse(
             p.get(o.var).is_empty()
         };
         if missing {
-            return Err(usage_error(
-                &ctx.out,
-                spec,
-                &format!("{} is required", o.flag),
-            ));
+            // what the value is (the option's own help), and that it can come first, when it can
+            let mut msg = format!("{} is required — {}", o.flag, o.help);
+            if spec.args.contains(&o.var) {
+                msg.push_str(&format!(
+                    " (or first: ca {} <{}> ...)",
+                    spec.path,
+                    o.flag.trim_start_matches('-')
+                ));
+            }
+            return Err(usage_error(&ctx.out, spec, &msg));
         }
     }
     ctx.out.init_colors();

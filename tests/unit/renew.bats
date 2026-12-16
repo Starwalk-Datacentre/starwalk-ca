@@ -84,6 +84,18 @@ crt_count() { grep -c 'BEGIN CERTIFICATE' "$1"; }
   [ ! -e "$FAKE/nodes/10.0.0.1/etc/certs/outreach_web.test.crt" ]
 }
 
+@test "a node that does not answer is told once, with what to run when it is back" {
+  touch "$FAKE/down.10.0.0.1"
+  run "$CA" renew --all
+  [ "$status" -eq 1 ]
+  # the cause once in the node's section (the summary repeats it per cert), not once per try
+  [ "$(grep -c 'Connection refused' <<< "$output")" -le 2 ]
+  [[ "$output" == *"outreach-01 did not answer: "* && "$output" == *"(tried 3 times)"* ]]
+  [[ "$output" == *"once it is back: ca renew --node outreach-01"* ]]
+  # what is recorded for the cert is the cause, as before
+  [[ "$(state -r '.certs["outreach_web.test"].last_error')" == "agent on outreach-01: ssh failed"* ]]
+}
+
 @test "nothing succeeding exits 2" {
   touch "$FAKE/down.10.0.0.1" "$FAKE/down.10.0.0.2"
   run "$CA" renew --all

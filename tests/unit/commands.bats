@@ -178,6 +178,49 @@ LIST
   [ "$status" -eq 3 ]; [[ "$output" == *"CA config not found"* ]]
 }
 
+@test "a name that is not there says what exists, and the closest name" {
+  add_route -q
+  run "$CA" node show outreach-1
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"Node 'outreach-1' not found — did you mean 'outreach-01'? (see: ca node ls)"* ]]
+  run "$CA" node show zzz
+  [ "$status" -eq 3 ]; [[ "$output" == *"Node 'zzz' not found (see: ca node ls)"* && "$output" != *"did you mean"* ]]
+  run "$CA" route show wbe
+  [[ "$output" == *"did you mean 'web'? (see: ca route ls)"* ]]
+  run "$CA" cert show app_wbe
+  [[ "$output" == *"did you mean 'app_web'? (see: ca cert ls)"* ]]
+  run "$CA" renew --node app-1
+  [ "$status" -eq 3 ]; [[ "$output" == *"did you mean 'app-01'"* ]]
+  run "$CA" service add nginx --node app-1
+  [[ "$output" == *"did you mean 'app-01'"* && "$output" == *"ca node add"* ]]
+}
+
+@test "a value given without its option says which option" {
+  run "$CA" restore my.cabackup
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Unexpected argument: my.cabackup — did you mean: ca restore --input my.cabackup?"* ]]
+  # a command with nothing to guess keeps the plain message
+  run "$CA" doctor extra
+  [ "$status" -eq 64 ]; [[ "$output" == *"Unexpected argument: extra"* && "$output" != *"did you mean"* ]]
+}
+
+@test "a missing required option says what the value is" {
+  run "$CA" node add web-9 --ip 10.9.9.9 --user bootstrap-1
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--port is required — Bootstrap SSH port printed by the node installer"* ]]
+  run "$CA" cert add
+  [ "$status" -eq 64 ]; [[ "$output" == *"--id is required — Cert id"* && "$output" == *"or first: ca cert add <id>"* ]]
+}
+
+@test "audit: --since must be a date or a time, not any text" {
+  run "$CA" audit --since banana
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Not a date or time: 'banana'"* && "$output" == *"2026-11-16T08:00:00Z"* ]]
+  run "$CA" audit --since 2026-11-16;           [ "$status" -eq 0 ]
+  run "$CA" audit --since 2026-11-16T08:00:00Z; [ "$status" -eq 0 ]
+  run "$CA" audit --since 2026-11;              [ "$status" -eq 64 ]
+}
+
 @test "status --json reports an unreachable node without failing" {
   jq '.nodes[0].ip = "127.0.0.1" | .nodes[0].ssh_port = 1' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
   run --separate-stderr "$CA" status --live --node outreach-01 --json
