@@ -13,10 +13,16 @@
 # docs/verifying-releases.md covers checking the file by hand.
 
 set -euo pipefail
+
+# marks (docs/output.md): ✔ ▲ ✖ ●, or + ! x * where the locale is not UTF-8
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) M_OK="✔" M_WARN="▲" M_ERR="✖" M_INFO="●" ;;
+  *) M_OK="+" M_WARN="!" M_ERR="x" M_INFO="*" ;;
+esac
 REPO="${CA_RELEASE_REPO:-Starwalk-Datacentre/starwalk-ca}"
 VERSION="${1:-}"
 
-die() { echo "[✗] $*" >&2; exit 1; }
+die() { echo "$M_ERR $*" >&2; exit 1; }
 [[ "$EUID" -eq 0 || -n "${CA_GET_NOROOT:-}" ]] || die "Run as root: sudo bash get.sh   (or: curl -fsSL https://getca.starwalk.tech/node | sudo bash)"
 command -v curl >/dev/null || die "curl is required"
 
@@ -31,7 +37,7 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-echo "[*] Downloading the Starwalk CA node installer${VERSION:+ (v$VERSION)}"
+echo "$M_INFO Downloading the Starwalk CA node installer${VERSION:+ (v$VERSION)}"
 curl -fsSL -o "$work/node-install.sh" "$base/node-install.sh" \
   || die "Could not download node-install.sh from $base — releases before the next one do not carry it"
 
@@ -42,11 +48,11 @@ if command -v cosign >/dev/null 2>&1; then
     --certificate-identity-regexp "^https://github.com/$REPO/\\.github/workflows/release\\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/node-install.sh" >/dev/null 2>&1 || die "The node installer's signature does not verify — aborting"
-  echo "[✓] Signature verified (sigstore, built by GitHub Actions in $REPO)"
+  echo "$M_OK Signature verified (sigstore, built by GitHub Actions in $REPO)"
 elif [[ "${CA_REQUIRE_SIGNATURE:-}" == 1 ]]; then
   die "CA_REQUIRE_SIGNATURE=1 but cosign is not installed: install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and run again"
 else
-  echo "[!] cosign not installed: running the installer without checking its signature"
+  echo "$M_WARN cosign not installed: running the installer without checking its signature"
   echo "    Install cosign to check it: https://docs.sigstore.dev/cosign/system_config/installation/"
 fi
 

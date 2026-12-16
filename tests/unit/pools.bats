@@ -125,9 +125,9 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
   run --separate-stderr "$CA" renew --all --dry-run --json
   [ "$(jq -c '.jobs | map(.nodes)' <<< "$output")" = '[["outreach-01","edge-2"],["app-01","app-02"]]' ]
   rm "$FAKE/nodes/10.0.0.2/valid"                      # app-01, the first app member, fails validation
-  run "$CA" renew --all
+  run env LC_ALL=C "$CA" renew --all     # C locale: the plain ASCII marks
   [ "$status" -eq 1 ]
-  [[ "$output" == *"[~] app_web-app-02"* && "$output" == *"group web/app halted: app-01 failed first"* ]]
+  [[ "$output" == *"! app_web-app-02"* && "$output" == *"group web/app halted: app-01 failed first"* ]]
   [ -f "$FAKE/nodes/10.0.0.1/etc/certs/outreach_web.test.crt" ]
   [ -f "$FAKE/nodes/10.0.0.3/etc/certs/outreach_web.test-edge-2.crt" ]   # the outreach pool renewed fully
   [ ! -e "$FAKE/nodes/10.0.0.4/etc/certs/app_web-app-02.crt" ]           # app-02 untouched
