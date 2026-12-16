@@ -45,7 +45,7 @@ itself after 15 minutes (CA_BOOTSTRAP_TTL=<minutes>), or as soon as the control
 plane has enrolled the node.
 ";
 
-/// A step that failed: `✖ <why>` on stderr, exit 1.
+/// A step that failed: `[!] <why>` on stderr, exit 1.
 struct Stop(String);
 
 fn stop<T>(msg: impl Into<String>) -> Result<T, Stop> {
@@ -53,36 +53,11 @@ fn stop<T>(msg: impl Into<String>) -> Result<T, Stop> {
 }
 
 fn say(line: &str) {
-    crate::say(&marked(line));
+    crate::say(line);
 }
 
 fn warn(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{}", marked(line));
-}
-
-/// Whether the locale is UTF-8 (`LC_ALL`, `LC_CTYPE` or `LANG`, the first one set), as
-/// `render::Style` decides it for `ca`.
-fn utf8_locale() -> bool {
-    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let locale = var("LC_ALL")
-        .or_else(|| var("LC_CTYPE"))
-        .or_else(|| var("LANG"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    locale.contains("utf-8") || locale.contains("utf8")
-}
-
-/// The line with its leading tag turned into the mark of docs/output.md: `[*]` → `●`, `[!]` → `▲`,
-/// `[✗]` → `✖` (or `*`, `!`, `x` where the locale is not UTF-8). The node has no colour: the
-/// output goes to a terminal over ssh or into a log.
-fn marked(line: &str) -> String {
-    let unicode = utf8_locale();
-    for (tag, uni, ascii) in [("[*] ", "●", "*"), ("[!] ", "▲", "!"), ("[✗] ", "✖", "x")] {
-        if let Some(rest) = line.strip_prefix(tag) {
-            return format!("{} {rest}", if unicode { uni } else { ascii });
-        }
-    }
-    line.to_owned()
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// `ca-agent bootstrap [--help]`: the exit code.
@@ -92,13 +67,13 @@ pub(crate) fn main(args: &[String]) -> u8 {
         return 0;
     }
     if let Some(a) = args.first() {
-        warn(&format!("[✗] unknown argument: {a}"));
+        warn(&format!("[!] unknown argument: {a}"));
         return 64;
     }
     match run() {
         Ok(()) => 0,
         Err(Stop(msg)) => {
-            warn(&format!("[✗] {msg}"));
+            warn(&format!("[!] {msg}"));
             1
         }
     }
@@ -497,7 +472,7 @@ fn open_window(user: &str, ttl: u64) -> Result<(), Stop> {
     let cfg_s = cfg.to_string_lossy().into_owned();
     if !sh(cmd(&sshd_s).args(["-t", "-f", &cfg_s])) {
         warn(
-            "[✗] The bootstrap sshd config does not validate — nothing was changed on this host's sshd.",
+            "[!] The bootstrap sshd config does not validate — nothing was changed on this host's sshd.",
         );
         run_cleanup();
         return stop("bootstrap window not opened");
@@ -549,7 +524,7 @@ fn open_window(user: &str, ttl: u64) -> Result<(), Stop> {
         }
     }
     warn(&format!(
-        "[✗] The bootstrap sshd did not start on port {PORT}. This host's own sshd was not touched."
+        "[!] The bootstrap sshd did not start on port {PORT}. This host's own sshd was not touched."
     ));
     run_cleanup();
     stop("bootstrap window not opened")

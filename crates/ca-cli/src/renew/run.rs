@@ -7,7 +7,6 @@
 //! Jobs run on their own threads; with `--parallel 1` progress streams live,
 //! otherwise each job's log is printed when it ends.
 
-use ca_core::render::Mark;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -110,16 +109,24 @@ impl<'a> Log<'a> {
     }
 
     pub(super) fn info(&self, msg: &str) {
-        self.say(&format!("{} {msg}", self.out.mark(Mark::Progress)));
+        self.say(&format!("{}[*]{} {msg}", self.out.cyan(), self.out.reset()));
     }
 
     pub(super) fn ok(&self, msg: &str) {
-        self.say(&format!("{} {msg}", self.out.mark(Mark::Success)));
+        self.say(&format!(
+            "{}[✓]{} {msg}",
+            self.out.green(),
+            self.out.reset()
+        ));
     }
 
     pub(super) fn warn(&self, msg: &str) {
         if self.buf.is_some() {
-            self.push(&format!("{} {msg}", self.out.mark(Mark::Warning)));
+            self.push(&format!(
+                "{}[!]{} {msg}",
+                self.out.yellow(),
+                self.out.reset()
+            ));
         } else {
             self.out.warn(msg);
         }
@@ -132,7 +139,7 @@ impl<'a> Log<'a> {
             e.push('\n');
         }
         if self.buf.is_some() {
-            self.push(&format!("{} {msg}", self.out.mark(Mark::Error)));
+            self.push(&format!("{}[✗]{} {msg}", self.out.red(), self.out.reset()));
         } else {
             self.out.err(msg);
         }
@@ -702,9 +709,9 @@ fn batch(
                     e.push_str(m);
                     e.push('\n');
                 }
-                text.push_str(&format!("{} {m}\n", env.out.mark(Mark::Error)));
+                text.push_str(&format!("{}[✗]{} {m}\n", env.out.red(), env.out.reset()));
             } else {
-                text.push_str(&format!("{} {m}\n", env.out.mark(Mark::Warning)));
+                text.push_str(&format!("{}[!]{} {m}\n", env.out.yellow(), env.out.reset()));
             }
         }
         (text, r.code)
