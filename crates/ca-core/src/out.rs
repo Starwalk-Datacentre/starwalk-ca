@@ -7,7 +7,11 @@
 //!   forces them on); see `render::Style`, which decides.
 
 use crate::render::Mark;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// `--no-color` (never) or automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,5 +175,83 @@ impl Out {
             return;
         }
         let _ = std::io::stdout().lock().write_all(text.as_bytes());
+    }
+}
+
+/// A step that takes a while (making keys, signing): on a terminal a spinner with the step's
+/// name; piped, in CI or with `--json` the plain `info` line, then the `ok` line when it is done.
+/// Dropped without `done` (the step failed), it just stops: the caller reports the error.
+#[derive(Debug)]
+pub struct Step {
+    out: Out,
+    stop: Arc<AtomicBool>,
+    spinner: Option<JoinHandle<()>>,
+}
+
+impl Out {
+    /// Start a step called `label` (see `Step`).
+    #[must_use]
+    pub fn step(&self, label: &str) -> Step {
+        let stop = Arc::new(AtomicBool::new(false));
+        let live = std::io::stdout().is_terminal()
+            && !self.json
+            && !self.quiet
+            && !self.mute
+            && std::env::var("TERM").is_ok_and(|t| t != "dumb")
+            && std::env::var_os("CI").is_none();
+        let spinner = if live {
+            let frames: Vec<char> = if self.unicode {
+                "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars().collect()
+            } else {
+                "|/-\\".chars().collect()
+            };
+            let (flag, label, dim, reset) = (
+                Arc::clone(&stop),
+                label.to_owned(),
+                self.dim(),
+                self.reset(),
+            );
+            Some(std::thread::spawn(move || {
+                let mut i = 0usize;
+                while !flag.load(Ordering::Relaxed) {
+                    let frame = frames.get(i % frames.len().max(1)).copied().unwrap_or(' ');
+                    let _ = write!(std::io::stdout(), "\r\x1b[K{dim}{frame}{reset} {label}");
+                    let _ = std::io::stdout().flush();
+                    i += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }))
+        } else {
+            self.info(label);
+            None
+        };
+        Step {
+            out: self.clone(),
+            stop,
+            spinner,
+        }
+    }
+}
+
+impl Step {
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.spinner.take() {
+            let _ = h.join();
+            let _ = write!(std::io::stdout(), "\r\x1b[K");
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    /// The step worked: its `ok` line.
+    pub fn done(mut self, message: &str) {
+        self.halt();
+        self.out.ok(message);
+    }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        self.halt();
     }
 }

@@ -1,0 +1,20 @@
+Test CA  standalone  ##:## UTC
+1 Ov  2 Cert  3 Node  4 Rte  5 Rnw  6 HA  7 Doc  8 Log
+! 2 certs due now: the timer renews them within 15 minutes
+d due   A all   enter selected
+
+NAME                                            EXPIRY   DUE
+app_web                                         -        never issued
+outreach_web.test                               -        never issued
+
+
+
+
+
+
+
+
+
+
+
+/ filter   d due   A all   enter renew selected   ? help   q quit

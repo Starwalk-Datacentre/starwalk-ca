@@ -1,0 +1,30 @@
+Test CA  standalone  ##:## UTC                                                                                certs 2 + 0 x 2   nodes 2 + 0
+1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
+NAME            DOMAIN           OUTREACH        APP             STATUS          │ web
+web             web.test         outreach-01     app-01          x never issued  │Status    x never issued
+                                                                                 │Domain    web.test
+                                                                                 │Outreach  outreach-01
+                                                                                 │App       app-01
+                                                                                 │
+                                                                                 │outreach_web.test  x never issued  -
+                                                                                 │app_web  x never issued  -
+                                                                                 │
+                                                                                 │r renew now    enter more actions
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+/ filter   a add   r renew   enter actions   ? help   q quit

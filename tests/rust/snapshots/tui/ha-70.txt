@@ -1,0 +1,20 @@
+Test CA  standalone  ##:## UTC
+1 Ov  2 Cert  3 Node  4 Rte  5 Rnw  6 HA  7 Doc  8 Log
+
+  Role        standalone   epoch 1
+No standby: add one with sudo ca ha standby add --host <standby>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+R refresh   ? help   q quit

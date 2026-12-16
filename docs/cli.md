@@ -54,7 +54,7 @@ nodes by status; tabs on `1` to `8`, `Tab` and the arrows; a hint line with the 
 
 The layout follows the terminal: at 120 columns or more the detail pane sits beside the table; from
 80 to 119 the table has the full width and `enter` opens the detail on top of it; under 80 the table
-shows the name, status and expiry only. It runs `ca ... --json` and ordinary `ca` commands, and
+shows the name, status and expiry only. The layout follows the window as it is resized. It runs `ca ... --json` and ordinary `ca` commands, and
 never reads files itself.
 
 ## First setup
@@ -62,7 +62,9 @@ never reads files itself.
 `sudo ca init` on a terminal with no options asks four questions, each with its default in
 brackets (Enter keeps it): the CA's name, the control plane's DNS name, the admin e-mail, and
 where the passphrase is kept (`systemd-creds` where available, else `file`). It then asks for the
-passphrase, shows what it will create and asks to go on. If you give any option (`--name`,
+passphrase, shows what it will create and asks to go on. When it is done it prints the root
+certificate's fingerprint and three numbered next steps: a backup, the node installer, enrolling
+the first node. If you give any option (`--name`,
 `--dns`, `--provisioner`, `--passphrase-file`, `--passphrase-store`) or `--answers`, only a missing
 name is asked.
 

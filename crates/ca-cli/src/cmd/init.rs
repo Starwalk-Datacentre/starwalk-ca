@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use ca_core::json::json;
 use ca_core::paths::Layout;
+use ca_core::render::Mark;
 use ca_core::secret::{self, Secret};
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, VERSION, exit};
@@ -485,7 +486,7 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
     }
 
     // ── 1. the PKI ──
-    ctx.out.info("Creating the PKI...");
+    let step = ctx.out.step("Creating the PKI...");
     let certs_dir = pki.join("certs");
     let pki_secrets = pki.join("secrets");
     for d in [&certs_dir, &pki_secrets] {
@@ -501,10 +502,11 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
     write_new(&root_cert, made.root_pem.as_bytes(), 0o600).map_err(|e| io_fail(&root_cert, &e))?;
     write_new(&int_cert, made.int_pem.as_bytes(), 0o600).map_err(|e| io_fail(&int_cert, &e))?;
     write_new(&int_key, made.int_key_pem.as_bytes(), 0o600).map_err(|e| io_fail(&int_key, &e))?;
-    ctx.out.ok("PKI created");
+    step.done("PKI created");
 
     // ── 2. the root key ──
     let key_enc = keys_dir.join("root_ca_key.enc");
+    let step = ctx.out.step("Encrypting the root key...");
     let sealed = keys::openssl_enc(made.root_key_pem.as_bytes(), pass.as_bytes())
         .map_err(|e| die(exit::FAIL, format!("Encrypting the root key failed: {e}")))?;
     write_new(&key_enc, &sealed, 0o600).map_err(|e| io_fail(&key_enc, &e))?;
@@ -517,6 +519,7 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
             "Encrypted root key does not decrypt — aborting",
         ));
     }
+    step.done(&format!("Root key encrypted: {}", key_enc.display()));
     let root_key_plain = pki_secrets.join("root_ca_key");
     if a.keep_root {
         write_new(&root_key_plain, made.root_key_pem.as_bytes(), 0o600)
@@ -526,8 +529,6 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
             root_key_plain.display()
         ));
     }
-    ctx.out
-        .ok(&format!("Root key encrypted: {}", key_enc.display()));
 
     // ── 3. the passphrase store ──
     let mut pass_file_line = String::new();
@@ -632,32 +633,32 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         return Ok(exit::OK);
     }
     let today = Utc::from_unix(now()).ymd_compact();
-    ctx.out.stdout(&format!(
-        "
-════════════════════════════════════════════════════════
-  CA ready: {name}
-
-  Root certificate:  {rc}
-  Fingerprint:       {fp}
-  Passphrase store:  {store}
-  Config:            {conf}
-
-  Signing CA:        intermediate (the root only anchors trust)
-
-  Keep the passphrase stored safely offline — and take a backup now:
-    sudo ca backup --output /root/ca-{today}.cabackup
-  Then take the root key offline (it is not needed for renewals):
-    sudo ca pki root export --output <file on offline media> --remove
-
-  Next: on each node, run: curl -fsSL https://getca.starwalk.tech/node | sudo bash
-  Then, here:
-    sudo ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>
-════════════════════════════════════════════════════════
-",
-        name = a.name,
-        store = a.pass_store,
-        conf = paths.conf.display(),
+    let o = &ctx.out;
+    let (b, d, r) = (o.bold(), o.dim(), o.reset());
+    let row = |k: &str, v: &str| format!("  {d}{k:<18}{r}{v}\n");
+    let mut text = format!("\n{} {b}CA ready: {}{r}\n\n", o.mark(Mark::Success), a.name);
+    text.push_str(&row("Root certificate", &rc.to_string()));
+    text.push_str(&row("Fingerprint", &fp));
+    text.push_str(&row("Passphrase store", &a.pass_store));
+    text.push_str(&row("Config", &paths.conf.display().to_string()));
+    text.push_str(&row(
+        "Signing CA",
+        "intermediate (the root only anchors trust)",
     ));
+    text.push_str(&format!("\n{b}Next{r}\n"));
+    text.push_str(&format!(
+        "  1. Take a backup now, and keep the passphrase safe offline:\n       sudo ca backup --output /root/ca-{today}.cabackup\n"
+    ));
+    text.push_str(
+        "  2. On each node, run:\n       curl -fsSL https://getca.starwalk.tech/node | sudo bash\n",
+    );
+    text.push_str(
+        "  3. Then, here, enroll it:\n       sudo ca node add <name> --ip <ip> --port 2222 --user <bootstrap-user> --pass-file <file>\n",
+    );
+    text.push_str(&format!(
+        "\n{d}When you are ready, take the root key offline (renewals do not need it):{r}\n  sudo ca pki root export --output <file on offline media> --remove\n\n"
+    ));
+    o.stdout(&text);
     Ok(exit::OK)
 }
 

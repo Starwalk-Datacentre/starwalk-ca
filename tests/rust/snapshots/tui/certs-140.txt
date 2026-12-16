@@ -1,0 +1,30 @@
+Test CA  standalone  ##:## UTC                                                                                certs 2 + 0 x 2   nodes 2 + 0
+1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
+NAME                           NODE           STATUS           EXPIRY            │ app_web
+app_web                        app-01         x never issued   -                 │Status    x never issued
+outreach_web.test              outreach-01    x never issued   -                 │Node      app-01
+                                                                                 │Service   nginx
+                                                                                 │Route     web
+                                                                                 │Enabled   yes
+                                                                                 │Expires   -
+                                                                                 │Renewed   -
+                                                                                 │Tried     -
+                                                                                 │Type      server
+                                                                                 │Profile   default
+                                                                                 │
+                                                                                 │r renew now    enter more actions
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+                                                                                 │
+/ filter   r renew selected   enter actions   ? help   q quit

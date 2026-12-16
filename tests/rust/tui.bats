@@ -26,6 +26,51 @@ setup() {
 # tui <keys>: run the Rust tui with that scripted key sequence, no real terminal needed.
 tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/null; }
 
+# ── snapshots ──
+# What each tab looks like at 140, 100 and 70 columns is kept as plain files in
+# tests/rust/snapshots/tui/. A change to the look shows up as a change to those files in the pull
+# request. To accept one on purpose:
+#
+#   UPDATE_SNAPSHOTS=1 CA_BIN=... bats tests/rust/tui.bats
+#
+# then read the diff. What changes from run to run (the clock, the user, the version) is
+# replaced by `#` or `u` of the same width first, so the columns still line up.
+snap_norm() {
+  perl -pe '
+    BEGIN { $u = $ENV{SNAP_USER} }
+    s/(\d\d:\d\d UTC)/($x = $1) =~ s{\d}{#}g; $x/ge;
+    s/(\d{4}-\d\d-\d\dT[\d:]+Z)/($x = $1) =~ s{\d}{#}g; $x/ge;
+    s/(\d\d-\d\d \d\d:\d\d)/($x = $1) =~ s{\d}{#}g; $x/ge;
+    s/(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])/($x = $1) =~ s{\d}{#}g; $x/ge;
+    s/(?<=\s)\Q$u\E(?=\s)/"u" x length($u)/ge if length $u;
+  '
+}
+
+# snap <name> <cols>x<rows> <keys before the dump>
+snap() {
+  local file="$BATS_TEST_DIRNAME/snapshots/tui/$1.txt" keys="$3"
+  # the C locale: ASCII marks, the same wherever the tests run
+  run env LC_ALL=C CA_TUI_SIZE="$2" CA_TUI_KEYS="${keys:+$keys|}dump|esc" "$CA_BIN" tui --refresh 0 </dev/null
+  [ "$status" -eq 0 ]
+  local got user
+  user="$("$CA" audit --json | jq -r '.[0].user // empty')"
+  got="$(sed -n '/^===CA_TUI_DUMP===$/,/^===END===$/p' <<< "$output" | sed '1d;$d' | SNAP_USER="$user" snap_norm)"
+  if [[ -n "${UPDATE_SNAPSHOTS:-}" ]]; then
+    mkdir -p "${file%/*}"; printf '%s\n' "$got" > "$file"; return 0
+  fi
+  [ -f "$file" ] || { echo "no snapshot $file: UPDATE_SNAPSHOTS=1 writes it"; return 1; }
+  diff -u "$file" <(printf '%s\n' "$got")
+}
+
+@test "snapshots: every tab at 140, 100 and 70 columns" {
+  local tab keys size
+  for size in 140x30 100x24 70x20; do
+    for tab in overview:"" certs:2 nodes:3 routes:4 renew:5 ha:6 audit:8; do
+      snap "${tab%%:*}-${size%%x*}" "$size" "${tab#*:}"
+    done
+  done
+}
+
 # ── starting up ──
 
 @test "tui --once prints the dashboard without a terminal" {

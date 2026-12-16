@@ -1,0 +1,24 @@
+Test CA  standalone  ##:## UTC                                        certs 2 + 0 x 2   nodes 2 + 0
+1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
+! 2 certs due now: the timer renews them within 15 minutes
+d renew what is due   A renew everything   enter renew the selected cert
+
+NAME                           NODE           EXPIRY     STATUS           DUE
+app_web                        app-01         -          x never issued   never issued
+outreach_web.test              outreach-01    -          x never issued   never issued
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/ filter   d due   A all   enter renew selected   ? help   q quit

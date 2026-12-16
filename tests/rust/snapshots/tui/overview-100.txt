@@ -1,0 +1,24 @@
+Test CA  standalone  ##:## UTC                                        certs 2 + 0 x 2   nodes 2 + 0
+1 Overview  2 Certs  3 Nodes  4 Routes  5 Renew  6 HA  7 Doctor  8 Audit
+Needs attention
+x app_web (app-01/nginx): never issued
+x outreach_web.test (outreach-01/nginx): never issued
+
+Certs     2 never issued
+Nodes     2 unchecked
+Role      standalone
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1-8 or tab: switch   m classic menu   ? help   q quit

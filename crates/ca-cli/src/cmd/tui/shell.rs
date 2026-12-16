@@ -535,6 +535,22 @@ fn detail_lines(sh: &Shell) -> (String, Vec<Line<'static>>) {
             ));
             l.push(pair("Expires", expiry(r.v)));
             l.push(pair("Renewed", seen(r.v, "last_success")));
+            l.push(pair("Tried", seen(r.v, "last_attempt")));
+            l.push(pair("Type", get_str(r.v, "type")));
+            l.push(pair(
+                "Profile",
+                get_str_opt(r.v, "profile").unwrap_or("-".into()),
+            ));
+            if let Some(g) = get_str_opt(r.v, "group") {
+                l.push(pair("Group", g));
+            }
+            if let Some(serial) = get_str_opt(r.v, "serial") {
+                l.push(pair("Serial", serial));
+            }
+            let failures = get(r.v, "failures").and_then(Value::as_i64).unwrap_or(0);
+            if failures > 0 {
+                l.push(pair("Failures", failures.to_string()));
+            }
             if let Some(e) = get_str_opt(r.v, "last_error") {
                 l.push(Line::default());
                 l.push(Line::from(Span::styled(
@@ -566,6 +582,18 @@ fn detail_lines(sh: &Shell) -> (String, Vec<Line<'static>>) {
                 pair("Seen", seen(r.v, "last_seen")),
                 pair("Checked", seen(r.v, "last_check")),
             ];
+            // what is on it: the certs the status lists for this node
+            let name = get_str(r.v, "name");
+            let on: Vec<Row2<'_>> = sh
+                .array("certs")
+                .iter()
+                .filter(|c| get_str(c, "node") == name)
+                .map(|c| Row2 {
+                    status: super::super::view::cert_status(c),
+                    v: c,
+                })
+                .collect();
+            l.push(pair("Certs", cert_summary(&on)));
             if let Some(e) = get_str_opt(r.v, "error") {
                 l.push(Line::default());
                 l.push(Line::from(Span::styled(
@@ -627,7 +655,9 @@ fn draw_overview(f: &mut Frame, area: Rect, sh: &Shell) {
         .iter()
         .filter(|r| matches!(r.status.tone(), Tone::Attention | Tone::Broken))
     {
+        // an error, or when it expires; nothing for a cert that was never issued (no expiry)
         let why = get_str_opt(r.v, "last_error").map_or_else(|| expiry(r.v), |e| clean(&e));
+        let why = if why == "-" { String::new() } else { why };
         let mark = if r.status.tone() == Tone::Broken {
             Mark::Error
         } else {
@@ -638,14 +668,18 @@ fn draw_overview(f: &mut Frame, area: Rect, sh: &Shell) {
                 format!("{} ", mark.symbol(u)),
                 tone_style(r.status.tone(), c),
             ),
-            Span::raw(format!(
-                "{} ({}/{}): {} {}",
-                get_str(r.v, "id"),
-                get_str(r.v, "node"),
-                get_str(r.v, "service"),
-                r.status.word(),
-                why
-            )),
+            Span::raw(
+                format!(
+                    "{} ({}/{}): {} {}",
+                    get_str(r.v, "id"),
+                    get_str(r.v, "node"),
+                    get_str(r.v, "service"),
+                    r.status.word(),
+                    why
+                )
+                .trim_end()
+                .to_owned(),
+            ),
         ]));
     }
     for r in nodes

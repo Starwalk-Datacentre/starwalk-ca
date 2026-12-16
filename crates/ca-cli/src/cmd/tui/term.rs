@@ -169,9 +169,9 @@ impl Tty {
     pub(super) fn draw_and_wait(
         &mut self,
         timeout: Option<Duration>,
-        render: impl FnOnce(&mut Frame),
+        mut render: impl FnMut(&mut Frame),
     ) -> Option<KeyEvent> {
-        let text = self.draw(render);
+        let mut text = self.draw(&mut render);
         let deadline = timeout.map(|d| Instant::now() + d);
         loop {
             match &mut self.source {
@@ -195,13 +195,12 @@ impl Tty {
                         None => Duration::from_millis(250),
                     };
                     match event::poll(remaining) {
-                        Ok(true) => {
-                            if let Ok(Event::Key(k)) = event::read()
-                                && k.kind == KeyEventKind::Press
-                            {
-                                return Some(k);
-                            }
-                        }
+                        Ok(true) => match event::read() {
+                            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => return Some(k),
+                            // the window changed size: the layout follows it
+                            Ok(Event::Resize(..)) => text = self.draw(&mut render),
+                            _ => {}
+                        },
                         Ok(false) => {
                             if deadline.is_some() {
                                 return None;

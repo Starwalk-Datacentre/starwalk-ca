@@ -138,12 +138,25 @@ pub(super) fn check_line(o: &ca_core::out::Out, status: &str, message: &str) -> 
     format!("    {mark} {msg}")
 }
 
-/// Node checks that, on three or more nodes at once, are shown as one line: the check's name (the
-/// end of its id) and what the line says.
-const REPEATED: [(&str, &str); 3] = [
-    ("hostkey", "no pinned host key (pinned on first contact)"),
-    ("agent", "legacy nodes without an agent (broad sudo rules)"),
-    ("version", "agent older than this control plane"),
+/// Node findings that, on three or more nodes at once, are shown as one line: the check's name
+/// (the end of its id), the kind of line it is in, and what the line says (`{n}` is the count).
+const REPEATED: [(&str, Mark, &str); 4] = [
+    ("reach", Mark::Error, "{n} nodes did not answer"),
+    (
+        "hostkey",
+        Mark::Warning,
+        "{n} nodes have no pinned host key (pinned on first contact)",
+    ),
+    (
+        "agent",
+        Mark::Warning,
+        "{n} legacy nodes without an agent (broad sudo rules)",
+    ),
+    (
+        "version",
+        Mark::Progress,
+        "{n} agents older than this control plane",
+    ),
 ];
 
 /// What a check says, with the internal `[✗] ` / `[!] ` prefix of an agent's note dropped.
@@ -246,7 +259,10 @@ pub(super) fn report(style: &Style, checks: &[Value], all: bool, when: &str) -> 
         }
         // the same finding on three or more nodes is one line: a fresh setup would otherwise
         // repeat it once per node
-        for (kind, label) in REPEATED {
+        for (kind, kind_mark, label) in REPEATED {
+            if kind_mark != mark {
+                continue;
+            }
             let hits: Vec<usize> = (0..rows.len())
                 .filter(|&i| rows.get(i).is_some_and(|r| r.kind == kind))
                 .collect();
@@ -265,7 +281,11 @@ pub(super) fn report(style: &Style, checks: &[Value], all: bool, when: &str) -> 
                 heading: "Nodes".to_owned(),
                 node: String::new(),
                 kind: String::new(),
-                msg: format!("{label}: {}", names.join(" ")),
+                msg: format!(
+                    "{}: {}",
+                    label.replace("{n}", &names.len().to_string()),
+                    names.join(" ")
+                ),
                 hint,
             };
             let mut i = 0;
@@ -1720,7 +1740,9 @@ mod tests {
         let checks = [pin("a-01"), pin("b-01"), pin("c-01")];
         let out = text(&checks, false);
         assert!(
-            out.contains("no pinned host key (pinned on first contact): a-01 b-01 c-01"),
+            out.contains(
+                "3 nodes have no pinned host key (pinned on first contact): a-01 b-01 c-01"
+            ),
             "{out}"
         );
         assert!(out.contains("→ ca node pin <name>"), "{out}");
@@ -1731,6 +1753,38 @@ mod tests {
             two.contains("Nodes · a-01") && two.contains("Nodes · b-01"),
             "{two}"
         );
+    }
+
+    #[test]
+    fn nodes_that_did_not_answer_are_one_line_and_their_passing_checks_are_not() {
+        let down = |n: &str| {
+            check(
+                "Nodes",
+                "fail",
+                &format!("{n}.reach"),
+                &format!("{n}: 10.0.0.9:22 is not reachable"),
+                "check the node, the network and the firewall",
+            )
+        };
+        let up = check(
+            "Nodes",
+            "ok",
+            "ok-01.reach",
+            "ok-01: agent 2.0.4 answers (epoch 1)",
+            "",
+        );
+        let checks = [down("a-01"), down("b-01"), down("c-01"), up.clone()];
+        let out = text(&checks, true);
+        assert!(
+            out.contains("3 nodes did not answer: a-01 b-01 c-01"),
+            "{out}"
+        );
+        // the node that answered is its own passing line, not folded into that one
+        assert!(
+            out.contains("Nodes · ok-01") && out.contains("agent 2.0.4 answers"),
+            "{out}"
+        );
+        assert_eq!(out.matches("did not answer").count(), 1, "{out}");
     }
 
     #[test]
