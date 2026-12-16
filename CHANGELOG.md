@@ -1,5 +1,57 @@
 # Changelog
 
+## 2.1.0: a terminal you can read
+
+Everything you read in a terminal was redesigned. `--json`, the exit codes and the flags are what they
+were (`ca status --json` gains one key, `ca_name`), so scripts keep working. Scripts that match the
+human text (`[✓]`, "warning(s)") need a look.
+
+**Output**
+- One renderer draws tables and messages, with the rules in `docs/output.md`: the marks are `✔ ▲ ✖ ●`
+  (`+ ! x *` where the locale is not UTF-8), a status is always a word and colour never carries it alone,
+  a table fits the terminal and drops its least important columns first, and a pipe gets everything.
+- `ca cert ls`, `node ls`, `route ls` and the other listings share it, with `-o wide`, `-o name` and
+  `--no-headers`. `ca status` opens with the health in one line, then the tables and what needs
+  attention. `ca list` is the inventory. `ca node show`, `cert show` and `route show` print aligned blocks.
+- `ca doctor` opens with a verdict (`✖ 2 failed · 8 warnings · 24 passed`), then lists what failed, the
+  warnings and the notes, each with the command that fixes it. Passing checks are counted, and listed with
+  `--all`. A finding that repeats on many nodes is one line with the names. `--json` is unchanged and is
+  now part of the 2.x contract (`docs/rust/contract.md`).
+- Fish completion, and `-o` completes in zsh and fish.
+- Errors say what to do. A missing node, cert or route suggests the closest name that exists; a value
+  given without its option says which option; a required option says what it is; a node that does not
+  answer is reported once, with how many tries it took and the command to run when it is back.
+  `ca audit --since` rejects a date it cannot read instead of printing nothing.
+
+**The terminal UI** (`ca tui`) is one screen now: a header with the CA's name, role, clock and counts,
+eight tabs (Overview, Certs, Nodes, Routes, Renew, HA, Doctor, Audit), tables in the CLI's words and
+colours with a detail pane, `/` to filter, `r` to renew, `enter` for actions, and a layout that follows the
+window from 70 to 140 columns and when it is resized.
+
+**Installing**
+- The installers print numbered steps, with a spinner on a terminal and plain lines in a pipe or CI. The
+  output of system tools is shown only when one fails. They end with what was installed and the one next
+  command.
+- `ca init` on a terminal asks for the CA's name, DNS name, admin e-mail and where to keep the passphrase,
+  shows a spinner while it makes the keys, and ends with three numbered next steps. Flags and `--answers`
+  work as before.
+- New service templates for Apache: `apache2` (Debian, Ubuntu) and `httpd` (RHEL, Rocky, Alma, Fedora).
+
+**Fixes**
+- `ca doctor` no longer reports "no passphrase credential" after `ca init` run by a root shell with umask
+  077: the systemd drop-in is made readable by everyone, whatever the umask (found on a real Arch install).
+- `ca uninstall --purge` no longer leaves `/var/lib/ca/audit.jsonl` behind.
+- HA: a CA tree received by a standby belongs to the `ca` user.
+- A name that does not exist exits 3 in every command.
+
+**For tools**
+- `ca help --json` prints every command, flag, type and example as one JSON document, generated from the
+  same table as `--help`. It needs no installed CA.
+
+**Housekeeping**
+- The 1.2.x Bash implementation is gone from the repository, and the shell completions are written in Rust
+  from the command table.
+
 ## 2.0.4 — the 2.0 `ca init` gives the node one-liner too
 
 - The 2.0 binary's `ca init` now prints the same next step as the Bash `ca init`: run

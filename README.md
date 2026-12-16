@@ -82,7 +82,7 @@ curl -fsSL https://getca.starwalk.tech/node | sudo bash
 ```
 
 It downloads `node-install.sh` from the latest release, checks its signature when `cosign` is
-installed, then runs it. Add `-s -- 2.0.4` to pin a release. To read the script first:
+installed, then runs it. Add `-s -- 2.1.0` to pin a release. To read the script first:
 
 ```sh
 curl -fsSLO https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest/download/node-install.sh
@@ -269,7 +269,7 @@ again. `ca status` shows the failure, and so do [alerts](docs/configuration.md#n
 
 | Version | Status | Install |
 |---|---|---|
-| [2.0.4](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.0.4) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh`, or the `.deb` / `.rpm` |
+| [2.1.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.1.0) | Stable. The Rust rewrite, one static binary | `sudo bash get.sh`, or the `.deb` / `.rpm` |
 | [1.2.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v1.2.2) | Previous. The Bash version, still supported | The tarball or `.deb` / `.rpm` from its release page |
 
 2.0 should behave exactly like 1.2.2. Anything that differs is a bug: please
