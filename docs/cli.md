@@ -30,6 +30,22 @@ everything that does not need root.
 | `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
 | `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
 
+## The command list as JSON
+
+`ca help --json` prints every command as one JSON document, for tools that need to know what `ca` can
+do (documentation, completion, a website). It is generated from the same table as `ca <command> --help`
+and the shell completion, so it always matches the binary:
+
+```json
+{"schema": 1, "version": "2.1.0", "global_flags": [...], "exit_codes": {...},
+ "commands": [{"path": "node add", "noun": "node", "verb": "add", "description": "...",
+               "args": ["name"], "globals": ["json", "dry-run", "yes"], "examples": ["..."],
+               "flags": [{"flag": "--port", "type": "port", "required": true, "default": null, "help": "..."}]}]}
+```
+
+It needs no installed CA and no root. Commands marked internal are left out, and keys may be added at the
+end of an object but are never removed or renamed within 2.x.
+
 ## The terminal UI
 
 `sudo ca tui` is one screen: a header with the CA's name, role, clock and the counts of certs and
