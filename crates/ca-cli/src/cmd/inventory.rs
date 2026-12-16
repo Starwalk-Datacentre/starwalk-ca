@@ -3,6 +3,7 @@
 
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, get_or, json, tostring, truthy};
+use ca_core::registry::Kind;
 use ca_core::registry::{Registry, route_apps, route_outreach, route_roles, with};
 use ca_core::render::{Block, Cell, Column, Mark, Status, Style, Table, Tone, relative, shorten};
 use ca_core::state::State;
@@ -264,7 +265,7 @@ pub(super) fn node_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let node = reg
         .node(name)
-        .ok_or_else(|| Fail::new(exit::PRECOND, format!("Node '{name}' not found")))?;
+        .ok_or_else(|| Fail::new(exit::PRECOND, reg.not_found(Kind::Node, name)))?;
     let ip = tostring(get(node, "ip").unwrap_or(&Value::Null));
     let port = get_or(node, "ssh_port", "22");
     let pinned = ca_ssh::known_hosts::pinned_fingerprints(&ctx.paths.known_hosts, &ip, &port);
@@ -555,12 +556,7 @@ pub(super) fn cert_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .all_certs()
         .into_iter()
         .find(|c| get(c, "id").and_then(Value::as_str) == Some(id))
-        .ok_or_else(|| {
-            Fail::new(
-                exit::PRECOND,
-                format!("Cert '{id}' not found (see: ca cert ls)"),
-            )
-        })?;
+        .ok_or_else(|| Fail::new(exit::PRECOND, reg.not_found(Kind::Cert, id)))?;
     let pname = tostring(get(&c, "profile").unwrap_or(&Value::Null));
     let profile = templates(ctx).profile(&pname).unwrap_or(Value::Null);
     let state = st.cert(&json!(id));
@@ -889,7 +885,7 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let r = reg
         .route(name)
-        .ok_or_else(|| Fail::new(exit::PRECOND, format!("Route '{name}' not found")))?;
+        .ok_or_else(|| Fail::new(exit::PRECOND, reg.not_found(Kind::Route, name)))?;
     let route = routes_with_state(std::slice::from_ref(r), &st)
         .into_iter()
         .next()

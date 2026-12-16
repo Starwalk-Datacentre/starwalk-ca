@@ -1,6 +1,7 @@
 //! `ca service add|set|rm|ls` (commands/service.sh).
 
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::registry::Kind;
 use ca_core::registry::Registry;
 use ca_core::render::{Cell, Column, Table, Tone};
 use ca_core::templates::Templates;
@@ -147,7 +148,10 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if reg.node(node).is_none() {
         return Err(die(
             exit::PRECOND,
-            format!("Node '{node}' not found — enroll it first: ca node add"),
+            format!(
+                "{}. Not enrolled yet? ca node add <name> ...",
+                reg.not_found(Kind::Node, node)
+            ),
         ));
     }
     if exists(&reg, node, svc) {
@@ -339,7 +343,7 @@ pub(super) fn ls(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let tpl = templates(ctx);
     let only = p.get("NODE");
     if !only.is_empty() && reg.node(only).is_none() {
-        return Err(die(exit::PRECOND, format!("Node '{only}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Node, only)));
     }
     let certs = reg.all_certs();
     let mut all = Vec::new();

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ca_core::conf::Config;
 use ca_core::json::{Value, get, json, tostring, truthy};
+use ca_core::registry::Kind;
 use ca_core::registry::Registry;
 use ca_core::store::{Lock, LockError};
 use ca_core::templates::Templates;
@@ -92,7 +93,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
     }
     let reg = ca_core::registry::require(&ctx.paths)?;
     if !node_f.is_empty() && reg.node(&node_f).is_none() {
-        return Err(die(exit::PRECOND, format!("Node '{node_f}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Node, &node_f)));
     }
     let nodes: Vec<&Value> = reg
         .nodes()

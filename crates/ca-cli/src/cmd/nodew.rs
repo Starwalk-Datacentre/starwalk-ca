@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::registry::Kind;
 use ca_core::registry::{route_apps, route_materialize, route_outreach, route_uses, with};
 use ca_core::{Fail, exit};
 
@@ -32,7 +33,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let (purge, with_routes) = (flag(p, "PURGE"), flag(p, "WITH_ROUTES"));
     let (mut reg, lock) = require_locked(ctx)?;
     let Some(node) = reg.node(name).cloned() else {
-        return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Node, name)));
     };
     let key = json::get_or(&node, "key", "");
     let ip = tostring(get(&node, "ip").unwrap_or(&Value::Null));

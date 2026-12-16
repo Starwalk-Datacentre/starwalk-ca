@@ -6,6 +6,7 @@ use std::io::Write as _;
 
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, get_or, json, tostring, truthy};
+use ca_core::registry::Kind;
 use ca_core::render::{Cell, Column, Layout, Mark, Status, Style, Table, Tone};
 use ca_core::state::State;
 use ca_core::time::{Utc, now, parse_iso};
@@ -37,7 +38,7 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         if reg.route(route_f).is_none() {
             return Err(Fail::new(
                 exit::PRECOND,
-                format!("Route '{route_f}' not found"),
+                reg.not_found(Kind::Route, route_f),
             ));
         }
         let certs: Vec<Value> = all
@@ -53,10 +54,7 @@ pub(super) fn status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         (nodes, certs)
     } else if !node_f.is_empty() {
         if reg.node(node_f).is_none() {
-            return Err(Fail::new(
-                exit::PRECOND,
-                format!("Node '{node_f}' not found"),
-            ));
+            return Err(Fail::new(exit::PRECOND, reg.not_found(Kind::Node, node_f)));
         }
         let certs = all
             .into_iter()

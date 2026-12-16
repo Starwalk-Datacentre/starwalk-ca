@@ -25,6 +25,7 @@ mod upgrade;
 mod view;
 
 use ca_core::json::{self, Value};
+use ca_core::registry::Kind;
 use ca_core::registry::Registry;
 use ca_core::state::State;
 use ca_core::templates::Templates;
@@ -366,12 +367,7 @@ fn cert_get(reg: &Registry, id: &str) -> Result<Value, Fail> {
     reg.all_certs()
         .into_iter()
         .find(|c| json::get(c, "id").and_then(Value::as_str) == Some(id))
-        .ok_or_else(|| {
-            die(
-                exit::PRECOND,
-                format!("Cert '{id}' not found (see: ca cert ls)"),
-            )
-        })
+        .ok_or_else(|| die(exit::PRECOND, reg.not_found(Kind::Cert, id)))
 }
 
 /// `valid_cert_id`: also the file name on nodes.

@@ -2,6 +2,7 @@
 //! re-issues certs and comes with the renewal engine.
 
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::registry::Kind;
 use ca_core::render::Mark;
 use ca_core::store::{self, Lock};
 use ca_core::templates::Templates;
@@ -375,10 +376,7 @@ pub(super) fn apply(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     for r in &routes_sel {
         if reg.route(r).is_none() {
-            return Err(die(
-                exit::PRECOND,
-                format!("Route '{r}' not found (see: ca route ls)"),
-            ));
+            return Err(die(exit::PRECOND, reg.not_found(Kind::Route, r)));
         }
     }
     let pick_all = selectors == 0 || all;

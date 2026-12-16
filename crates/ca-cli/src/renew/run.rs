@@ -150,6 +150,13 @@ impl<'a> Log<'a> {
         }
     }
 
+    /// Remember a reason for a failure without printing it (the caller says it once).
+    fn note_err(&self, msg: &str) {
+        let mut e = self.errlog.borrow_mut();
+        e.push_str(msg);
+        e.push('\n');
+    }
+
     /// `: > "$CA_ERRLOG"`
     fn reset_err(&self) {
         self.errlog.borrow_mut().clear();
@@ -552,13 +559,23 @@ fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
         return Err(1);
     }
     if env.is_agent(&link.name) {
-        retry(env, log, None, || {
-            agent_call(log, link, &["hello"], b"").map(drop)
-        })?;
-        retry(env, log, None, || {
-            agent_call(log, link, &["trust"], &env.signer.chain_pem).map(drop)
-        })?;
-        Ok(())
+        // the tries (and what each said) are kept; the cause is told once, by the caller
+        let quiet = Log::new(env.out, true);
+        let tried = retry(env, &quiet, None, || {
+            agent_call(&quiet, link, &["hello"], b"").map(drop)
+        })
+        .and_then(|()| {
+            retry(env, &quiet, None, || {
+                agent_call(&quiet, link, &["trust"], &env.signer.chain_pem).map(drop)
+            })
+        });
+        if tried.is_err() {
+            log.note_err(&quiet.last_err());
+        } else {
+            // it worked, perhaps after a retry or with a note from the agent: that is shown
+            log.raw_stderr(&quiet.into_text());
+        }
+        tried
     } else {
         // the output (retry notes included) is captured; only the last line is told
         let quiet = Log::new(env.out, true);
@@ -576,7 +593,7 @@ fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
             Ok(_) => Ok(()),
             Err(rc) => {
                 let text = quiet.into_text();
-                log.err(&format!(
+                log.note_err(&format!(
                     "{}: unreachable: {}",
                     link.name,
                     ca_proto::last_line(&text)
@@ -852,9 +869,20 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
                     } else {
                         e
                     };
-                    log.err(&format!(
-                        "{node}: {prep_err} — its certs are skipped this run"
-                    ));
+                    if prep_rc == 255 {
+                        let tries = if env.retries > 0 {
+                            format!(" (tried {} times)", env.retries + 1)
+                        } else {
+                            String::new()
+                        };
+                        log.err(&format!(
+                            "{node} did not answer: {prep_err}{tries}. Its certs are skipped this run; once it is back: ca renew --node {node}"
+                        ));
+                    } else {
+                        log.err(&format!(
+                            "{node}: {prep_err} — its certs are skipped this run"
+                        ));
+                    }
                 }
                 node_report(env, log, node, prep_rc, &prep_err);
             }
