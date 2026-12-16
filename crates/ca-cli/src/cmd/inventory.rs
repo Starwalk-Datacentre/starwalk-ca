@@ -59,7 +59,14 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<u8, Fail> {
         &listing,
     );
 
-    let needs = attention(&classified, &reg, &st, now, &style);
+    let seen = st.nodes();
+    let unreachable: Vec<String> = reg
+        .nodes()
+        .iter()
+        .map(|n| tostring(get(n, "name").unwrap_or(&Value::Null)))
+        .filter(|name| node_status(&seen, name) == Status::Unreachable)
+        .collect();
+    let needs = attention(&classified, &unreachable, now, &style);
     let o = &ctx.out;
     if !needs.is_empty() {
         o.say("");
@@ -96,7 +103,12 @@ const MAX_ATTENTION: usize = 5;
 
 /// What needs a person: certs that are expired, failing, close to expiry or never issued, and
 /// nodes that could not be reached, each with the reason, worst first.
-fn attention(certs: &[Value], reg: &Registry, st: &State, now: i64, style: &Style) -> Vec<String> {
+pub(super) fn attention(
+    certs: &[Value],
+    unreachable: &[String],
+    now: i64,
+    style: &Style,
+) -> Vec<String> {
     let mut found: Vec<(Status, String)> = Vec::new();
     let mut never = Vec::new();
     for c in certs {
@@ -132,12 +144,8 @@ fn attention(certs: &[Value], reg: &Registry, st: &State, now: i64, style: &Styl
             format!("{} certs were never issued (ca renew --all)", many.len()),
         )),
     }
-    let seen = st.nodes();
-    for n in reg.nodes() {
-        let name = tostring(get(n, "name").unwrap_or(&Value::Null));
-        if node_status(&seen, &name) == Status::Unreachable {
-            found.push((Status::Unreachable, format!("node {name} is unreachable")));
-        }
+    for name in unreachable {
+        found.push((Status::Unreachable, format!("node {name} is unreachable")));
     }
     found.sort_by_key(|f| f.0);
     found.into_iter().map(|(_, text)| text).collect()
@@ -420,7 +428,7 @@ fn cert_rows(certs: &[Value]) -> Vec<(Status, &Value)> {
 }
 
 /// `certs` are classified (`classify`: stored facts, `status`, `hours_left`).
-fn cert_table(ctx: &Ctx, certs: &[Value], listing: &Listing) {
+pub(super) fn cert_table(ctx: &Ctx, certs: &[Value], listing: &Listing) {
     if certs.is_empty() {
         listing.empty(
             ctx,
