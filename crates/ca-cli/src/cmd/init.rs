@@ -18,7 +18,7 @@
 
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ca_core::json::json;
 use ca_core::paths::Layout;
@@ -724,16 +724,24 @@ pub(super) fn credential_dropin(cred: &Path) {
     if !Path::new("/run/systemd/system").is_dir() {
         return;
     }
-    let d = PathBuf::from("/etc/systemd/system/ca-renew.service.d");
-    let _ = mkdir_p(&d);
+    credential_dropin_in(Path::new("/etc/systemd/system/ca-renew.service.d"), cred);
+}
+
+/// The drop-in in `dir`. It names a path and holds no secret, and `ca doctor` reads it as the
+/// unprivileged `ca` user (through `systemctl cat`), so the directory and the file are readable
+/// by everyone whatever the umask of whoever ran `ca init` (a root shell with umask 077 would
+/// otherwise make `ca doctor` report that the timer has no passphrase).
+fn credential_dropin_in(dir: &Path, cred: &Path) {
+    let _ = mkdir_p(dir);
+    chmod(dir, 0o755);
     let _ = write_replace(
-        &d.join("10-credential.conf"),
+        &dir.join("10-credential.conf"),
         format!(
             "# Written by ca init: hands the sealed CA passphrase to the service only.\n[Service]\nLoadCredentialEncrypted=ca-pass:{}\n",
             cred.display()
         )
         .as_bytes(),
-        umask_mode(0o666),
+        0o644,
     );
 }
 
@@ -788,4 +796,42 @@ pub(super) fn fix_ownership(ctx: &Ctx) -> Result<(), Fail> {
         chmod(cdir, 0o700);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::credential_dropin_in;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn the_credential_drop_in_is_readable_by_everyone_whatever_the_umask_was() {
+        let tmp = std::env::temp_dir().join(format!("ca-dropin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("ca-renew.service.d");
+        // what a root shell with umask 077 leaves behind: a private directory and file
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap_or_default();
+        std::fs::write(dir.join("10-credential.conf"), "old\n").unwrap_or_default();
+        std::fs::set_permissions(
+            dir.join("10-credential.conf"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap_or_default();
+
+        credential_dropin_in(&dir, std::path::Path::new("/etc/ca/credstore/ca-pass.cred"));
+
+        let mode = |p: &std::path::Path| {
+            std::fs::metadata(p)
+                .map(|m| m.permissions().mode() & 0o777)
+                .unwrap_or(0)
+        };
+        assert_eq!(mode(&dir), 0o755);
+        assert_eq!(mode(&dir.join("10-credential.conf")), 0o644);
+        let text = std::fs::read_to_string(dir.join("10-credential.conf")).unwrap_or_default();
+        assert!(
+            text.contains("LoadCredentialEncrypted=ca-pass:/etc/ca/credstore/ca-pass.cred"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

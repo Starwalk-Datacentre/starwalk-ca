@@ -201,6 +201,8 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
                 .status();
         }
         ctx.out.ok("CA purged");
+        // the directory the audit log lives in is gone: an entry for this run would bring it back
+        ctx.audit = Some(false);
     } else {
         ctx.out.say(&format!(
             "    CA kept in {} and {}",
