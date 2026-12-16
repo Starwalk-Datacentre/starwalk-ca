@@ -131,6 +131,21 @@ statuses() { awk '{print $1}' <<< "$1" | paste -sd' ' -; }
   [ "$("$CA" template ls -o name | grep -c .)" -ge 6 ]
 }
 
+@test "Apache has a template under each of its names: apache2 (Debian, Ubuntu) and httpd (RHEL family)" {
+  run "$CA" template ls -o name
+  [[ "$output" == *apache2* && "$output" == *httpd* ]]
+  run "$CA" template show services apache2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"apache2ctl configtest"* && "$output" == *"systemctl reload apache2"* && "$output" == *"is-active --quiet apache2"* ]]
+  run "$CA" template show services httpd
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"httpd -t"* && "$output" == *"systemctl reload httpd"* && "$output" == *"is-active --quiet httpd"* ]]
+  # a service takes the template of its own name
+  "$CA" service add apache2 --node outreach-01 -q
+  run "$CA" service ls
+  [[ "$output" == *apache2* ]]
+}
+
 @test "a local profile override is marked in the SOURCE column, with where it lives" {
   "$CA" profile set default --lifetime 21d --yes -q
   run "$CA" profile ls

@@ -56,7 +56,12 @@ default_port = 8443
 | `include_dir` | Where `ca route snippet --install` puts the files it manages (nginx: `/etc/nginx/ca`) |
 | `description` | Shown by `ca template ls` |
 
-Shipped: `nginx`, `haproxy`, `caddy`, `envoy`, `postgres`, `generic`.
+Shipped: `nginx`, `haproxy`, `caddy`, `envoy`, `postgres`, `apache2`, `httpd`, `generic`.
+
+Apache has two templates because its package and service have two names: `apache2` on Debian
+and Ubuntu, `httpd` on RHEL, Rocky, Alma and Fedora. A service uses the template of its own name
+(`ca service add apache2 --node web-01`, or `httpd`); the two differ only in the commands. Point
+`SSLCertificateFile` and `SSLCertificateKeyFile` at `/etc/certs/<id>.crt` and `<id>.key`.
 
 ### Where the commands come from, on agent nodes
 
