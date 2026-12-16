@@ -258,6 +258,30 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(jq '[.checks[] | select(.status == "ok")] | length' <<< "$(doctor --offline)")" -gt 0 ]
 }
 
+@test "doctor --json: the document docs/rust/contract.md promises" {
+  renewed
+  out="$(doctor || true)"
+  [ "$(jq -c 'keys_unsorted' <<< "$out")" = '["ok","summary","checks"]' ]
+  [ "$(jq -c '.summary | keys_unsorted' <<< "$out")" = '["ok","warn","fail","info"]' ]
+  [ "$(jq -c '[.checks[] | keys_unsorted] | unique' <<< "$out")" = '[["section","status","id","message","hint"]]' ]
+  [ "$(jq -r '[.checks[].status] | unique | all(. == "ok" or . == "warn" or . == "fail" or . == "info")' <<< "$out")" = true ]
+  [ "$(jq -r '[.checks[].section] | unique | all(. == "Tools" or . == "Config" or . == "PKI" or . == "Registry" or . == "State" or . == "Certs" or . == "Nodes" or . == "Scheduling" or . == "HA" or . == "Host" or . == "Notifications")' <<< "$out")" = true ]
+  # ok follows the failures, not the warnings; the summary counts the checks
+  [ "$(jq -r '.ok == (.summary.fail == 0)' <<< "$out")" = true ]
+  [ "$(jq -r '.summary.ok + .summary.warn + .summary.fail + .summary.info == (.checks | length)' <<< "$out")" = true ]
+  # a warn and a fail always say what to do
+  [ "$(jq -r '[.checks[] | select(.status == "warn" or .status == "fail") | .hint] | all(. != null)' <<< "$out")" = true ]
+  # the exit code: warnings alone are 0, --strict makes them 1
+  run "$CA" doctor --offline;           [ "$status" -eq 0 ]
+  run "$CA" doctor --offline --strict;  [ "$status" -eq 1 ]
+  # a failure: ok is false, the exit code is 1, and the failing check has its hint
+  touch "$FAKE/down.10.0.0.1"
+  run --separate-stderr "$CA" doctor --json
+  [ "$status" -eq 1 ]
+  [ "$(jq -r '.ok' <<< "$output")" = false ]
+  [ "$(jq -r '[.checks[] | select(.status == "fail") | .hint] | all(. != null)' <<< "$output")" = true ]
+}
+
 @test "doctor: finds a wrong key, expired certs, dangling references, unreachable and skewed nodes" {
   renewed
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -pass "file:$PKI/pass" -out "$PKI/other.key" 2>/dev/null
