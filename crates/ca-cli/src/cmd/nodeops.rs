@@ -2,6 +2,7 @@
 //! through the bootstrap window), `node pin`, `node set`, `node upgrade` and
 //! `node bundle`.
 
+use ca_core::registry::Kind;
 use ca_core::render::Mark;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -80,6 +81,9 @@ pub(super) fn ssh_pin(
     let scanned = scan(host, port);
     if scanned.is_empty() {
         o.err(&format!("Could not read a host key from {host}:{port}"));
+        o.stderr(
+            "    Check the address and port, and that sshd answers there. A new node's bootstrap\n    window is open for 15 minutes: run the node installer again to open it.\n",
+        );
         return Ok(false);
     }
     let fps = fingerprints(&scanned);
@@ -676,7 +680,7 @@ pub(super) fn pin(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             return Err(die(exit::USAGE, "Give a node name or --all"));
         }
         if reg.node(name).is_none() {
-            return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
+            return Err(die(exit::PRECOND, reg.not_found(Kind::Node, name)));
         }
         vec![name.to_owned()]
     };
@@ -733,7 +737,7 @@ pub(super) fn set(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, F
     }
     let (reg, lock) = super::require_locked(ctx)?;
     let Some(node) = reg.node(name).cloned() else {
-        return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Node, name)));
     };
     let (old_ip, old_port) = (node_ip(&node), node_port(&node));
     let new_ip = if ip_flag.is_empty() {
@@ -1083,7 +1087,7 @@ pub(super) fn upgrade(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
             .collect()
     } else {
         if reg.node(name).is_none() {
-            return Err(die(exit::PRECOND, format!("Node '{name}' not found")));
+            return Err(die(exit::PRECOND, reg.not_found(Kind::Node, name)));
         }
         vec![name.to_owned()]
     };

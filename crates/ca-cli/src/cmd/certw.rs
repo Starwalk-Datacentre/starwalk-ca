@@ -1,6 +1,7 @@
 //! `ca cert add|rm|enable|disable|revoke` (commands/cert.sh).
 
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::registry::Kind;
 use ca_core::{Fail, exit, valid};
 
 use super::service::exists as service_exists;
@@ -62,7 +63,7 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.node(node).is_none() {
-        return Err(die(exit::PRECOND, format!("Node '{node}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Node, node)));
     }
     if !service_exists(&reg, node, service) {
         return Err(die(

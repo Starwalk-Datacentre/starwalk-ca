@@ -13,6 +13,66 @@ use crate::paths::Paths;
 use crate::store::{self, Lock, LockError};
 use crate::{Fail, VERSION, exit};
 
+/// What `Registry::not_found` is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Node,
+    Cert,
+    Route,
+}
+
+fn get_name(v: &Value, key: &str) -> String {
+    get(v, key).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+/// How many single-character edits turn `a` into `b` (insert, delete, change).
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev.get(j).copied().unwrap_or(0) + usize::from(ca != *cb);
+            let del = prev.get(j + 1).copied().unwrap_or(0) + 1;
+            let ins = cur.get(j).copied().unwrap_or(0) + 1;
+            cur.push(sub.min(del).min(ins));
+        }
+        prev = cur;
+    }
+    prev.last().copied().unwrap_or(0)
+}
+
+/// The name in `known` closest to `name`: a couple of typos away, or the one name it is the
+/// start of (`web` for `web-01`). `None` when nothing is close, or several names are equally so.
+fn nearest(name: &str, known: &[String]) -> Option<String> {
+    let lower = name.to_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &String)> = None;
+    let mut tie = false;
+    for k in known.iter().filter(|k| !k.is_empty()) {
+        let kl = k.to_lowercase();
+        let d = if lower.len() >= 3 && (kl.starts_with(&lower) || lower.starts_with(&kl)) {
+            1
+        } else {
+            distance(&lower, &kl)
+        };
+        if d > 2 || d >= lower.chars().count() {
+            continue;
+        }
+        match best {
+            Some((bd, _)) if d > bd => {}
+            Some((bd, _)) if d == bd => tie = true,
+            _ => {
+                best = Some((d, k));
+                tie = false;
+            }
+        }
+    }
+    best.filter(|_| !tie).map(|(_, k)| k.clone())
+}
+
 /// The registry lock, held (`registry_lock`).
 #[derive(Debug)]
 pub struct RegLock(#[allow(dead_code)] Lock);
@@ -208,6 +268,28 @@ impl Registry {
             .find(|r| get(r, "name").and_then(Value::as_str) == Some(name))
     }
 
+    /// The error text for a name that is not in the registry: what is missing, the closest name
+    /// that exists (when one is close), and the command that lists them.
+    #[must_use]
+    pub fn not_found(&self, kind: Kind, name: &str) -> String {
+        let (word, list) = match kind {
+            Kind::Node => ("Node", "ca node ls"),
+            Kind::Cert => ("Cert", "ca cert ls"),
+            Kind::Route => ("Route", "ca route ls"),
+        };
+        let known: Vec<String> = match kind {
+            Kind::Node => self.nodes().iter().map(|n| get_name(n, "name")).collect(),
+            Kind::Route => self.routes().iter().map(|r| get_name(r, "name")).collect(),
+            Kind::Cert => self.all_certs().iter().map(|c| get_name(c, "id")).collect(),
+        };
+        match nearest(name, &known) {
+            Some(near) => {
+                format!("{word} '{name}' not found — did you mean '{near}'? (see: {list})")
+            }
+            None => format!("{word} '{name}' not found (see: {list})"),
+        }
+    }
+
     /// `.nodes[]?.ip` of the first node with this name (`nip`), or null.
     fn node_ip(&self, name: &Value) -> Value {
         self.nodes()
@@ -366,6 +448,49 @@ mod tests {
 
     fn reg(doc: Value) -> Registry {
         Registry { doc }
+    }
+
+    #[test]
+    fn a_missing_name_says_what_exists_and_the_closest_one() {
+        let r = reg(json!({"schema": 2,
+            "nodes": [{"name": "web-01", "ip": "10.0.0.1"}, {"name": "db-01", "ip": "10.0.0.2"},
+                      {"name": "db-02", "ip": "10.0.0.3"}],
+            "routes": [{"name": "shop", "domain": "shop.test", "outreach_node": "web-01",
+                        "app_node": "db-01", "app_ip": "10.0.0.2", "app_cert_name": "app_shop",
+                        "outreach_cert": "out_shop"}],
+            "certs": []}));
+        // a typo, and the start of a name
+        assert_eq!(
+            r.not_found(Kind::Node, "web-1"),
+            "Node 'web-1' not found — did you mean 'web-01'? (see: ca node ls)"
+        );
+        assert!(
+            r.not_found(Kind::Node, "web")
+                .contains("did you mean 'web-01'")
+        );
+        assert!(
+            r.not_found(Kind::Node, "WEB-01")
+                .contains("did you mean 'web-01'")
+        );
+        // two names are as close: no guess
+        assert_eq!(
+            r.not_found(Kind::Node, "db-03"),
+            "Node 'db-03' not found (see: ca node ls)"
+        );
+        // nothing is close
+        assert_eq!(
+            r.not_found(Kind::Node, "nope"),
+            "Node 'nope' not found (see: ca node ls)"
+        );
+        // routes and certs (route certs included) have their own list command
+        assert!(
+            r.not_found(Kind::Route, "shpo")
+                .contains("did you mean 'shop'? (see: ca route ls)")
+        );
+        assert!(
+            r.not_found(Kind::Cert, "app_shp")
+                .contains("did you mean 'app_shop'? (see: ca cert ls)")
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, json, tostring};
+use ca_core::registry::Kind;
 use ca_core::registry::{Registry, route_materialize, with};
 use ca_core::{Fail, exit, valid};
 use ca_ssh::client::HostKeys;
@@ -353,7 +354,7 @@ pub(super) fn member(
     }
     let (mut reg, lock) = require_locked(ctx)?;
     let Some(r) = reg.route(name).cloned() else {
-        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Route, name)));
     };
     let (role, raw) = if app.is_empty() {
         ("outreach", outreach)
@@ -574,7 +575,7 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME");
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.route(name).is_none() {
-        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Route, name)));
     }
     if !p.dry_run && !confirm(ctx, p, &format!("Remove route '{name}'?"))? {
         ctx.out.say("Aborted.");
@@ -618,7 +619,7 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
     }
     let reg = ca_core::registry::require(&ctx.paths)?;
     let Some(r) = reg.route(name) else {
-        return Err(die(exit::PRECOND, format!("Route '{name}' not found")));
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Route, name)));
     };
     // REMOTE_CERT_DIR="/etc/certs" first, then ca.conf may say otherwise
     let mut base_conf = Config::from_env();

@@ -32,8 +32,28 @@ fn audit_files(file: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// Is `--since` a date (`2026-11-16`) or a time (`2026-11-16T08:00:00Z`)? Anything else would
+/// compare as text and match nothing, or everything, without a word.
+fn valid_since(s: &str) -> bool {
+    let full = if s.len() == 10 {
+        format!("{s}T00:00:00Z")
+    } else {
+        s.to_owned()
+    };
+    ca_core::time::parse_iso(&full).is_some()
+}
+
 /// `cmd_audit`
 pub(super) fn audit(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let since = p.get("SINCE");
+    if !since.is_empty() && !valid_since(since) {
+        return Err(Fail::new(
+            exit::USAGE,
+            format!(
+                "Not a date or time: '{since}' — use 2026-11-16 or 2026-11-16T08:00:00Z (--since)"
+            ),
+        ));
+    }
     let file = &ctx.paths.audit_file;
     let files = if flag(p, "ALLF") {
         audit_files(file)
