@@ -11,7 +11,7 @@ everything that does not need root.
 | `ca status` / `ca status --live` | What was issued, and (live) what the nodes actually hold, with drift |
 | `ca doctor` | Tools, config, PKI, registry, nodes, timer, HA, notifications: one checklist |
 | `ca renew --due` | What the 15-minute timer runs; also `--all`, `--route`, `--node`, `--cert`, `--dry-run` |
-| `ca tui` | A terminal UI: header, tabs (Overview, Certs, Nodes, then the classic screens), tables with a detail pane. `ca tui --once` prints the dashboard as plain text |
+| `ca tui` | A terminal UI: a header and eight tabs (Overview, Certs, Nodes, Routes, Renew, HA, Doctor, Audit), tables with a detail pane. `ca tui --once` prints the dashboard as plain text |
 | `ca node add\|rm\|ls\|show\|set\|pin\|upgrade` | Enroll and manage servers |
 | `ca service add\|set\|rm\|ls` | Services that use certificates, from a [template](templates.md) |
 | `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
@@ -39,7 +39,17 @@ nodes by status; tabs on `1` to `8`, `Tab` and the arrows; a hint line with the 
 - **Certs** and **Nodes** are tables in the words and colours of the CLI, worst first, with a
   detail pane for the selected row. `/` filters, `r` renews the selected cert (or the selected
   node's certs), `enter` opens its actions, `R` reads the status again.
-- **Routes, Renew, HA, Doctor, Audit** open the classic screens (`enter`).
+- **Routes** lists the routes with their outreach and app pools; the detail pane shows each of its
+  certs. `a` adds a route, `r` renews it, `enter` opens its actions (show, config to paste, pools,
+  remove).
+- **Renew** says how many certs are due now, then lists every enabled cert by time left, with the
+  reason it is due. `d` renews what is due (what the 15-minute timer does), `A` everything, `enter`
+  the selected cert. Each asks first, after showing what it would renew.
+- **HA** shows the role, the epoch and the standby or primary. On a primary `s` syncs now and `l`
+  asks the standby; on a standby `p` promotes (it asks you to type `promote`).
+- **Doctor** runs the checks when you open it and shows the same report as `ca doctor`: the verdict,
+  what failed, the warnings. `a` lists the passing checks too, the arrows scroll, `R` runs it again.
+- **Audit** is the log, newest first, with the entry's detail beside it. `/` filters.
 - `m` opens the classic main menu, with every screen and action; `?` lists the keys; `q` quits.
 
 The layout follows the terminal: at 120 columns or more the detail pane sits beside the table; from

@@ -88,14 +88,130 @@ tui() { CA_TUI_SIZE=120x50 CA_TUI_KEYS="$1" run "$CA_BIN" tui --refresh 0 </dev/
   [[ "$output" == *"ADDRESS"* && "$output" == *"outreach-01"* && "$output" == *"10.0.0.1"* && "$output" == *"app-01"* ]]
 }
 
-@test "tab and the number keys move between tabs; the other tabs open the classic screens" {
-  tui "tab|dump|tab|dump|4|dump"
+@test "tab and the number keys move between tabs" {
+  tui "tab|dump|tab|dump|4|dump|8|dump"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"NAME"* && "$output" == *"ADDRESS"* ]]
-  [[ "$output" == *"opens in the classic screen"* ]]
-  # enter on Audit opens the pager over the audit log
-  tui "8|enter|dump|esc"
-  [[ "$output" == *"route add"* ]]
+  [[ "$output" == *"NAME"* && "$output" == *"ADDRESS"* ]]      # Nodes
+  [[ "$output" == *"DOMAIN"* && "$output" == *"OUTREACH"* ]]   # Routes
+  [[ "$output" == *"TIME"* && "$output" == *"COMMAND"* ]]      # Audit
+}
+
+# ── Routes, Renew, HA, Doctor, Audit ──
+
+@test "Routes: a table with the route's pools and certs in the detail pane" {
+  tui "4|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"web"* && "$output" == *"web.test"* && "$output" == *"outreach-01"* && "$output" == *"app-01"* ]]
+  [[ "$output" == *"never issued"* && "$output" == *"outreach_web.test"* && "$output" == *"app_web"* ]]
+  [[ "$output" == *"a add"* ]]
+}
+
+@test "Routes: r renews the route (after a yes), a asks for the new route's name" {
+  use_ca_recorder
+  tui "4|r|y|esc"
+  [ "$status" -eq 0 ]
+  grep -q -- '^renew .*--route web' "$CA_CALLS"
+  tui "4|a|dump|esc|esc|esc"
+  [[ "$output" == *"Route name"* ]]
+}
+
+@test "Routes: the filter keeps the rows that match" {
+  "$CA" route add other --domain other.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2 -q
+  tui "4|/|text:other|enter|dump|esc"
+  first="${output%%===END===*}"
+  [[ "$first" == *"other.test"* && "$first" != *"web.test"* ]]
+}
+
+@test "Renew: what is due, the certs by time left, and d plans before it renews" {
+  tui "5|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"2 certs due now"* && "$output" == *"DUE"* && "$output" == *"never issued"* ]]
+  [[ "$output" == *"d renew what is due"* ]]
+  # d previews, a no changes nothing; yes renews
+  tui "5|d|dump|n|esc"
+  [[ "$output" == *"Would renew 2 cert(s)"* ]]
+  [ ! -e "$CA_HOME/config/state.json" ] || [ "$(state '.certs | length')" = 0 ]
+  tui "5|d|y|dump|esc"
+  [ "$(state '.certs | length')" = 2 ]
+  [[ "$output" == *"nothing is due"* ]]
+}
+
+@test "Renew: A renews everything and enter the selected cert, each after a yes" {
+  use_ca_recorder
+  tui "5|A|y|esc"
+  grep -q -- '^renew --all' "$CA_CALLS"
+  tui "5|enter|y|esc"
+  grep -q -- '^renew --cert ' "$CA_CALLS"
+}
+
+@test "HA: a standalone control plane says so, and how to add a standby" {
+  tui "6|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Role"* && "$output" == *"standalone"* && "$output" == *"ha standby add"* ]]
+}
+
+@test "Doctor: the verdict first, the failures and warnings, and a lists the passing checks" {
+  tui "7|dump|a|dump|esc"
+  [ "$status" -eq 0 ]
+  first="${output%%===END===*}"
+  [[ "$first" == *"CA doctor"* && "$first" == *"warning"* && "$first" == *"not shown"* && "$first" != *"Passed"* ]]
+  [[ "$output" == *"Passed"* && "$output" == *"one static binary"* ]]
+}
+
+@test "Doctor: a failure is listed with what to do" {
+  touch "$FAKE/down.10.0.0.1"
+  tui "7|dump|esc"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Failed"* && "$output" == *"outreach-01"* && "$output" == *"did not answer"* && "$output" == *"ca node pin outreach-01 --reset"* ]]
+}
+
+@test "Doctor: a long report scrolls, and the end is reachable" {
+  CA_TUI_SIZE=100x14 CA_TUI_KEYS="7|dump|end|dump|home|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  [ "$status" -eq 0 ]
+  first="${output%%===END===*}"
+  rest="${output#*===END===}"; second="${rest%%===END===*}"; third="${rest#*===END===}"
+  [[ "$first" == *"CA doctor"* && "$first" != *"not shown"* ]]
+  [[ "$second" == *"not shown"* && "$second" != *"CA doctor"* ]]
+  [[ "$third" == *"CA doctor"* ]]
+}
+
+@test "Audit: the log newest first, with the entry's detail beside it" {
+  "$CA" renew --all -q
+  tui "8|dump"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"TIME"* && "$output" == *"USER"* && "$output" == *"RESULT"* ]]
+  [[ "$output" == *"renew --all -q"* && "$output" == *"route add web"* ]]
+  [[ "$output" == *"Via"* && "$output" == *"Version"* && "$output" == *"renewed"* ]]
+  # the newest is first
+  [ "$(grep -n 'renew --all' <<< "$output" | head -1 | cut -d: -f1)" -lt "$(grep -n 'route add web' <<< "$output" | head -1 | cut -d: -f1)" ]
+}
+
+@test "Audit: the filter keeps the entries that match" {
+  "$CA" renew --all -q
+  tui "8|/|text:renew|enter|dump|esc"
+  first="${output%%===END===*}"
+  [[ "$first" == *"renew --all"* && "$first" != *"route add web"* ]]
+}
+
+@test "the new tabs at 100 and at 70 columns" {
+  for tab in 4 5 8; do
+    CA_TUI_SIZE=100x30 CA_TUI_KEYS="$tab|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+    [ "$status" -eq 0 ]; [[ "$output" == *"4 Routes"* && "$output" == *"? help"* ]]
+    CA_TUI_SIZE=70x30 CA_TUI_KEYS="$tab|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+    [ "$status" -eq 0 ]; [[ "$output" == *"1 Ov"* && "$output" == *"4 Rte"* ]]
+  done
+  # routes and audit open their detail on top, below 120 columns
+  CA_TUI_SIZE=100x30 CA_TUI_KEYS="4|dump|enter|dump|esc|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  first="${output%%===END===*}"
+  [[ "$first" != *"Domain  "* && "$output" == *"Domain  "* ]]
+  CA_TUI_SIZE=100x30 CA_TUI_KEYS="8|dump|enter|dump|esc|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  first="${output%%===END===*}"
+  [[ "$first" != *"Version"* && "$output" == *"Version"* ]]
+  # compact: the narrow columns of each table
+  CA_TUI_SIZE=70x30 CA_TUI_KEYS="4|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  [[ "$output" == *"NAME"* && "$output" != *"OUTREACH"* ]]
+  CA_TUI_SIZE=70x30 CA_TUI_KEYS="8|dump|esc" run "$CA_BIN" tui --refresh 0 </dev/null
+  [[ "$output" == *"COMMAND"* && "$output" != *"USER"* ]]
 }
 
 @test "on a narrower terminal the table alone shows, and enter opens the detail on top" {
