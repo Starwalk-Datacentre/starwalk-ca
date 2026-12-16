@@ -151,9 +151,11 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         opts: &[
             OptSpec { flag: "--offline", kind: Kind::Bool, required: false, var: "OFFLINE", help: "Do not contact the nodes", default: "false" },
             OptSpec { flag: "--strict", kind: Kind::Bool, required: false, var: "STRICT", help: "Exit 1 on warnings too", default: "false" },
+            OptSpec { flag: "--all", kind: Kind::Bool, required: false, var: "ALL", help: "Also list the checks that passed", default: "false" },
         ],
         examples: &[
             "ca doctor",
+            "ca doctor --all",
             "ca doctor --offline --json | jq '.checks[] | select(.status != \"ok\")'",
         ],
     },

@@ -126,8 +126,38 @@ UPDATE_SNAPSHOTS=1 cargo test -p ca-core --test render_snapshots
 
 then read the diff.
 
+## `ca doctor`
+
+The report starts with the verdict, and everything after it is something to read or do:
+
+```
+CA doctor · 2026-12-16 10:25 UTC
+
+✖ 2 failed   ·   8 warnings   ·   24 passed   ·   2 notes
+
+Failed
+  Certs
+    ✖ 1 cert(s) expired: db.internal
+        → ca renew --due
+
+Warnings
+  Nodes
+    ▲ no pinned host key (pinned on first contact): edge-01 edge-02 db-01
+        → ca node pin <name>
+
+24 passing checks not shown: ca doctor --all lists them
+```
+
+- **Failed, then Warnings, then Notes.** A clean setup is one line: `✔ all 32 checks passed`.
+- **The checks that passed are counted, not listed**, until `--all`. `--json` always has every check.
+- **Every failure and warning says what is wrong and what to do next** (the line after `→`, or `->`
+  without UTF-8).
+- **A node's checks sit together** under `Nodes · <name>`, without repeating its name. The same
+  finding on three or more nodes at once (no pinned host key, a legacy node, an old agent) is one
+  line with the names.
+- Exit code: 1 when anything failed (`--strict`: also on warnings), as before.
+
 ## Where it is used
 
-The renderer and these rules are in place; the commands move over to it in the 2.1 work (listings,
-messages and `ca doctor`, the TUI). Until a command has moved, its output is still the 1.2.x
-format.
+Listings, `ca status`, messages and `ca doctor` use the renderer. The TUI is the one place still to
+move.
