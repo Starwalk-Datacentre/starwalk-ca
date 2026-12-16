@@ -160,9 +160,13 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
   # a terminal and an empty answer
   run bash -c "printf '\n' | timeout 20 script -qec \"'$CA' init\" /dev/null"
   [[ "$output" == *"Name of this CA"* && "$output" == *"--name is required"* ]]
-  # a terminal and a name: on to the passphrase, which is too short here
-  run bash -c "printf 'Lab CA\nshort-pw\nshort-pw\n' | timeout 20 script -qec \"'$CA' init --no-timer\" /dev/null"
-  [[ "$output" == *"Name of this CA"* && "$output" == *"at least 12 characters"* && "$output" != *"--name is required"* ]]
+  # a terminal and a name: the other questions (Enter takes each default), then the passphrase,
+  # which is too short here
+  run bash -c "printf 'Lab CA\n\n\n\nshort-pw\nshort-pw\n' | timeout 20 script -qec \"'$CA' init --no-timer\" /dev/null"
+  [[ "$output" == *"Name of this CA"* && "$output" == *"DNS name of the control plane [ca."* && "$output" == *"Admin e-mail"* && "$output" == *"at least 12 characters"* && "$output" != *"--name is required"* ]]
+  # a flag given: only the missing name is asked, as before
+  run bash -c "printf 'Lab CA\nshort-pw\nshort-pw\n' | timeout 20 script -qec \"'$CA' init --no-timer --dns ca.lab.test\" /dev/null"
+  [[ "$output" == *"Name of this CA"* && "$output" != *"DNS name of the control plane"* && "$output" == *"at least 12 characters"* ]]
 }
 
 @test "init --answers: strict parsing, flags win, name is required" {

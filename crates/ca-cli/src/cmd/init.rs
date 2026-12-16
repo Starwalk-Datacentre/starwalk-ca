@@ -219,20 +219,88 @@ pub(super) fn io_fail(what: &Path, e: &std::io::Error) -> Fail {
     die(exit::FAIL, format!("Cannot write {}: {e}", what.display()))
 }
 
-/// `cmd_init`
+/// One question on a terminal: `  Label [default]: `. Enter takes the default.
+fn ask(ctx: &Ctx, label: &str, default: &str) -> String {
+    use std::io::BufRead;
+    if default.is_empty() {
+        ctx.out.stderr(&format!("  {label}: "));
+    } else {
+        ctx.out.stderr(&format!("  {label} [{default}]: "));
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    let line = line.trim();
+    if line.is_empty() { default } else { line }.to_owned()
+}
+
 /// The CA's name, asked for on a terminal; empty when there is none or nothing was typed.
 fn ask_name(ctx: &Ctx) -> String {
-    use std::io::{BufRead, IsTerminal};
+    use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return String::new();
     }
-    ctx.out
-        .stderr("  Name of this CA, shown in every certificate (e.g. your datacenter): ");
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    line.trim().to_owned()
+    ask(
+        ctx,
+        "Name of this CA, shown in every certificate (e.g. your datacenter)",
+        "",
+    )
 }
 
+/// A name the config can carry: no quotes, `$`, backticks or backslashes.
+fn valid_name(s: &str) -> bool {
+    !s.contains(['"', '$', '`', '\\'])
+}
+
+/// `ca init` with no flags on a terminal: the questions, each with its default shown.
+/// Anything given as a flag or in `--answers` is not asked, and scripts never get here.
+fn wizard(ctx: &Ctx, a: &mut Answers, store_auto: &str) {
+    ctx.out.say("");
+    ctx.out
+        .say("  A few questions to set up this CA. Enter keeps the answer in brackets.");
+    ctx.out.say("");
+    for _ in 0..3 {
+        a.name = ask(
+            ctx,
+            "Name of this CA, shown in every certificate (e.g. your datacenter)",
+            "",
+        );
+        if a.name.is_empty() || valid_name(&a.name) {
+            break;
+        }
+        ctx.out
+            .warn("The name may not contain quotes, $, backticks or backslashes");
+    }
+    if a.name.is_empty() {
+        return;
+    }
+    let dns_default = {
+        let d = host_domain();
+        format!("ca.{}", if d.is_empty() { "internal" } else { &d })
+    };
+    a.dns = ask(ctx, "DNS name of the control plane", &dns_default);
+    let email_default = format!("admin@{}", a.dns);
+    for _ in 0..3 {
+        a.provisioner = ask(ctx, "Admin e-mail (the CA's provisioner)", &email_default);
+        if valid_email(&a.provisioner) {
+            break;
+        }
+        ctx.out.warn("That is not an e-mail address");
+    }
+    for _ in 0..3 {
+        let v = ask(
+            ctx,
+            "Where the passphrase is kept (systemd-creds or file)",
+            store_auto,
+        );
+        if matches!(v.as_str(), "systemd-creds" | "file") {
+            a.pass_store = v;
+            break;
+        }
+        ctx.out.warn("Answer systemd-creds or file");
+    }
+}
+
+/// `cmd_init`
 pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
     let mut a = Answers {
         name: p.get("NAME").to_owned(),
@@ -248,7 +316,22 @@ pub(super) fn init(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         read_answers(answers, &mut a)?;
     }
     // on a terminal, ask; scripts (--yes, --json, no terminal) keep the error below
-    if a.name.is_empty() && !p.yes && !ctx.out.json {
+    let on_terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let no_flags = answers.is_empty()
+        && a.name.is_empty()
+        && a.dns.is_empty()
+        && a.provisioner.is_empty()
+        && a.pass_file.is_empty()
+        && a.pass_store == "auto";
+    if on_terminal && no_flags && !p.yes && !ctx.out.json {
+        let store_auto =
+            if ctx.paths.layout == Layout::Fhs && has_systemd() && secret::have("systemd-creds") {
+                "systemd-creds"
+            } else {
+                "file"
+            };
+        wizard(ctx, &mut a, store_auto);
+    } else if a.name.is_empty() && !p.yes && !ctx.out.json {
         a.name = ask_name(ctx);
     }
     if a.name.is_empty() {
