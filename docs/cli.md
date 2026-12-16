@@ -11,7 +11,7 @@ everything that does not need root.
 | `ca status` / `ca status --live` | What was issued, and (live) what the nodes actually hold, with drift |
 | `ca doctor` | Tools, config, PKI, registry, nodes, timer, HA, notifications: one checklist |
 | `ca renew --due` | What the 15-minute timer runs; also `--all`, `--route`, `--node`, `--cert`, `--dry-run` |
-| `ca tui` | Dashboard and menus; `ca tui --once` prints the dashboard as plain text |
+| `ca tui` | A terminal UI: header, tabs (Overview, Certs, Nodes, then the classic screens), tables with a detail pane. `ca tui --once` prints the dashboard as plain text |
 | `ca node add\|rm\|ls\|show\|set\|pin\|upgrade` | Enroll and manage servers |
 | `ca service add\|set\|rm\|ls` | Services that use certificates, from a [template](templates.md) |
 | `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
@@ -29,6 +29,23 @@ everything that does not need root.
 | `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
 | `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
+
+## The terminal UI
+
+`sudo ca tui` is one screen: a header with the CA's name, role, clock and the counts of certs and
+nodes by status; tabs on `1` to `8`, `Tab` and the arrows; a hint line with the keys.
+
+- **Overview** says what needs attention first.
+- **Certs** and **Nodes** are tables in the words and colours of the CLI, worst first, with a
+  detail pane for the selected row. `/` filters, `r` renews the selected cert (or the selected
+  node's certs), `enter` opens its actions, `R` reads the status again.
+- **Routes, Renew, HA, Doctor, Audit** open the classic screens (`enter`).
+- `m` opens the classic main menu, with every screen and action; `?` lists the keys; `q` quits.
+
+The layout follows the terminal: at 120 columns or more the detail pane sits beside the table; from
+80 to 119 the table has the full width and `enter` opens the detail on top of it; under 80 the table
+shows the name, status and expiry only. It runs `ca ... --json` and ordinary `ca` commands, and
+never reads files itself.
 
 ## First setup
 

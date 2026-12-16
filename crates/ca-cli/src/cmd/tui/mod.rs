@@ -15,6 +15,7 @@
 //! `term::parse_script` — which also bypasses the terminal check),
 //! `CA_TUI_SIZE` (the scripted terminal's `COLSxROWS`, default 100x40).
 
+mod shell;
 mod term;
 mod widgets;
 
@@ -930,8 +931,15 @@ fn dashboard_text(t: &mut Tui) -> (String, bool) {
     }
 }
 
+/// The tabbed shell (`shell.rs`); `m` opens the classic menu below.
 fn main_loop(t: &mut Tui, refresh: u64) {
-    t.back = "quit".to_owned();
+    shell::run(t, refresh);
+}
+
+/// The classic main menu: the dashboard text above a list of every screen. `true`: the user chose
+/// Quit, which ends the whole TUI; `false`: esc, back to the shell.
+fn classic_menu(t: &mut Tui, refresh: u64) -> bool {
+    t.back = "back".to_owned();
     let items: Vec<String> = [
         "Nodes",
         "Services",
@@ -947,7 +955,7 @@ fn main_loop(t: &mut Tui, refresh: u64) {
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    loop {
+    let quit = loop {
         if refresh != 0 {
             t.timeout = Some(Duration::from_secs(refresh));
         }
@@ -967,13 +975,15 @@ fn main_loop(t: &mut Tui, refresh: u64) {
                 "Doctor" => doctor_screen(t),
                 "Audit log" => audit_screen(t),
                 "Live status (asks the nodes)" => live(t),
-                _ => break,
+                _ => break true,
             },
             Err(124) => continue,
-            Err(_) => break,
+            Err(_) => break false,
         }
-    }
-    t.tty.shutdown();
+    };
+    t.timeout = None;
+    t.back = "quit".to_owned();
+    quit
 }
 
 fn live(t: &mut Tui) {
@@ -1353,41 +1363,47 @@ fn certs_inner(t: &mut Tui) {
         let Some(row) = certs_arr.iter().find(|c| get_str(c, "id") == id).copied() else {
             continue;
         };
-        let enabled = get(row, "enabled") != Some(&Value::Bool(false));
-        let route = get_str_opt(row, "route");
-        let mut acts: Vec<String> = vec!["Show details".into(), "Renew now".into()];
-        if enabled {
-            acts.push("Disable".into());
-        } else {
-            acts.push("Enable".into());
+        cert_actions(t, row);
+    }
+}
+
+/// What can be done with one cert: show it, renew it, enable or disable it, remove it.
+fn cert_actions(t: &mut Tui, row: &Value) {
+    let id = get_str(row, "id");
+    let enabled = get(row, "enabled") != Some(&Value::Bool(false));
+    let route = get_str_opt(row, "route");
+    let mut acts: Vec<String> = vec!["Show details".into(), "Renew now".into()];
+    if enabled {
+        acts.push("Disable".into());
+    } else {
+        acts.push("Enable".into());
+    }
+    if route.is_none() {
+        acts.push("Remove".into());
+    }
+    acts.push("← Back".into());
+    let title = match &route {
+        Some(r) => format!("{id}  (route {r})"),
+        None => id.clone(),
+    };
+    let Ok(a) = t.choose(&title, &acts) else {
+        return;
+    };
+    match a.as_str() {
+        "Show details" => t.show(&format!("Cert {id}"), &["cert", "show", &id]),
+        "Renew now" => renew_go(t, &["--cert", &id]),
+        "Enable" => {
+            t.run(&["cert", "enable", &id]);
         }
-        if route.is_none() {
-            acts.push("Remove".into());
-        }
-        acts.push("← Back".into());
-        let title = match &route {
-            Some(r) => format!("{id}  (route {r})"),
-            None => id.clone(),
-        };
-        let Ok(a) = t.choose(&title, &acts) else {
-            continue;
-        };
-        match a.as_str() {
-            "Show details" => t.show(&format!("Cert {id}"), &["cert", "show", &id]),
-            "Renew now" => renew_go(t, &["--cert", &id]),
-            "Enable" => {
-                t.run(&["cert", "enable", &id]);
-            }
-            "Disable" => t.act(
-                &format!("Skip {id} in renewals (a route cert disables the whole route)?"),
-                &["cert", "disable", &id],
-            ),
-            "Remove" => t.act(
-                &format!("Remove cert {id}? (Files already on the node stay.)"),
-                &["cert", "rm", &id],
-            ),
-            _ => {}
-        }
+        "Disable" => t.act(
+            &format!("Skip {id} in renewals (a route cert disables the whole route)?"),
+            &["cert", "disable", &id],
+        ),
+        "Remove" => t.act(
+            &format!("Remove cert {id}? (Files already on the node stay.)"),
+            &["cert", "rm", &id],
+        ),
+        _ => {}
     }
 }
 

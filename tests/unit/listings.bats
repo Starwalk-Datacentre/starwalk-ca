@@ -207,7 +207,7 @@ statuses() { awk '{print $1}' <<< "$1" | paste -sd' ' -; }
   run "$CA" status --check
   [ "$status" -eq 1 ]
   run --separate-stderr "$CA" status --json
-  [ "$(jq -r 'keys | join(",")' <<< "$output")" = "certs,drift,generated,live,nodes,problems,routes,summary" ]
+  [ "$(jq -r 'keys | join(",")' <<< "$output")" = "ca_name,certs,drift,generated,live,nodes,problems,routes,summary" ]
 }
 
 @test "status: all well says so, and --live adds the drift, which counts when it is more than information" {
