@@ -41,7 +41,7 @@ else [[ -f /usr/share/doc/starwalk-ca/docs/security.md ]] || fail "no docs"; fi
 ca completion bash | grep -q 'complete -F _ca ca' || fail "ca completion bash"
 say "files, account and completions ok"
 
-doc="$(ca doctor --offline 2>&1 || true)"
+doc="$(ca doctor --offline --all 2>&1 || true)"   # --all: the passing checks are listed too
 # one static binary; the package installs none of the 1.2.x tools or code
 for t in step gum jq sshpass; do
   command -v "$t" >/dev/null 2>&1 && fail "the package brought in $t, which ca never runs"

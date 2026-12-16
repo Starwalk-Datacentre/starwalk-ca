@@ -194,7 +194,8 @@ nginx -t -q && nginx -s reload'
 
 @test "observability: doctor has no failures, metrics and the audit log reflect the renewals" {
   run cpca doctor
-  [ "$status" -eq 0 ]; [[ "$output" == *"0 failed"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"CA doctor"* ]]
+  [ "$(cpca doctor --json 2>/dev/null | jq -r '.summary.fail')" = 0 ]
   run cpca metrics
   [[ "$output" == *'ca_cert_expiry_timestamp_seconds{cert="app_web",node="node2",service="nginx"}'* ]]
   [[ "$output" == *'ca_node_reachable{node="node1"} 1'* ]]
@@ -558,7 +559,8 @@ nginx -t -q && nginx -s reload'
   run cpca ha status --live
   [ "$status" -eq 0 ]; [[ "$output" == *"answers"* && "$output" == *"role standby"* ]]
   run cpca doctor
-  [ "$status" -eq 0 ]; [[ "$output" == *" 0 failed"* ]]
+  [ "$status" -eq 0 ]
+  [ "$(cpca doctor --json 2>/dev/null | jq -r '.summary.fail')" = 0 ]
 }
 
 @test "ha: a standby will not take over while the primary is alive" {
