@@ -241,6 +241,23 @@ fn services(lay: &Layout) -> String {
     names.into_iter().collect::<Vec<_>>().join(",")
 }
 
+/// What this agent can do, as `hello` reports it in `AGENT|caps|`: every verb it answers, and from
+/// now on a name for each new behaviour a control plane may rely on (docs/agent-protocol.md,
+/// "Capabilities"). Keep the verbs in step with the match in `run`: tests/unit/agent.bats runs
+/// every one of them against this list.
+const CAPS: &[&str] = &[
+    "hello",
+    "csr",
+    "stage",
+    "trust",
+    "activate",
+    "rollback",
+    "remove",
+    "inventory",
+    "config",
+    "self-update",
+];
+
 fn hello(lay: &Layout, seen: &str) -> Reply {
     let version = read_trimmed(&lay.agent_dir.join("VERSION")).unwrap_or_else(|| "0".into());
     say(&format!("AGENT|version|{version}"));
@@ -252,6 +269,13 @@ fn hello(lay: &Layout, seen: &str) -> Reply {
     say(&format!("AGENT|services|{}", services(lay)));
     let su = conf_get(&lay.agent_conf(), "allow_self_update").unwrap_or_else(|| "no".into());
     say(&format!("AGENT|self_update|{su}"));
+    let config = if lay.allows("allow_config") {
+        "yes"
+    } else {
+        "no"
+    };
+    say(&format!("AGENT|config|{config}"));
+    say(&format!("AGENT|caps|{}", CAPS.join(",")));
     say("OK");
     Ok(exit::OK)
 }

@@ -60,7 +60,7 @@ Line-oriented, `|`-separated fields, then a terminator:
 
 | Verb | stdin | Reply | What it does |
 |---|---|---|---|
-| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `OK` | Facts used for drift, clock skew and version checks |
+| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
 | `csr <id> <key-type> <cn>` | | the CSR (PEM), `OK` | Generates a new private key **in staging, on the node**, and prints a CSR for it. Key types: `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` |
 | `stage <id>` | the signed cert (+ chain) | `STAGED\|<id>\|<serial>`, `OK` | Checks that the cert matches the staged key **and** chains to the node's trust bundle, then stages `<id>.crt.tmp` / `<id>.key.tmp` in the cert dir |
 | `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp` |
@@ -70,6 +70,24 @@ Line-oriented, `|`-separated fields, then a terminator:
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
 | `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
 | `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node. A 1.x agent reads at most 256 KiB here, the 2.0 agent 64 MiB (a 2.0 bundle carries the native agent): a 1.x node takes the step to 2.0 by hand, once |
+
+## Capabilities
+
+`AGENT|caps|` in the `hello` reply lists, separated by commas, what this agent can do: every verb
+it answers (`hello`, `csr`, `stage`, `trust`, `activate`, `rollback`, `remove`, `inventory`,
+`config`, `self-update`), and from now on a name for each new behaviour a control plane may rely
+on. A name is a lowercase word, possibly with dashes, and is never reused for something else.
+
+The rule for a control plane: use a verb or behaviour added after this line existed only when the
+node lists it. An agent that sends no `caps` line is older than the line, so it has the verbs of
+the table above that it already had, and nothing newer. That is how a new control plane keeps
+working with nodes that have not been upgraded, and how a new agent can change behaviour without
+surprising an old control plane.
+
+`AGENT|config|yes` and `AGENT|self_update|yes` say whether the node's owner has switched that
+verb on in `agent.conf` (`allow_config`, `allow_self_update`, both `no` by default). `ca doctor`
+lists the nodes where either is on, so the posture of a fleet is one command. An agent older than
+the `caps` line does not report `config`, so `ca node upgrade` it to see the whole picture.
 
 ## What runs as root
 

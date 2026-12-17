@@ -317,3 +317,16 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   make_pki root
   out="$(doctor --offline || true)"; [ "$(check signing)" = warn ]; [ "$(check signing_key)" = ok ]
 }
+
+@test "doctor lists the nodes where config or self-update is switched on, and says nothing when both are off" {
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.optins")" = absent ]; [ "$(check "app-01.optins")" = absent ]
+  printf 'cert_dir = /etc/certs\nallow_config = yes\n' > "$FAKE/nodes/10.0.0.1/etc/ca-agent/agent.conf"
+  printf 'cert_dir = /etc/certs\nallow_config = yes\nallow_self_update = yes\n' > "$FAKE/nodes/10.0.0.2/etc/ca-agent/agent.conf"
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.optins")" = info ]; [ "$(check "app-01.optins")" = info ]
+  [ "$(jq -r '.checks[] | select(.id == "outreach-01.optins") | .message' <<< "$out")" = "outreach-01: allow_config on" ]
+  [ "$(jq -r '.checks[] | select(.id == "app-01.optins") | .message' <<< "$out")" = "app-01: allow_config and allow_self_update on" ]
+  # an opt-in is a choice, not a problem: nothing turns into a warning or a failure
+  [ "$(jq -c '[.checks[] | select(.id | endswith(".optins")) | .status] | unique' <<< "$out")" = '["info"]' ]
+}

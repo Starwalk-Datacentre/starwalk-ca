@@ -45,6 +45,24 @@ issue() {
   run agent '1 activate nginx nginx root_ca';   [ "$status" -eq 64 ]
 }
 
+@test "hello says whether config and self-update are switched on, and what the agent can do" {
+  run agent "1 hello"
+  [[ "$output" == *$'\nAGENT|self_update|no\n'* && "$output" == *$'\nAGENT|config|no\n'* ]]
+  printf 'cert_dir = /etc/certs\nallow_self_update = no\nallow_config = yes\n' > "$R/etc/ca-agent/agent.conf"
+  run agent "1 hello"
+  [[ "$output" == *$'\nAGENT|config|yes\n'* && "$output" == *$'\nAGENT|self_update|no\n'* ]]
+  # the line is there, lists the verbs, and every name in it is one the agent answers
+  caps="$(sed -n 's/^AGENT|caps|//p' <<< "$output")"
+  [[ ",$caps," == *",hello,"* && ",$caps," == *",self-update,"* && ",$caps," == *",config,"* ]]
+  [[ "$caps" =~ ^[a-z][a-z-]*(,[a-z][a-z-]*)*$ ]]
+  for cap in ${caps//,/ }; do
+    run agent "1 $cap"
+    [[ "$output" != *"unknown verb"* ]] || { echo "caps lists '$cap', which the agent does not answer"; false; }
+  done
+  # and the other way: a verb that is not listed is not answered
+  run agent "1 shell"; [[ "$output" == *"unknown verb"* ]]
+}
+
 @test "epoch fencing: lower epochs are refused, higher ones raise the bar" {
   run agent "5 hello";  [ "$status" -eq 0 ]
   [ "$(cat "$R/var/lib/ca-agent/epoch")" = 5 ]

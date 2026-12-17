@@ -71,7 +71,9 @@ anything below is a bug in the rewrite, unless this document is changed first.
 7. **The node protocol** (`docs/agent-protocol.md`): requests `<epoch> <verb> [args]`,
    `|`-separated replies, `OK`/`ERR`, exit codes, epoch fencing, the file layout on nodes,
    the single sudo rule. A 2.0 control plane drives a 1.2.x agent, and a 1.2.x control
-   plane drives a 2.0 agent.
+   plane drives a 2.0 agent. `hello` reports what an agent can do in `AGENT|caps|`; a control
+   plane uses anything newer than that line only when the node lists it, and new keys in a
+   reply are additive, so a reader ignores keys it does not know.
 8. **The HA protocol** (`docs/ha.md`): `ca ha recv` verbs, the tar.gz payload with its
    fixed names and sha256, and the checks before anything is replaced. A 2.0 primary and
    a 1.2.x standby work together, and the reverse.
@@ -120,7 +122,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 | `Registry` | `registry`, `schema`, `refs` |
 | `State` | `state`, `last_run`, `tick` |
 | `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |
-| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates` |
+| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins` |
 | `Scheduling` | `timer`, `service`, `credential`, `cron` |
 | `HA` | `role`, `standby`, `sync`, `heartbeat`, `failover`, `data` |
 | `Host` | `time`, `disk`, `writable` |
