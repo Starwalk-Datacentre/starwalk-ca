@@ -51,6 +51,8 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 | The name does not match | Connect using a name in the certificate. `sudo ca cert show <id>` lists them; `--san` sets them |
 | `400 No required SSL certificate was sent` (nginx) | The app wants a client certificate. Check the proxy has its half of `sudo ca route snippet <route>` |
 | `403` from the app on an mTLS route | The client's certificate is not the one the route expects. Compare with `sudo ca route show <route>` |
+| `upstream SSL certificate does not match "…"` (nginx, `502`) | The proxy checks a name that is not in the app's certificate. Set `proxy_ssl_name` to the `app cert name` of `sudo ca route show <route>`: [which names have to match](mtls.md#which-names-have-to-match) |
+| You changed an mTLS route and are not sure the certificates fit | `sudo ca route check [<route>]` reads the issued certificates and says what is missing |
 
 ## Backups
 
