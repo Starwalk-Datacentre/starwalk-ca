@@ -96,6 +96,50 @@ treats every reply as hostile input:
 What the attacker does get is that node: its private keys, and the certificates issued to it,
 until they expire.
 
+The attacker does not get a way back. A node holds only the control plane's public key, so
+there is no credential on it that logs in to the control plane or to another node, and the agent
+makes no outgoing connections of its own. Private keys are mode 0600 and owned by the `cert`
+user (the PostgreSQL template is the exception: the key belongs to `postgres`, which refuses to
+start otherwise), so taking over a web service running as another user does not expose them.
+
+With mutual TLS there is one more thing to know. A taken-over proxy still holds its client
+certificate, and the app behind it keeps accepting that certificate until it expires. The short
+lifetimes below are what bound it.
+
+### If the control plane is compromised
+
+Assume an attacker has root on the control plane. They hold the CA, and they hold the key that
+the agent on each node accepts. With `allow_config` and `allow_self_update` off, which is the
+default and which nothing in `ca` turns on, that key can do only what the agent's verbs allow:
+
+- ask a node for a signing request, and install a certificate that matches its key;
+- replace the node's trust bundle, and remove a certificate's files;
+- test and reload the services registered on that node, using commands that come from
+  root-owned files on the node.
+
+It cannot open a shell, run a command of its own choosing, write a file outside the certificate
+folder, or read a private key. The nodes remain under their owners' control.
+
+What it can do is abuse the trust the CA stands for. Anyone who holds the signing keys can issue
+a certificate for any name that your CA is trusted for, so a client that trusts the CA can be
+pointed at an impostor. They can also swap a trust bundle or delete certificate files, which
+takes services down until you restore them. Switch on `allow_config` or `allow_self_update` on a
+node and the picture changes for that node: the first lets the control plane write config files
+into a service's include folder, the second lets it run a new agent as root.
+
+The remedy is the one in "Short-lived certificates instead of revocation" below: rebuild the
+control plane, create a new intermediate, push the new trust bundle, and renew everything.
+
+### What an attacker gets
+
+| If this happens | What they get |
+|---|---|
+| Someone listens in on the network | Scrambled traffic between services that use certificates |
+| A service on a node is taken over | Usually not its private key (only `cert` and root can read it). PostgreSQL owns its own key |
+| A node is taken over, root included | That node's keys and certificates until they expire. No way back to the control plane or to other nodes |
+| A certificate or key leaks | It stops working when it expires: 7 days by default, 24 hours for `mtls-short` |
+| The control plane is taken over, root included | Certificates and service reloads. No shell, no commands of their own, no files outside the certificate folder. They can still issue certificates and replace trust bundles |
+
 ### Primary → standby
 
 - The same pattern: a pinned host key, and a forced command (`ca ha recv`, `restrict`)
@@ -116,7 +160,8 @@ intermediate is compromised, create a new one, push the new bundle with
 ## What is out of scope
 
 - An attacker with **root on the control plane** can use the CA: it holds the means to
-  sign. Protect that host like the CA it is. Keep it minimal, keep the root key offline,
+  sign. They still cannot take over your nodes (see "If the control plane is compromised"),
+  but protect that host like the CA it is. Keep it minimal, keep the root key offline,
   and watch the audit log and `ca doctor`.
 - An attacker with **root on a node** owns that node's keys and services.
 - Availability against a determined network attacker: renewal needs ssh to reach the
