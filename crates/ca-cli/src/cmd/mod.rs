@@ -87,6 +87,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "route member add" => routew::member(ctx, spec, p, true),
         "route member rm" => routew::member(ctx, spec, p, false),
         "route snippet" => routew::snippet(ctx, spec, p),
+        "route check" => routew::check(ctx, p),
         "profile new" => profilew::new(ctx, p),
         "profile set" => profilew::set(ctx, p),
         "profile rm" => profilew::drop(ctx, p, "remove"),
