@@ -6,4 +6,4 @@ ssl_verify_client       on;
 ssl_verify_depth        2;
 ssl_protocols           TLSv1.2 TLSv1.3;
 # only the outreach cert of this route is accepted
-if ($ssl_client_s_dn !~ "CN={{domain}}") { return 403; }
+if ($ssl_client_s_dn != "CN={{domain}}") { return 403; }

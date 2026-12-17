@@ -141,8 +141,8 @@ root is rejected.
 
 The route snippets narrow this by subject name:
 
-- nginx: `$ssl_client_s_dn !~ "CN={{domain}}"`. The match is unanchored and the dots are
-  unescaped, so `CN={{domain}}.au` also passes.
+- nginx: `$ssl_client_s_dn != "CN={{domain}}"`, an exact comparison. (Earlier versions used a
+  regular expression, unanchored and with unescaped dots, so `CN={{domain}}.au` also passed.)
 - haproxy: `ssl_c_s_dn(CN) -m str {{domain}}`, an exact match on the name only.
 
 Both are reasonable when `ca` is the only issuer. Under a shared root they are not.

@@ -1,5 +1,6 @@
 # ── outreach HAProxy ({{outreach_node}}) — route {{route}} → {{app_node}} ──
 backend {{route}}_app
+    # sni and verifyhost must be a name inside the app certificate. `ca cert show {{app_cert_file}}` lists the names.
 {{#app}}
     server {{node}} {{ip}}:{{app_port}} check ssl crt {{cert_dir}}/{{outreach_cert}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required sni str({{app_cert}}) verifyhost {{app_cert}}
 {{/app}}

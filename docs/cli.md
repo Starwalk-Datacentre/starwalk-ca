@@ -17,6 +17,7 @@ everything that does not need root.
 | `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
 | `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
 | `ca route add\|rm\|ls\|show` | mTLS routes; `ca route member add\|rm` changes their pools |
+| `ca route check [<r>]` | Do the issued certificates carry the names the route's config relies on (the app name for `proxy_ssl_name`, the client name)? Exit 1 if not |
 | `ca route snippet <r>` | Config to paste on both ends; `--install` keeps ca's part (TLS, the app pool) on the nodes as include files |
 | `ca pki status` / `ca trust show` | The signing CA, and the bundle nodes verify against |
 | `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |

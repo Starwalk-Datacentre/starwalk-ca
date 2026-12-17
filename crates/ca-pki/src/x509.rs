@@ -126,6 +126,27 @@ impl Cert {
         })
     }
 
+    /// The subjectAltName entries as openssl prints them: `DNS:web.example.com`,
+    /// `IP Address:10.0.0.1`.
+    pub fn san_entries(&self) -> Vec<String> {
+        self.extensions()
+            .iter()
+            .filter(|e| e.extn_id == ID_SAN)
+            .filter_map(|e| SubjectAltName::from_der(e.extn_value.as_bytes()).ok())
+            .flat_map(|san| san.0.iter().map(general_name).collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// The extendedKeyUsage purposes as openssl prints them: `TLS Web Server Authentication`.
+    pub fn eku_entries(&self) -> Vec<String> {
+        self.extensions()
+            .iter()
+            .filter(|e| e.extn_id == ID_EKU)
+            .filter_map(|e| ExtendedKeyUsage::from_der(e.extn_value.as_bytes()).ok())
+            .flat_map(|eku| eku.0.iter().map(eku_name).collect::<Vec<_>>())
+            .collect()
+    }
+
     /// `-ext subjectAltName,extendedKeyUsage`: the lines openssl prints for
     /// them, in the certificate's order, without indentation.
     pub fn san_eku_lines(&self) -> Vec<String> {

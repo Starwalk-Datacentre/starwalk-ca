@@ -919,6 +919,7 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
                 f("app_port")
             ),
         )
+        .text("app cert name", f("app_cert_name"))
         .text("service", get_or(&route, "service", "nginx"))
         .text("profile", get_or(&route, "profile", "default"))
         .pair("created", view::moment(get(&route, "created_at"), now))
@@ -974,6 +975,12 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.data(&format!("{} {p}\n", style.mark(Mark::Error)));
     }
     ctx.out.say("");
+    let app_name = f("app_cert_name");
+    if !app_name.is_empty() {
+        ctx.out.say(&format!(
+            "The proxy must verify the app as {app_name} (nginx: proxy_ssl_name, HAProxy: verifyhost)."
+        ));
+    }
     ctx.out.say(&format!(
         "Config for both ends: ca route snippet {}",
         f("name")

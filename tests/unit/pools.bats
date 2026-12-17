@@ -91,7 +91,7 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
 @test "snippets: a single app node needs no upstream" {
   "$CA" route add web --domain web.test --outreach outreach-01 --app app-01 --app-ip 10.0.0.2 -q
   run --separate-stderr "$CA" route snippet web --role outreach
-  [[ "$output" != *"upstream"* && "$output" == *"https://10.0.0.2:8443;"* ]]
+  [[ "$output" != *"upstream web_app {"* && "$output" == *"https://10.0.0.2:8443;"* ]]
 }
 
 @test "haproxy outreach lists every app node as a backend server" {
@@ -135,4 +135,39 @@ certs() { "$CA" cert ls --json | jq -c "$1"; }
   touch "$FAKE/nodes/10.0.0.2/valid"
   run "$CA" renew --due;  [ "$status" -eq 0 ]                            # the halted member is still due and goes next
   [ -f "$FAKE/nodes/10.0.0.4/etc/certs/app_web-app-02.crt" ]
+}
+
+# ── the names a route's config relies on ──
+
+@test "snippets: the app compares the client name exactly, and the proxy snippet says what proxy_ssl_name is" {
+  pool_route
+  run --separate-stderr "$CA" route snippet web --role app --node app-01
+  [[ "$output" == *'if ($ssl_client_s_dn != "CN=web.test") { return 403; }'* && "$output" != *'!~'* ]]
+  run --separate-stderr "$CA" route snippet web --role outreach --node edge-2
+  [[ "$output" == *"# proxy_ssl_name must be a name inside the app certificate."* ]]
+  [[ "$output" == *'`ca cert show app_web` lists the names.'* ]]
+}
+
+@test "route show names the app certificate and what the proxy must verify" {
+  pool_route
+  run --separate-stderr "$CA" route show web
+  grep -qE "^app cert name +app_web$" <<< "$output"
+  [[ "$output" == *"The proxy must verify the app as app_web (nginx: proxy_ssl_name, HAProxy: verifyhost)."* ]]
+}
+
+@test "route check: issued certs carry the names the config relies on, and it says what is wrong" {
+  make_pki
+  setup_fake_nodes 10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4
+  agent_nodes
+  pool_route
+  run "$CA" route check web;  [ "$status" -eq 1 ]; [[ "$output" == *"not issued yet"* ]]
+  run "$CA" renew --all -q;   [ "$status" -eq 0 ]
+  run "$CA" route check;      [ "$status" -eq 0 ]; [[ "$output" == *"carry the names the config relies on"* ]]
+  run --separate-stderr "$CA" route check web --json
+  [ "$(jq -c '[.ok, .routes[0].ok, (.routes[0].problems | length)]' <<< "$output")" = '[true,true,0]' ]
+  # the route now expects another name than the certs were issued with
+  jq '.routes[0].app_cert_name = "other_name"' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
+  run "$CA" route check web;  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not contain the name 'other_name'"* && "$output" == *"It has: DNS:app_web"* && "$output" == *"ca renew --route web"* ]]
+  run "$CA" route check nope; [ "$status" -eq 3 ]
 }
