@@ -117,6 +117,7 @@ mod checks {
             NODE_CLOCK = "clock";
             NODE_EPOCH = "epoch";
             NODE_HOSTKEY = "hostkey";
+            NODE_OPTINS = "optins";
             NODE_REACH = "reach";
             NODE_TEMPLATES = "templates";
             NODE_VERSION = "version";
@@ -1217,6 +1218,25 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 "info",
                 &format!("{n}: agent {ver}, this control plane ships {rel}"),
                 &format!("ca node upgrade {n}"),
+            );
+        }
+        // what the node's owner has let the control plane do there (agent.conf, both off by default)
+        let on = |k: &str| get(&hello, k).map(tostring).as_deref() == Some("yes");
+        let optins: Vec<&str> = [
+            ("config", "allow_config"),
+            ("self_update", "allow_self_update"),
+        ]
+        .iter()
+        .filter(|(fact, _)| on(fact))
+        .map(|(_, key)| *key)
+        .collect();
+        if !optins.is_empty() {
+            c.add_node(
+                &n,
+                checks::NODE_OPTINS,
+                "info",
+                &format!("{n}: {} on", optins.join(" and ")),
+                "they let the control plane write service config or replace the agent here; set them to no in /etc/ca-agent/agent.conf if you do not use them",
             );
         }
         let abs = skew.abs();
