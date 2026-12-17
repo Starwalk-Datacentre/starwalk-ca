@@ -167,11 +167,27 @@ flowchart TB
 - If a certificate doesn't validate, or the service isn't healthy after a reload, the previous
   files come back.
 
-It's worth knowing what this doesn't cover. Anyone with root on the control plane can use your CA,
-and anyone with root on a node owns that node's keys. While you're enrolling a node, a temporary
-account with sudo also exists for up to 15 minutes on a separate SSH port, protected by a random
-password and a host key you confirm yourself. The [security model](docs/security.md) goes through
-all of it, and the [agent protocol](docs/agent-protocol.md) lists everything the agent will accept.
+### If something does go wrong
+
+Here's what someone ends up with in a few bad situations, with the two switches above left off:
+
+| If this happens | What they get |
+|---|---|
+| Someone listens in on your network | Scrambled traffic between services that use certificates |
+| A service on a node is taken over | Usually not its private key. Only the `cert` user and root can read it (a service like PostgreSQL that owns its own key is the exception) |
+| A node server is taken over, root included | That node's keys and certificates until they expire. Nothing on the node can log in to the control plane, because the node only holds the control plane's public key |
+| A certificate or key leaks | It stops working within days (7 by default) |
+| The control plane is taken over, root included | Certificates and service reloads, and nothing more. No shell, no commands of their own, no files outside the certificate folder. Your node servers stay yours |
+
+Two things to keep in mind. Whoever holds the control plane holds your CA, so they can issue
+certificates for anything that trusts it, replace a node's trust bundle, or delete its certificate
+files and cause an outage. And with mutual TLS, a taken proxy's certificate still opens the app
+behind it until that certificate expires.
+
+One more thing worth knowing: while you're enrolling a node, a temporary account with sudo exists
+for up to 15 minutes on a separate SSH port, protected by a random password and a host key you
+confirm yourself. The [security model](docs/security.md) goes through all of it, and the
+[agent protocol](docs/agent-protocol.md) lists everything the agent will accept.
 
 ## Day to day
 
