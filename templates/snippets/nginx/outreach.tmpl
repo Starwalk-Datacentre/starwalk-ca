@@ -15,6 +15,8 @@ upstream {{route}}_app {
     proxy_ssl_trusted_certificate {{cert_dir}}/{{ca_file}};
     proxy_ssl_verify              on;
     proxy_ssl_verify_depth        2;
+    # proxy_ssl_name must be a name inside the app certificate. Without it nginx checks the address
+    # in proxy_pass and fails with: upstream SSL certificate does not match. `ca cert show {{app_cert_file}}` lists the names.
     proxy_ssl_name                "{{app_cert}}";
     proxy_ssl_server_name         on;
     proxy_ssl_session_reuse       on;

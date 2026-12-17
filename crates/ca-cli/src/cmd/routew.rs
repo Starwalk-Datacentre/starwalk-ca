@@ -736,6 +736,157 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
     Ok(exit::OK)
 }
 
+/// One thing `route check` found about one certificate.
+struct Finding {
+    cert: String,
+    fail: bool,
+    message: String,
+}
+
+/// What a route's issued certificates must say for its config to work, read from the files on
+/// the control plane (what `ca` issued, not what a node runs). Nothing here talks to a node.
+fn check_route(route: &Value, cert_dir: &str, now: i64) -> Vec<Finding> {
+    let rf = |k: &str| tostring(get(route, k).unwrap_or(&Value::Null));
+    let (name, domain, app_name) = (rf("name"), rf("domain"), rf("app_cert_name"));
+    let mut found = Vec::new();
+    let mut add = |cert: &str, fail: bool, message: String| {
+        found.push(Finding {
+            cert: cert.to_owned(),
+            fail,
+            message,
+        });
+    };
+    let load =
+        |id: &str| ca_pki::x509::Cert::load(std::path::Path::new(&format!("{cert_dir}/{id}.crt")));
+    let renew = format!("ca renew --route {name}");
+    for (role, members) in [
+        ("outreach", ca_core::registry::route_outreach(route)),
+        ("app", ca_core::registry::route_apps(route)),
+    ] {
+        for m in &members {
+            let id = tostring(get(m, "cert").unwrap_or(&Value::Null));
+            let node = tostring(get(m, "node").unwrap_or(&Value::Null));
+            let Some(cert) = load(&id) else {
+                add(&id, true, format!("not issued yet on {node}: {renew}"));
+                continue;
+            };
+            let mut problems = Vec::new();
+            if role == "app" {
+                let sans = cert.san_entries();
+                if !sans.iter().any(|s| *s == format!("DNS:{app_name}")) {
+                    problems.push(format!(
+                        "does not contain the name '{app_name}', which the proxy checks (nginx proxy_ssl_name, HAProxy verifyhost). It has: {}. Renew it: {renew}",
+                        if sans.is_empty() { "no names".to_owned() } else { sans.join(", ") }
+                    ));
+                }
+                if !cert
+                    .eku_entries()
+                    .iter()
+                    .any(|e| e == "TLS Web Server Authentication")
+                {
+                    problems.push("is not a server certificate (no TLS server use)".to_owned());
+                }
+            } else {
+                if cert.subject() != format!("CN={domain}") {
+                    problems.push(format!(
+                        "has the name '{}', but the app accepts only CN={domain}. Renew it: {renew}",
+                        cert.subject()
+                    ));
+                }
+                if !cert
+                    .eku_entries()
+                    .iter()
+                    .any(|e| e == "TLS Web Client Authentication")
+                {
+                    problems.push("is not a client certificate (no TLS client use)".to_owned());
+                }
+            }
+            let left = cert.not_after() - now;
+            if left <= 0 {
+                problems.push(format!("expired. Renew it: {renew}"));
+            }
+            if problems.is_empty() {
+                if left < 12 * 3600 {
+                    add(&id, false, format!("on {node} expires in under 12 hours"));
+                }
+                continue;
+            }
+            for pr in problems {
+                add(&id, true, format!("on {node} {pr}"));
+            }
+        }
+    }
+    found
+}
+
+/// `ca route check [NAME]`
+pub(super) fn check(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let name = p.get("NAME");
+    let reg = ca_core::registry::require(&ctx.paths)?;
+    let routes: Vec<Value> = if name.is_empty() {
+        reg.routes().to_vec()
+    } else {
+        match reg.route(name) {
+            Some(r) => vec![r.clone()],
+            None => return Err(die(exit::PRECOND, reg.not_found(Kind::Route, name))),
+        }
+    };
+    let conf = if ctx.paths.conf.is_file() {
+        Config::load(&ctx.paths, &|_| {})?
+    } else {
+        Config::from_env()
+    };
+    let dir = conf.get("LOCAL_CERT_DIR");
+    if dir.is_empty() {
+        return Err(die(
+            exit::PRECOND,
+            "LOCAL_CERT_DIR is not set; there is nowhere to read the issued certs from",
+        ));
+    }
+    let now = ca_core::time::now();
+    let mut results = Vec::new();
+    let mut failed = false;
+    for r in &routes {
+        let rname = tostring(get(r, "name").unwrap_or(&Value::Null));
+        let findings = check_route(r, dir, now);
+        failed |= findings.iter().any(|f| f.fail);
+        results.push((rname, findings));
+    }
+    if ctx.out.json {
+        let rows: Vec<Value> = results
+            .iter()
+            .map(|(n, fs)| {
+                json!({"route": n, "ok": !fs.iter().any(|f| f.fail),
+                    "problems": fs.iter().map(|f| json!({"cert": f.cert,
+                        "level": if f.fail { "fail" } else { "warn" }, "message": f.message})).collect::<Vec<_>>()})
+            })
+            .collect();
+        print_json(ctx, &json!({"ok": !failed, "routes": rows}));
+        return Ok(if failed { exit::FAIL } else { exit::OK });
+    }
+    if results.is_empty() {
+        ctx.out.say("No routes. Add one with: ca route add");
+        return Ok(exit::OK);
+    }
+    for (n, fs) in &results {
+        if fs.is_empty() {
+            ctx.out.ok(&format!(
+                "{n}: the certificates carry the names the config relies on"
+            ));
+            continue;
+        }
+        for f in fs {
+            let line = format!("{n}: {} {}", f.cert, f.message);
+            if f.fail {
+                ctx.out.err(&line);
+            } else {
+                ctx.out.warn(&line);
+            }
+        }
+    }
+    Ok(if failed { exit::FAIL } else { exit::OK })
+}
+
 /// `IFS='|' read -r _ _ state target` on the last `CONFIG|` line of a reply.
 fn config_line(reply: &str) -> (String, String) {
     let Some(line) = reply.lines().rev().find(|l| l.starts_with("CONFIG|")) else {
