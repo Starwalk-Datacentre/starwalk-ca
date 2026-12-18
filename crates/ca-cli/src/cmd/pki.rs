@@ -14,6 +14,29 @@ use super::{confirm, die, flag, print_json, usage};
 use crate::Ctx;
 use crate::spec::{CommandSpec, Parsed};
 
+/// The certificates of a PEM text.
+fn certs_in(text: &str) -> Vec<Cert> {
+    ca_pki::x509::pem_blocks(text)
+        .into_iter()
+        .filter_map(Cert::from_der)
+        .collect()
+}
+
+/// The pins (`sha256:<hex>`) of the self-signed CA certificates in the trust bundle (`CA_CHAIN`):
+/// the roots a node accepts a bundle under. Empty when there is no readable bundle.
+pub(super) fn root_pins(ctx: &Ctx) -> Vec<String> {
+    let Ok(conf) = Config::load(&ctx.paths, &|_| {}) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = std::fs::read(conf.get("CA_CHAIN")) else {
+        return Vec::new();
+    };
+    ca_pki::x509::root_pin_lines(&certs_in(&String::from_utf8_lossy(&bytes)))
+        .iter()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect()
+}
+
 /// `_pki_cert_info`: what openssl says about the first certificate of a file
 /// (empty strings if it says nothing).
 fn cert_info(file: &str) -> Value {
@@ -141,7 +164,7 @@ pub(super) fn pki_status(ctx: &mut Ctx) -> Result<u8, Fail> {
 }
 
 /// `trust_show`
-pub(super) fn trust_show(ctx: &mut Ctx) -> Result<u8, Fail> {
+pub(super) fn trust_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     ca_core::registry::require(&ctx.paths)?;
     let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
     let chain = conf.get("CA_CHAIN");
@@ -154,6 +177,26 @@ pub(super) fn trust_show(ctx: &mut Ctx) -> Result<u8, Fail> {
     let text = std::fs::read(chain)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
+    if flag(p, "PIN") {
+        // the lines a node's /etc/ca-agent/root.pin holds for this CA's root or roots
+        let lines = ca_pki::x509::root_pin_lines(&certs_in(&text));
+        if lines.is_empty() {
+            return Err(Fail::new(
+                exit::PRECOND,
+                format!("No self-signed CA certificate in the trust bundle: {chain}"),
+            ));
+        }
+        if ctx.out.json {
+            let pins: Vec<&str> = lines
+                .iter()
+                .filter_map(|l| l.split_whitespace().next())
+                .collect();
+            print_json(ctx, &json!({"bundle": chain, "pins": pins}));
+        } else {
+            ctx.out.data(&format!("{}\n", lines.join("\n")));
+        }
+        return Ok(exit::OK);
+    }
     // one chunk per line holding a BEGIN line, as the awk split does
     let mut chunks: Vec<String> = Vec::new();
     for line in text.split('\n') {

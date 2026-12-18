@@ -330,3 +330,39 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   # an opt-in is a choice, not a problem: nothing turns into a warning or a failure
   [ "$(jq -c '[.checks[] | select(.id | endswith(".optins")) | .status] | unique' <<< "$out")" = '["info"]' ]
 }
+
+@test "doctor compares the root a node pins with this CA's root" {
+  mine="$("$CA" trust show --pin | cut -d' ' -f1)"
+  other="sha256:$(printf 'x' | openssl dgst -sha256 -r | cut -d' ' -f1)"
+  pinfile() { printf '%s\n' "$2" > "$FAKE/nodes/$1/etc/ca-agent/root.pin"; }
+  # no pin yet on an agent that has the feature: a note, not a problem
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.rootpin")" = info ]; [ "$(check "app-01.rootpin")" = info ]
+  # this CA's root: nothing to say
+  pinfile 10.0.0.1 "$mine"; pinfile 10.0.0.2 "$mine"
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.rootpin")" = absent ]; [ "$(check "app-01.rootpin")" = absent ]
+  # another root: a warning that says what to do
+  pinfile 10.0.0.1 "$other"
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.rootpin")" = warn ]; [ "$(check "app-01.rootpin")" = absent ]
+  [[ "$(jq -r '.checks[] | select(.id == "outreach-01.rootpin") | .hint' <<< "$out")" == *"trust show --pin"* ]]
+  # two pins, one of them this CA's: fine (a rotation in progress)
+  printf '%s\n%s\n' "$other" "$mine" > "$FAKE/nodes/10.0.0.1/etc/ca-agent/root.pin"
+  out="$(doctor || true)"; [ "$(check "outreach-01.rootpin")" = absent ]
+  # a file the agent cannot use: every trust push would be refused
+  pinfile 10.0.0.2 "garbage"
+  out="$(doctor || true)"; [ "$(check "app-01.rootpin")" = fail ]
+}
+
+@test "renew refuses nothing when the node pins this CA's root, and a node that pins another root keeps its trust" {
+  mine="$("$CA" trust show --pin | cut -d' ' -f1)"
+  printf '%s\n' "$mine" > "$FAKE/nodes/10.0.0.1/etc/ca-agent/root.pin"
+  run "$CA" renew --all -q; [ "$status" -eq 0 ]
+  [ -f "$FAKE/nodes/10.0.0.1/etc/certs/root_ca.crt" ]
+  before="$(cat "$FAKE/nodes/10.0.0.1/etc/certs/root_ca.crt")"
+  # the node now pins another root: the CA's bundle is refused there, the old trust stays, the other node is unaffected
+  printf 'sha256:%s\n' "$(printf 'y' | openssl dgst -sha256 -r | cut -d' ' -f1)" > "$FAKE/nodes/10.0.0.1/etc/ca-agent/root.pin"
+  run "$CA" renew --all; [ "$status" -ne 0 ]; [[ "$output" == *"does not hold the root this node pins"* ]]
+  [ "$(cat "$FAKE/nodes/10.0.0.1/etc/certs/root_ca.crt")" = "$before" ]
+}

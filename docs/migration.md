@@ -104,6 +104,14 @@ Upgrade in place (`sudo ca upgrade 1.1.2`, or the 1.1.2 package). Then:
   (add the line on nodes set up before 1.1; edit it on newer ones) on the nodes concerned, and an `include` line per file once (see docs/templates.md).
 - Consider `san_patterns` in your profiles (docs/templates.md).
 
+## The root pin
+
+An agent that has the root pin (`ca doctor` lists nodes that do not) pins the root it already trusts
+when it is installed, and from then on takes a trust bundle only under that root. Upgrade the agents
+with `sudo ca node upgrade --all`, or by hand with `ca node bundle` where self-update is off. Nothing
+else changes, unless you rebuild the CA with a new root: then each node needs its pin replaced
+([agent protocol](agent-protocol.md#the-root-pin)).
+
 ## From a 0.3–0.9 install
 
 Upgrade in place; nothing else is needed:

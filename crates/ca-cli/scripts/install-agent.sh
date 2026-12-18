@@ -4,6 +4,7 @@
 # the bundle defines _ca_payload, which prints the agent files as a tar.gz.
 #
 #   bash bundle.sh [--cert-user <u>] [--pubkey <key line>] [--retire-legacy] [--allow-self-update]
+#                  [--root-pin sha256:<hex>]...
 #   bash bundle.sh --self-update        (run by ca-agent-priv; keeps keys and config)
 #
 # What it does, in this order — nothing changes access until the new agent
@@ -11,6 +12,8 @@
 #   1. /usr/local/lib/ca-agent     agent, root helper, activate.sh, service templates (root-owned)
 #   2. /etc/ca-agent/agent.conf    created once; cert_dir, allow_self_update
 #      /etc/ca-agent/services/     node-local service files (override shipped templates)
+#      /etc/ca-agent/root.pin      the root this node accepts a trust bundle under: the CA's root at
+#                                  enrollment (--root-pin), else the root already on the node, once
 #   3. /var/lib/ca-agent           agent state (epoch, staged keys), owned by the cert user
 #   4. /etc/sudoers.d/ca-agent     the cert user may sudo the root helper, nothing else
 #   5. self-test as the cert user
@@ -19,13 +22,14 @@
 set -euo pipefail
 umask 022
 
-CERT_USER=cert PUBKEY="" RETIRE=false SELF_UPDATE=false ALLOW_SELF_UPDATE=""
+CERT_USER=cert PUBKEY="" RETIRE=false SELF_UPDATE=false ALLOW_SELF_UPDATE="" ROOT_PINS=()
 while (( $# )); do
   case "$1" in
     --cert-user)         CERT_USER="$2"; shift 2 ;;
     --pubkey)            PUBKEY="$2"; shift 2 ;;
     --retire-legacy)     RETIRE=true; shift ;;
     --allow-self-update) ALLOW_SELF_UPDATE=yes; shift ;;
+    --root-pin)          ROOT_PINS+=("$2"); shift 2 ;;
     --self-update)       SELF_UPDATE=true; shift ;;
     *) echo "[agent] unknown option $1" >&2; exit 64 ;;
   esac
@@ -33,6 +37,9 @@ done
 
 [[ "$(id -u)" == 0 ]] || { echo "[agent] must run as root" >&2; exit 1; }
 [[ "$CERT_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "[agent] bad cert user" >&2; exit 64; }
+for p in ${ROOT_PINS[@]+"${ROOT_PINS[@]}"}; do
+  [[ "$p" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "[agent] --root-pin is not sha256: and 64 hex digits" >&2; exit 64; }
+done
 id "$CERT_USER" >/dev/null 2>&1 || { echo "[agent] user $CERT_USER does not exist — run the node installer first" >&2; exit 1; }
 for c in sudo visudo install base64 tar; do
   command -v "$c" >/dev/null 2>&1 || { echo "[agent] missing command: $c" >&2; exit 1; }
@@ -98,6 +105,26 @@ if [[ ! -d "$cert_dir" ]]; then
     || chown "$CERT_USER" "$cert_dir"
 fi
 
+# ── 2b. the root pin ──
+# At enrollment the CA says which root it is (--root-pin) and that becomes the pin, replacing any
+# older one: the person who ran the node installer just let this CA in. Otherwise a node that has no
+# pin yet pins the root it already trusts. An existing pin is never changed here, so a self-update
+# the control plane sends cannot move it.
+pin="$ETC/root.pin"
+if (( ${#ROOT_PINS[@]} )); then
+  printf '%s\n' "# the root this node accepts a trust bundle under (written at enrollment)" "${ROOT_PINS[@]}" > "$tmp/root.pin"
+  install -o root -g root -m 0644 "$tmp/root.pin" "$pin"
+  echo "[agent] pinned the CA's root (${#ROOT_PINS[@]} key)"
+elif [[ ! -e "$pin" && -s "$cert_dir/root_ca.crt" ]]; then
+  if "$LIB/ca-agent" pin "$cert_dir/root_ca.crt" > "$tmp/root.pin.body" 2>/dev/null; then
+    { echo "# the root this node trusted when the pin was introduced (written by the agent installer)"; cat "$tmp/root.pin.body"; } > "$tmp/root.pin"
+    install -o root -g root -m 0644 "$tmp/root.pin" "$pin"
+    echo "[agent] pinned the root already on this node: $(grep -c '^sha256:' "$pin") key(s), see $pin"
+  else
+    echo "[agent] no root to pin in $cert_dir/root_ca.crt yet; 'ca trust push' or the next renewal sends one" >&2
+  fi
+fi
+
 # ── 3. state ──
 install -d -o "$CERT_USER" -g "$(id -gn "$CERT_USER")" -m 0700 "$STATE"
 
@@ -120,6 +147,10 @@ if ! grep -q '^OK$' <<< "$out"; then
 fi
 sudo -u "$CERT_USER" sudo -n -l "$LIB/ca-agent-priv" >/dev/null 2>&1 </dev/null \
   || { echo "[agent] sudo rule for the root helper is not effective" >&2; exit 1; }
+if [[ -e "$pin" ]] && ! grep -q '^AGENT|root_pin|sha256:' <<< "$out"; then
+  echo "[agent] the agent does not accept $pin (it would refuse every trust push); access left unchanged" >&2
+  exit 1
+fi
 
 if [[ "$SELF_UPDATE" == true ]]; then
   echo "[agent] updated to $version"

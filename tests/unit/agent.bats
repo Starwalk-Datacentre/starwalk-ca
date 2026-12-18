@@ -63,6 +63,98 @@ issue() {
   run agent "1 shell"; [[ "$output" == *"unknown verb"* ]]
 }
 
+# ── the root pin: a node that has one takes only a trust bundle that chains to it ──
+
+# pki_for_pin: the throwaway CA of setup is the pinned root; also an intermediate under it, an
+# unrelated root, a new root cross signed by the pinned one, and an intermediate under the new root
+pki_for_pin() {
+  local d="$BATS_TEST_TMPDIR/pin"; mkdir -p "$d"
+  mkca() { # <name> <cn> [<issuer cert> <issuer key>]
+    openssl ecparam -name prime256v1 -genkey -noout -out "$d/$1.key" 2>/dev/null
+    printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n' > "$d/ext"
+    if [ -z "${3:-}" ]; then
+      openssl req -x509 -new -key "$d/$1.key" -subj "/CN=$2" -days 2 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign -out "$d/$1.crt" 2>/dev/null
+    else
+      openssl req -new -key "$d/$1.key" -subj "/CN=$2" -out "$d/$1.csr" 2>/dev/null
+      openssl x509 -req -in "$d/$1.csr" -CA "$3" -CAkey "$4" -CAcreateserial -days 2 -extfile "$d/ext" -out "$d/$1.crt" 2>/dev/null
+    fi
+  }
+  ROOT="$CAD/ca.crt"
+  mkca inter "Test Intermediate" "$ROOT" "$CAD/ca.key"
+  mkca other "Other Root"
+  mkca newroot "New Root" "$ROOT" "$CAD/ca.key"          # the new root's key, signed by the pinned root: a cross certificate
+  mkca newinter "New Intermediate" "$d/newroot.crt" "$d/newroot.key"
+  mkca newself "New Root"                                  # the new root as a self-signed root of its own
+  PD="$d"
+}
+pin_root() { agent pin "$CAD/ca.crt" | grep '^sha256:' > "$R/etc/ca-agent/root.pin"; }
+trust_with() { cat "$@" | agent "1 trust"; }
+
+@test "ca-agent pin prints a line for each self-signed root, the hash of its key as openssl gives it" {
+  pki_for_pin
+  run agent pin "$ROOT"
+  [ "$status" -eq 0 ]
+  want="sha256:$(openssl x509 -in "$ROOT" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"
+  [[ "$output" == "$want  # CN=Test CA" ]]
+  # an intermediate is not a root: no line, and no success
+  run agent pin "$PD/inter.crt"; [ "$status" -eq 1 ]; [ -z "$(agent pin "$PD/inter.crt" 2>/dev/null)" ]
+  # a bundle with a root and an intermediate gives the root only
+  cat "$PD/inter.crt" "$ROOT" > "$PD/bundle.pem"
+  [ "$(agent pin "$PD/bundle.pem" | wc -l)" -eq 1 ]
+  run agent pin "$BATS_TEST_TMPDIR/nonexistent"; [ "$status" -eq 1 ]
+}
+
+@test "a node that pins a root takes a bundle under it and refuses anything else, staging nothing" {
+  pki_for_pin; pin_root
+  # the root itself, and the root with an intermediate under it
+  run trust_with "$ROOT"; [ "$status" -eq 0 ]; [[ "$output" == *"OK" ]]
+  run trust_with "$PD/inter.crt" "$ROOT"; [ "$status" -eq 0 ]
+  rm -f "$R/etc/certs/root_ca.crt.tmp"
+  # a second, unrelated root next to the pinned one would be trusted by the node's services
+  run trust_with "$ROOT" "$PD/other.crt"
+  [ "$status" -eq 1 ]; [[ "$output" == *"does not chain to the pinned root"* && "$output" == *"CN=Other Root"* ]]
+  # a bundle that does not hold the pinned root at all
+  run trust_with "$PD/other.crt"
+  [ "$status" -eq 1 ]; [[ "$output" == *"does not hold the root this node pins"* && "$output" == *"root.pin"* ]]
+  # an intermediate without its root: nothing to chain to
+  run trust_with "$PD/inter.crt"; [ "$status" -eq 1 ]
+  [ ! -e "$R/etc/certs/root_ca.crt.tmp" ]
+}
+
+@test "a rotation arrives as a cross signed certificate under the pinned root, a new self-signed root does not" {
+  pki_for_pin; pin_root
+  # the new root's key signed by the old root, and an intermediate under the new root, both chain
+  run trust_with "$ROOT" "$PD/newroot.crt" "$PD/newinter.crt"; [ "$status" -eq 0 ]
+  rm -f "$R/etc/certs/root_ca.crt.tmp"
+  # the new root on its own, self-signed, is a root nobody pinned
+  run trust_with "$ROOT" "$PD/newself.crt"; [ "$status" -eq 1 ]
+  # until its pin is added to the node (root edits the file)
+  agent pin "$PD/newself.crt" | grep '^sha256:' >> "$R/etc/ca-agent/root.pin"
+  run trust_with "$ROOT" "$PD/newself.crt"; [ "$status" -eq 0 ]
+}
+
+@test "without a pin file the trust verb is as it was; a pin file it cannot use refuses everything and hello says so" {
+  pki_for_pin
+  run trust_with "$ROOT" "$PD/other.crt"; [ "$status" -eq 0 ]
+  run agent "1 hello"; [[ "$output" != *"AGENT|root_pin|"* && "$output" != *"root-pin"* ]]
+  for bad in "not a pin" ""; do
+    printf '%s\n' "$bad" > "$R/etc/ca-agent/root.pin"
+    run trust_with "$ROOT"; [ "$status" -eq 1 ]; [[ "$output" == "ERR root.pin"* ]]
+    run agent "1 hello"; [[ "$output" == *$'\nAGENT|root_pin|invalid\n'* && "$output" != *"root-pin"* ]]
+  done
+  rm "$R/etc/ca-agent/root.pin"; mkdir "$R/etc/ca-agent/root.pin"        # not a file at all
+  run trust_with "$ROOT"; [ "$status" -eq 1 ]; [[ "$output" == *"plain file"* ]]
+}
+
+@test "hello lists the pinned keys and the root-pin capability once the node has a pin" {
+  pki_for_pin; pin_root
+  run agent "1 hello"
+  pin="$(agent pin "$ROOT" | cut -d' ' -f1)"
+  [[ "$output" == *$'\nAGENT|root_pin|'"$pin"$'\n'* ]]
+  caps="$(sed -n 's/^AGENT|caps|//p' <<< "$output")"
+  [[ ",$caps," == *",root-pin,"* && "$caps" =~ ^[a-z][a-z-]*(,[a-z][a-z-]*)*$ ]]
+}
+
 @test "epoch fencing: lower epochs are refused, higher ones raise the bar" {
   run agent "5 hello";  [ "$status" -eq 0 ]
   [ "$(cat "$R/var/lib/ca-agent/epoch")" = 5 ]

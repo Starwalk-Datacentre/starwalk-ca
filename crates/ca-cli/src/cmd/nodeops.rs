@@ -451,10 +451,26 @@ fn add_steps(
         .info(&format!("Installing the node agent for {cert_user}..."));
     *stage = Stage::Pubkey;
     let b = bundle::build(&ctx.paths).map_err(|e| die(exit::FAIL, e))?;
+    // the node pins this CA's root: from now on its trust verb takes only a bundle under it
+    let pins = super::pki::root_pins(ctx);
+    if pins.is_empty() {
+        ctx.out.warn(
+            "No self-signed root in the trust bundle: the node pins the root it gets first, at its next upgrade",
+        );
+    }
+    let mut args = vec![
+        "--cert-user".to_owned(),
+        cert_user.clone(),
+        "--pubkey".to_owned(),
+        made.public_line.clone(),
+    ];
+    for pin in pins {
+        args.push("--root-pin".to_owned());
+        args.push(pin);
+    }
     let cmd = format!(
         "sudo -n bash -s -- {}",
-        ["--cert-user", &cert_user, "--pubkey", &made.public_line]
-            .iter()
+        args.iter()
             .map(|a| shell_quote(a))
             .collect::<Vec<_>>()
             .join(" ")

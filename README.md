@@ -145,7 +145,7 @@ what it can and can't do:
 ```mermaid
 flowchart TB
   subgraph can["Always allowed"]
-    c["• Ask the node for a signing request<br/>• Install a signed certificate and key in /etc/certs<br/>• Replace the trust bundle, delete a certificate's files<br/>• Test and reload the services you registered"]
+    c["• Ask the node for a signing request<br/>• Install a signed certificate and key in /etc/certs<br/>• Replace the trust bundle with one under the same root, delete a certificate's files<br/>• Test and reload the services you registered"]
   end
   subgraph opt["Off until you switch it on, on that node"]
     o["• Write config files into a service's include folder (allow_config)<br/>• Push a new agent, which then runs as root (allow_self_update)"]
@@ -180,8 +180,9 @@ Here's what someone ends up with in a few bad situations, with the two switches 
 | The control plane is taken over, root included | Certificates and service reloads, and nothing more. No shell, no commands of their own, no files outside the certificate folder. Your node servers stay yours |
 
 Two things to keep in mind. Whoever holds the control plane holds your CA, so they can issue
-certificates for anything that trusts it, replace a node's trust bundle, or delete its certificate
-files and cause an outage. And with mutual TLS, a taken proxy's certificate still opens the app
+certificates for anything that trusts it, or delete a node's certificate files and cause an outage.
+They cannot change which root a node trusts, because each node pins the root it was enrolled with.
+And with mutual TLS, a taken proxy's certificate still opens the app
 behind it until that certificate expires.
 
 One more thing worth knowing: while you're enrolling a node, a temporary account with sudo exists
