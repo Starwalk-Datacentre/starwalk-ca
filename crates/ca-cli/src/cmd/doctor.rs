@@ -119,6 +119,7 @@ mod checks {
             NODE_HOSTKEY = "hostkey";
             NODE_OPTINS = "optins";
             NODE_REACH = "reach";
+            NODE_ROOTPIN = "rootpin";
             NODE_TEMPLATES = "templates";
             NODE_VERSION = "version";
         }
@@ -1094,6 +1095,8 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
     let opts = remote::options(&ctx.paths, ca_ssh::client::HostKeys::AcceptNew);
     let epoch = remote::epoch(&reg.doc);
     let release = crate::bundle::release(&ctx.paths).ok();
+    // the roots this CA's trust bundle holds, as a node pins them
+    let ca_pins = super::pki::root_pins(ctx);
     let seen = |n: &str, ok: bool, e: &str, skew: Option<i64>| {
         remote::node_seen(&ctx.paths, &ctx.out, n, ok, e, skew);
     };
@@ -1238,6 +1241,35 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 &format!("{n}: {} on", optins.join(" and ")),
                 "they let the control plane write service config or replace the agent here; set them to no in /etc/ca-agent/agent.conf if you do not use them",
             );
+        }
+        // the root the node pins, against this CA's
+        match get(&hello, "root_pin").map(tostring).as_deref() {
+            Some("invalid") => c.add_node(
+                &n,
+                checks::NODE_ROOTPIN,
+                "fail",
+                &format!("{n}: root.pin is there but the agent cannot rely on it, so it refuses every trust push"),
+                "on the node: /etc/ca-agent/root.pin must be root-owned, writable by no one else, one 'sha256:<64 hex>' per line; 'ca trust show --pin' prints the lines for this CA",
+            ),
+            Some(pins) => {
+                if !ca_pins.is_empty() && !pins.split(',').any(|p| ca_pins.iter().any(|q| q == p)) {
+                    c.add_node(
+                        &n,
+                        checks::NODE_ROOTPIN,
+                        "warn",
+                        &format!("{n} pins a different root than this CA, so it will refuse its trust bundle"),
+                        "if the CA was replaced on purpose, put the lines of 'ca trust show --pin' in /etc/ca-agent/root.pin on the node; otherwise find out why before anything is pushed",
+                    );
+                }
+            }
+            None if get(&hello, "caps").is_some() => c.add_node(
+                &n,
+                checks::NODE_ROOTPIN,
+                "info",
+                &format!("{n}: no root is pinned"),
+                &format!("ca node upgrade {n}, or put the lines of 'ca trust show --pin' in /etc/ca-agent/root.pin on the node"),
+            ),
+            None => {}
         }
         let abs = skew.abs();
         if abs > 300 {

@@ -53,7 +53,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "metrics" => status::metrics(ctx, p),
         "audit" => audit::audit(ctx, p),
         "pki status" => pki::pki_status(ctx),
-        "trust show" => pki::trust_show(ctx),
+        "trust show" => pki::trust_show(ctx, p),
         "trust push" => trust::push(ctx, spec, p),
         "pki use-intermediate" => pki::use_intermediate(ctx, p),
         "pki root export" => pki::root_export(ctx, spec, p),

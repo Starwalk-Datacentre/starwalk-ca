@@ -4,6 +4,8 @@
 //! directly, never through a shell. Ports of `node/agent/` (1.2.x); the
 //! protocol is docs/agent-protocol.md.
 
+pub mod pin;
+
 use std::ffi::OsStr;
 use std::io::Read as _;
 use std::os::unix::process::ExitStatusExt as _;

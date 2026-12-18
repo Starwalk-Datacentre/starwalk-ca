@@ -111,6 +111,24 @@ impl Cert {
             .join(":")
     }
 
+    /// The pin of this certificate's key: `sha256:` and the lower-case hex of the SHA-256 of its
+    /// SubjectPublicKeyInfo. It names the key, not the certificate, so a root re-issued with the
+    /// same key and new dates keeps its pin.
+    pub fn key_pin(&self) -> Option<String> {
+        use std::fmt::Write as _;
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &self.spki_der()?);
+        let mut pin = String::from("sha256:");
+        for b in d.as_ref() {
+            let _ = write!(pin, "{b:02x}");
+        }
+        Some(pin)
+    }
+
+    /// Names itself as its issuer, and its own key made the signature.
+    pub fn is_self_signed(&self) -> bool {
+        self.self_issued() && self.signed_by(self)
+    }
+
     fn extensions(&self) -> &[x509_cert::ext::Extension] {
         self.cert
             .tbs_certificate()
@@ -268,6 +286,29 @@ impl Cert {
     fn valid_at(&self, now: i64) -> bool {
         self.not_before() <= now && now <= self.not_after()
     }
+}
+
+/// The pin lines of the self-signed CA certificates among `certs`, one per key, as a node's
+/// `root.pin` holds them: `sha256:<hex>  # <subject>`. The subject is only a label for a person:
+/// printable ASCII, cut to 80 characters.
+pub fn root_pin_lines(certs: &[Cert]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut lines = Vec::new();
+    for c in certs.iter().filter(|c| c.is_ca() && c.is_self_signed()) {
+        let Some(pin) = c.key_pin() else { continue };
+        if seen.contains(&pin) {
+            continue;
+        }
+        let label: String = c
+            .subject()
+            .chars()
+            .map(|ch| if (' '..='~').contains(&ch) { ch } else { '?' })
+            .take(80)
+            .collect();
+        lines.push(format!("{pin}  # {label}"));
+        seen.push(pin);
+    }
+    lines
 }
 
 /// `openssl verify -CAfile <bundle> <cert>`: a path from `cert` through CA

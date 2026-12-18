@@ -26,6 +26,7 @@ keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
 |---|---|
 | `/usr/local/lib/ca-agent/` | `ca-agent`, `ca-agent-priv`, `activate.sh`, `VERSION`, shipped `templates/services/*.conf` (root-owned) |
 | `/etc/ca-agent/agent.conf` | `cert_dir = /etc/certs`, `allow_self_update = no`, `allow_config = no` |
+| `/etc/ca-agent/root.pin` | The root key or keys this node accepts a trust bundle under (root-owned; see "The root pin") |
 | `/etc/ca-agent/services/<service>.conf` | Optional local service templates; they win over the shipped ones |
 | `/var/lib/ca-agent/epoch` | The highest control plane epoch this node has seen |
 | `/var/lib/ca-agent/staging/` | Keys between `csr` and `stage` (mode 700) |
@@ -60,10 +61,10 @@ Line-oriented, `|`-separated fields, then a terminator:
 
 | Verb | stdin | Reply | What it does |
 |---|---|---|---|
-| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
+| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|root_pin\|sha256:…` (when the node has a pin), `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
 | `csr <id> <key-type> <cn>` | | the CSR (PEM), `OK` | Generates a new private key **in staging, on the node**, and prints a CSR for it. Key types: `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` |
 | `stage <id>` | the signed cert (+ chain) | `STAGED\|<id>\|<serial>`, `OK` | Checks that the cert matches the staged key **and** chains to the node's trust bundle, then stages `<id>.crt.tmp` / `<id>.key.tmp` in the cert dir |
-| `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp` |
+| `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp`. On a node with a root pin, only a bundle that chains to the pinned root (see "The root pin") |
 | `activate <svc> <tpl> [<id>…]` | | `STEP\|<step>\|ok\|skip\|fail\|<detail>` lines, `RESULT\|ok\|-` or `RESULT\|fail\|<step>` | Installs the staged files (modes from the template), then validate → reload → health. Any failure restores the previous files and reloads again. With no ids, only a staged trust bundle goes live |
 | `rollback <svc> <tpl> <id>…` | | as `activate` | Puts the `.prev` set back and reloads |
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
@@ -88,6 +89,48 @@ surprising an old control plane.
 verb on in `agent.conf` (`allow_config`, `allow_self_update`, both `no` by default). `ca doctor`
 lists the nodes where either is on, so the posture of a fleet is one command. An agent older than
 the `caps` line does not report `config`, so `ca node upgrade` it to see the whole picture.
+
+## The root pin
+
+`/etc/ca-agent/root.pin` names the root key or keys this node accepts a trust bundle under. It is
+root-owned text, one pin per line: `sha256:` and 64 hex digits, the SHA-256 of the root's public
+key, and `#` starts a comment. You can check a pin by hand:
+
+```sh
+openssl x509 -in /etc/certs/root_ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256
+```
+
+Without a pin, the node takes any CA bundle, so a control plane that has been taken over could
+send a root of its own, and the node's services would trust what that root signs for as long as
+the node lives. With a pin, `trust` takes a bundle only if it holds a self-signed root with a
+pinned key and every other certificate in it is signed by that root, directly or through other
+certificates of the bundle. A bundle that adds a second, unrelated root is refused. A refused
+bundle changes nothing: the node keeps the trust it has.
+
+**Where the pin comes from.** The installer writes it, never the control plane's requests.
+`ca node add` passes the CA's root, so a new node is pinned when it is enrolled, with nothing to
+trust on first use. A node that has an agent but no pin pins the root already in `root_ca.crt`
+the first time an agent with this feature is installed on it (`ca node upgrade`, or `sudo bash
+agent.sh` from `ca node bundle`). That pins whatever the node trusted at that moment, so a node
+that was handed a hostile root before cannot be detected this way. An upgrade never changes a pin
+that is there. Enrolling the node again with `ca node add` replaces it, because a person has just
+let that CA in.
+
+**A pin the agent cannot use.** If the file is there but a line is not a pin, it holds no pin, is
+not a plain file, is not owned by root, or can be written by anyone else, `trust` is refused until
+it is fixed, and `hello` says `AGENT|root_pin|invalid`. Waving the bundle through would turn the
+pin off.
+
+**Intermediates, and a new root.** A new intermediate under the pinned root chains, so rotating
+the intermediate needs nothing on the nodes. A new root arrives as a certificate for its key
+signed by the pinned root (a cross certificate): a bundle with the old root, that certificate and
+the new intermediate is accepted. A new self-signed root is not, until its pin is on the node.
+
+**Replacing the pin.** After the CA was rebuilt on purpose with a new root, `ca doctor` warns that
+the nodes pin a different root, and a trust push is refused. On the control plane,
+`ca trust show --pin` prints the lines; on each node, as root, put them in
+`/etc/ca-agent/root.pin`, then run `ca trust push`. There is deliberately no request that does
+this: anything the control plane can ask for, a taken control plane can ask for.
 
 ## What runs as root
 

@@ -113,7 +113,8 @@ the agent on each node accepts. With `allow_config` and `allow_self_update` off,
 default and which nothing in `ca` turns on, that key can do only what the agent's verbs allow:
 
 - ask a node for a signing request, and install a certificate that matches its key;
-- replace the node's trust bundle, and remove a certificate's files;
+- replace the node's trust bundle with another one under the same root, and remove a certificate's
+  files;
 - test and reload the services registered on that node, using commands that come from
   root-owned files on the node.
 
@@ -122,13 +123,19 @@ folder, or read a private key. The nodes remain under their owners' control.
 
 What it can do is abuse the trust the CA stands for. Anyone who holds the signing keys can issue
 a certificate for any name that your CA is trusted for, so a client that trusts the CA can be
-pointed at an impostor. They can also swap a trust bundle or delete certificate files, which
-takes services down until you restore them. Switch on `allow_config` or `allow_self_update` on a
+pointed at an impostor. They can also delete certificate files, which takes services down until
+you restore them. They cannot change which root a node trusts: each node pins the root it was
+enrolled with (`/etc/ca-agent/root.pin`), and its agent takes a trust bundle only if every
+certificate in it chains to that root. A node whose agent predates the pin, or that has not been
+upgraded, still takes any bundle; `ca doctor` lists those nodes. Switch on `allow_config` or `allow_self_update` on a
 node and the picture changes for that node: the first lets the control plane write config files
 into a service's include folder, the second lets it run a new agent as root.
 
 The remedy is the one in "Short-lived certificates instead of revocation" below: rebuild the
-control plane, create a new intermediate, push the new trust bundle, and renew everything.
+control plane, create a new intermediate, push the new trust bundle, and renew everything. A new
+intermediate under the same root needs nothing on the nodes. If the root key itself was on that
+host, you need a new root, and each node needs its pin replaced by hand, as the
+[agent protocol](agent-protocol.md#the-root-pin) describes.
 
 ### What an attacker gets
 
@@ -138,7 +145,7 @@ control plane, create a new intermediate, push the new trust bundle, and renew e
 | A service on a node is taken over | Usually not its private key (only `cert` and root can read it). PostgreSQL owns its own key |
 | A node is taken over, root included | That node's keys and certificates until they expire. No way back to the control plane or to other nodes |
 | A certificate or key leaks | It stops working when it expires: 7 days by default, 24 hours for `mtls-short` |
-| The control plane is taken over, root included | Certificates and service reloads. No shell, no commands of their own, no files outside the certificate folder. They can still issue certificates and replace trust bundles |
+| The control plane is taken over, root included | Certificates and service reloads. No shell, no commands of their own, no files outside the certificate folder. They can still issue certificates. They cannot change which root a node trusts once it pins one |
 
 ### Primary → standby
 
