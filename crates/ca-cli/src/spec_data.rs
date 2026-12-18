@@ -854,12 +854,14 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "trust show",
-        desc: "List the certificates in the trust bundle that nodes verify against.",
+        desc: "List the certificates in the trust bundle that nodes verify against, or with --pin the lines a node's root.pin holds for this CA.",
         globals: "json",
         args: &[],
         opts: &[
+            OptSpec { flag: "--pin", kind: Kind::Bool, required: false, var: "PIN", help: "Print the root pin lines (sha256 of each root's key) for /etc/ca-agent/root.pin on a node", default: "false" },
         ],
         examples: &[
+            "ca trust show --pin",
         ],
     },
     CommandSpec {
@@ -939,7 +941,7 @@ pub(crate) static NOUN_USAGE: &[(&str, &str)] = &[
     ("route", "\nUsage:\n  ca route add <name> --domain <domain> --outreach <node>... --app <node[:ip]>... [--app-port <port>]\n                      [--app-cert-name <name>] [--service <svc>] [--profile <p>] [--group <g>]\n  ca route member add <name> --outreach <node> | --app <node[:ip]>\n  ca route member rm <name> --outreach <node> | --app <node>\n  ca route rm <name>\n  ca route ls\n  ca route show <name>\n  ca route check [<name>]\n  ca route snippet <name> [--role outreach|app] [--node <node>]\n\nRun 'ca route <verb> --help' for flags.\n\n"),
     ("service", "\nUsage:\n  ca service add <service> --node <node> [--template <t>] [--reload <command>]\n  ca service set <service> --node <node> [--template <t>] [--reload <command> | --clear-reload]\n  ca service rm  <service> --node <node>\n  ca service ls  [--node <node>]\n\nTemplates: {tpl:services}   (details: ca template show services <t>)\nRun 'ca service <verb> --help' for flags.\n\n"),
     ("template", "\nUsage:\n  ca template ls\n  ca template show services <name>     how a service is validated / reloaded\n  ca template show profiles <name>     lifetime, renewal window, key type\n  ca template show snippets <svc>/<role>   e.g. nginx/app\n\nOverrides: {template_dir}/<kind>/<name> (same file name as the shipped one)\n\n"),
-    ("trust", "\nUsage:\n  ca trust show                          Certificates in the trust bundle\n  ca trust push [--node <n> | --all]     Push the bundle to agent nodes and reload their services\n\nRun 'ca trust <verb> --help' for flags.\n\n"),
+    ("trust", "\nUsage:\n  ca trust show [--pin]                   Certificates in the trust bundle (--pin: the root pin lines for nodes)\n  ca trust push [--node <n> | --all]     Push the bundle to agent nodes and reload their services\n\nRun 'ca trust <verb> --help' for flags.\n\n"),
 ];
 
 /// `ca`, `ca help`: the overview. `{version}` is replaced at run time.

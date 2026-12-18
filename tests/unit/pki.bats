@@ -73,3 +73,18 @@ setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
   touch "$FAKE/down.10.0.0.1"
   run "$CA" trust push --node outreach-01;     [ "$status" -eq 2 ]
 }
+
+@test "trust show --pin prints the lines a node's root.pin holds: the hash of each root's key, as openssl gives it" {
+  make_pki
+  want="sha256:$(openssl x509 -in "$PKI/root.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"
+  run --separate-stderr "$CA" trust show --pin
+  [ "$status" -eq 0 ]; [ "$output" = "$want  # CN=Test Root" ]
+  run --separate-stderr "$CA" trust show --pin --json
+  [ "$(jq -c .pins <<< "$output")" = "[\"$want\"]" ]
+  # a bundle of an intermediate and the root pins the root only
+  cat "$PKI/int.crt" "$PKI/root.crt" > "$PKI/chain.pem"; echo "CA_CHAIN=\"$PKI/chain.pem\"" >> "$CA_HOME/config/ca.conf"
+  run --separate-stderr "$CA" trust show --pin; [ "$output" = "$want  # CN=Test Root" ]
+  # no root in the bundle: nothing to pin, and it says so
+  cp "$PKI/int.crt" "$PKI/chain.pem"
+  run "$CA" trust show --pin; [ "$status" -eq 3 ]; [[ "$output" == *"No self-signed CA certificate"* ]]
+}

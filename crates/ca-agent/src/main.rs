@@ -10,7 +10,8 @@
 //! csr <id> <key-type> <cn>        new private key in staging (it never leaves the node); prints the CSR
 //! stage <id>                      stdin: signed cert (+chain); checked against the staged key and
 //!                                 the trust bundle, then staged as <id>.crt.tmp/.key.tmp
-//! trust                           stdin: CA bundle, staged as root_ca.crt.tmp
+//! trust                           stdin: CA bundle, staged as root_ca.crt.tmp (under the root pin, if the
+//!                                 node has one: every certificate must chain to the pinned root)
 //! activate <svc> <tpl> [<id>...]  install staged files, validate, reload, health; rollback on failure
 //!                                 (without ids: only the staged trust bundle goes live)
 //! rollback <svc> <tpl> <id>...    put the previous (.prev) files back and reload
@@ -43,8 +44,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use ca_agent::{
-    Layout, Request, check_trust, conf_get, dec_cmp, is_file, stage_cert, stage_chains,
-    valid_config_name, valid_id, valid_name,
+    Layout, Request, certs_of, check_trust, conf_get, dec_cmp, is_file, pin, stage_cert,
+    stage_chains, valid_config_name, valid_id, valid_name,
 };
 use ca_core::exit;
 use ca_pki::keys::{KeyType, PrivateKey};
@@ -88,6 +89,11 @@ fn main() -> ExitCode {
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
         return ExitCode::from(bootstrap::main(argv.get(1..).unwrap_or_default()));
     }
+    // `ca-agent pin <file>` prints the pin lines of the roots in a trust file; the installer, run by
+    // root, writes them to root.pin. It reads one file and changes nothing.
+    if !over_ssh && argv.first().is_some_and(|a| a == "pin") {
+        return pin_lines(argv.get(1).map(String::as_str));
+    }
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let lay = Layout::from_env("SSH_CONNECTION");
     let code = match run(&lay) {
@@ -98,6 +104,27 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code)
+}
+
+/// `ca-agent pin <file>`: one `sha256:<hex>  # <subject>` line for each self-signed CA certificate in
+/// the file. Exit 1, and nothing on stdout, when the file has none.
+fn pin_lines(file: Option<&str>) -> ExitCode {
+    let Some(file) = file else {
+        let _ = writeln!(std::io::stderr(), "usage: ca-agent pin <trust file>");
+        return ExitCode::from(64);
+    };
+    let text = std::fs::read(file)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let lines = ca_pki::x509::root_pin_lines(&certs_of(&text));
+    if lines.is_empty() {
+        let _ = writeln!(std::io::stderr(), "no self-signed CA certificate in {file}");
+        return ExitCode::from(1);
+    }
+    for l in lines {
+        say(&l);
+    }
+    ExitCode::SUCCESS
 }
 
 /// The request: `SSH_ORIGINAL_COMMAND`, or the arguments when run by hand
@@ -275,7 +302,18 @@ fn hello(lay: &Layout, seen: &str) -> Reply {
         "no"
     };
     say(&format!("AGENT|config|{config}"));
-    say(&format!("AGENT|caps|{}", CAPS.join(",")));
+    // the pin: its keys when the node has one it can rely on, `invalid` when a file is there that it
+    // cannot (so `trust` is refused until root fixes it), and no line without a pin file
+    let mut caps: Vec<&str> = CAPS.to_vec();
+    match pin::load(lay) {
+        pin::State::Pins(pins) => {
+            say(&format!("AGENT|root_pin|{}", pins.join(",")));
+            caps.push("root-pin");
+        }
+        pin::State::Bad(_) => say("AGENT|root_pin|invalid"),
+        pin::State::Absent => {}
+    }
+    say(&format!("AGENT|caps|{}", caps.join(",")));
     say("OK");
     Ok(exit::OK)
 }
@@ -412,6 +450,21 @@ fn trust(lay: &Layout) -> Reply {
     };
     if let Err(msg) = check_trust(&input) {
         return err(msg, 1);
+    }
+    // a node with a root pin takes only a bundle that chains to it; a pin file it cannot rely on
+    // refuses everything, since waving the bundle through would turn the pin off
+    match pin::load(lay) {
+        pin::State::Absent => {}
+        pin::State::Bad(msg) => {
+            log(&format!("trust refused: {msg}"));
+            return err(msg, 1);
+        }
+        pin::State::Pins(pins) => {
+            if let Err(msg) = pin::check(&pins, &certs_of(&String::from_utf8_lossy(&input))) {
+                log(&format!("trust refused: {msg}"));
+                return err(msg, 1);
+            }
+        }
     }
     let cert_dir = lay.cert_dir();
     if put(&cert_dir.join("root_ca.crt.tmp"), &input, 0o644).is_err() {
