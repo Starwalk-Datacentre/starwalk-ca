@@ -8,9 +8,11 @@
 //! - `keys`: private keys in every format 1.2.x wrote, the 2.0 format, generation
 //! - `csr`: verifying certificate requests from nodes
 //! - `issue`: certificates with the layout step gives them
+//! - `crl`: revocation lists, made and read
 //! - `x509`: reading certificates as `openssl x509` describes them
 
 pub mod backup;
+pub mod crl;
 pub mod csr;
 pub mod der;
 pub mod issue;

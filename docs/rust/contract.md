@@ -118,7 +118,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 |---|---|
 | `Tools` | `binary` |
 | `Config` | `conf`, `conf_mode`, `data_dir`, `layout` |
-| `PKI` | `root_cert`, `intermediate_cert`, `trust`, `signing`, `signing_key`, `root_key`, `passphrase` |
+| `PKI` | `root_cert`, `intermediate_cert`, `trust`, `signing`, `signing_key`, `root_key`, `passphrase`, `crl` |
 | `Registry` | `registry`, `schema`, `refs` |
 | `State` | `state`, `last_run`, `tick` |
 | `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |

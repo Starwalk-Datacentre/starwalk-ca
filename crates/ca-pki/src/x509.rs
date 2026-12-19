@@ -223,11 +223,22 @@ impl Cert {
     /// Is this certificate's signature made by `issuer`'s key (and is `issuer`
     /// named as its issuer)?
     pub fn signed_by(&self, issuer: &Cert) -> bool {
-        use x509_cert::der::Encode;
         if self.cert.tbs_certificate().issuer() != issuer.cert.tbs_certificate().subject() {
             return false;
         }
-        let Ok(spki) = issuer
+        issuer.verifies_signed(&self.der)
+    }
+
+    /// The subject name, as the issuer name of what this certificate signs must read.
+    pub(crate) fn subject_name(&self) -> &Name {
+        self.cert.tbs_certificate().subject()
+    }
+
+    /// Is `signed_der` (a certificate or a CRL: the same three part SEQUENCE of what was signed,
+    /// the algorithm and the signature) signed with this certificate's key?
+    pub(crate) fn verifies_signed(&self, signed_der: &[u8]) -> bool {
+        use x509_cert::der::Encode;
+        let Ok(spki) = self
             .cert
             .tbs_certificate()
             .subject_public_key_info()
@@ -238,7 +249,7 @@ impl Cert {
         let Ok((kt, _, key_bits)) = crate::csr::public_key(&spki) else {
             return false;
         };
-        let Some((tbs, oid, sig)) = signed_parts(&self.der) else {
+        let Some((tbs, oid, sig)) = signed_parts(signed_der) else {
             return false;
         };
         let Some(alg) = crate::csr::verifier(&oid, kt) else {
@@ -325,7 +336,7 @@ pub fn verify_chain_with(
     Err("certificate chain too long")
 }
 
-fn secs(d: std::time::Duration) -> i64 {
+pub(crate) fn secs(d: std::time::Duration) -> i64 {
     i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
 }
 
