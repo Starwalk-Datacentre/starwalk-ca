@@ -32,6 +32,7 @@ keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
 | `/var/lib/ca-agent/staging/` | Keys between `csr` and `stage` (mode 700) |
 | `/etc/certs/` | Live certs: `<id>.crt`, `<id>.key` (or `<id>.pem`), `root_ca.crt`, `.prev` copies of the last set |
 | `/etc/sudoers.d/ca-agent` | `cert ALL=(root) NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv`, nothing else |
+| `~cert/`, `~cert/.ssh/`, `~cert/.ssh/authorized_keys` | The control plane's key, with `command="/usr/local/lib/ca-agent/ca-agent",restrict`. Owned by root (modes 0755, 0755, 0644), so code running as the cert user cannot add a key of its own. sshd reads them as the cert user, so they stay readable and enterable |
 
 ## Requests
 
@@ -61,7 +62,7 @@ Line-oriented, `|`-separated fields, then a terminator:
 
 | Verb | stdin | Reply | What it does |
 |---|---|---|---|
-| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|root_pin\|sha256:…` (when the node has a pin), `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
+| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|root_pin\|sha256:…` (when the node has a pin), `AGENT\|ssh_files\|root/user`, `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
 | `csr <id> <key-type> <cn>` | | the CSR (PEM), `OK` | Generates a new private key **in staging, on the node**, and prints a CSR for it. Key types: `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` |
 | `stage <id>` | the signed cert (+ chain) | `STAGED\|<id>\|<serial>`, `OK` | Checks that the cert matches the staged key **and** chains to the node's trust bundle, then stages `<id>.crt.tmp` / `<id>.key.tmp` in the cert dir |
 | `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp`. On a node with a root pin, only a bundle that chains to the pinned root (see "The root pin") |
@@ -164,6 +165,18 @@ reload the services you registered, and nothing else, on the nodes.
    pin covers both). It then generates the node's ed25519 key on the control plane, installs
    the agent and the forced-command key, and closes the window.
 3. From then on only the agent is reachable with that key.
+
+**The cert user's ssh files.** The agent installer makes the cert user's home, `~/.ssh` and
+`authorized_keys` owned by root (`hello` says `AGENT|ssh_files|root`), the first time it runs on
+a node and at every upgrade. Without that, code running as the cert user (through a bug in the
+agent, say) could add a key with no forced command and keep a shell on the node after the bug is
+fixed. sshd reads the file as the cert user and refuses files others can write, so the installer
+sets modes 0755, 0755 and 0644, then checks, as the cert user, that it can still enter the home
+and read the file. If that check, or the change itself, fails, the old owners and modes are put
+back and the installer says so: a lockout would need a visit to the console. Only an account the
+installer made is touched: if the home holds anything beyond what `useradd` puts there, or
+`~/.ssh` holds anything but `authorized_keys`, the files stay as they are and `ca doctor` notes it.
+Running the node installer again on such a node is fine: it leaves the root-owned files alone.
 
 **Versions.** The agent's version is its own (`node/AGENT_VERSION`), followed by a hash of
 everything in the bundle, e.g. `1.1.0+3fa2c1d9`. A node is "outdated" only when that
