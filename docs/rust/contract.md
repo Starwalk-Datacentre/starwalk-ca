@@ -123,7 +123,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 | `Registry` | `registry`, `schema`, `refs` |
 | `State` | `state`, `last_run`, `tick` |
 | `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |
-| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins`, `<node>.rootpin` |
+| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins`, `<node>.rootpin`, `<node>.sshfiles` |
 | `Scheduling` | `timer`, `service`, `credential`, `cron` |
 | `HA` | `role`, `standby`, `sync`, `heartbeat`, `failover`, `data` |
 | `Host` | `time`, `disk`, `writable` |

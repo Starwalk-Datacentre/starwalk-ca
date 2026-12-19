@@ -112,6 +112,14 @@ with `sudo ca node upgrade --all`, or by hand with `ca node bundle` where self-u
 else changes, unless you rebuild the CA with a new root: then each node needs its pin replaced
 ([agent protocol](agent-protocol.md#the-root-pin)).
 
+## The cert user's ssh files
+
+The same agent upgrade makes the cert user's home, `~/.ssh` and `authorized_keys` owned by root
+(modes 0755, 0755, 0644), so code running as that user cannot add a key of its own. The installer
+checks that sshd can still read them and puts the old owners back if not. An account that holds
+other files is left alone, and `ca doctor` notes the nodes where the files are still the cert
+user's. See "Enrollment" in the [agent protocol](agent-protocol.md#enrollment).
+
 ## From a 0.3–0.9 install
 
 Upgrade in place; nothing else is needed:
