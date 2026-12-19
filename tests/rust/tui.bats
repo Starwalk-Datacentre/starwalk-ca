@@ -341,10 +341,10 @@ snap() {
 # ── the views ──
 
 @test "route config, doctor and audit open in the pager" {
-  tui "m|down|down|down|enter|enter|down|down|enter|dump|enter|up|enter|up|enter|down|down|down|down|down|down|enter|dump|enter|up|up|up|enter|dump|enter|up|enter"
+  tui "m|down|down|down|enter|enter|down|down|enter|dump|enter|up|enter|up|enter|down|down|down|down|down|down|enter|end|dump|enter|up|up|up|enter|dump|enter|up|enter"
   [ "$status" -eq 0 ]
   [[ "$output" == *"web.test"* ]]       # the route's snippet
-  [[ "$output" == *"warning(s)"* ]]     # doctor's summary
+  [[ "$output" == *"warning(s)"* ]]     # doctor's summary: the last line, so the pager is scrolled to the end
   [[ "$output" == *"route add"* ]]      # the audit log
 }
 
