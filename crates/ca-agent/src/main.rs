@@ -313,6 +313,15 @@ fn hello(lay: &Layout, seen: &str) -> Reply {
         pin::State::Bad(_) => say("AGENT|root_pin|invalid"),
         pin::State::Absent => {}
     }
+    // who controls the files sshd reads for this account: `root` once the installer sealed them
+    let home = if lay.is_test() {
+        Some(PathBuf::from(format!("{}/home/cert", lay.root))).filter(|h| h.is_dir())
+    } else {
+        ca_agent::home_of(rustix::process::geteuid().as_raw())
+    };
+    if let Some(home) = home {
+        say(&format!("AGENT|ssh_files|{}", ca_agent::ssh_files(&home)));
+    }
     say(&format!("AGENT|caps|{}", caps.join(",")));
     say("OK");
     Ok(exit::OK)

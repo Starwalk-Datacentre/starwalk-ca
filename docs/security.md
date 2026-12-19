@@ -57,6 +57,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   sudo rule is a root helper with fixed verbs, and the validate/reload commands come from
   root-owned templates *on the node*. A compromised control plane can issue certs and
   reload registered services; it cannot run arbitrary commands on nodes.
+- **The way in is root's.** The cert user's home, `~/.ssh` and `authorized_keys` belong to root,
+  so code running as the cert user (a bug in the agent, say) cannot add a key with no forced
+  command and keep a shell on the node. The installer checks that sshd can still read them and
+  puts the old owners back if it cannot.
 - **Keys never travel.** The node generates each private key and sends a CSR. The agent
   accepts a certificate only if it matches the staged key and chains to the node's trust
   bundle.

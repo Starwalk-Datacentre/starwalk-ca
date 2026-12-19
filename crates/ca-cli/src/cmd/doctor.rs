@@ -120,6 +120,7 @@ mod checks {
             NODE_OPTINS = "optins";
             NODE_REACH = "reach";
             NODE_ROOTPIN = "rootpin";
+            NODE_SSHFILES = "sshfiles";
             NODE_TEMPLATES = "templates";
             NODE_VERSION = "version";
         }
@@ -1270,6 +1271,16 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 &format!("ca node upgrade {n}, or put the lines of 'ca trust show --pin' in /etc/ca-agent/root.pin on the node"),
             ),
             None => {}
+        }
+        // who controls the files sshd reads to let this CA in: root, once the agent installer sealed them
+        if get(&hello, "ssh_files").map(tostring).as_deref() == Some("user") {
+            c.add_node(
+                &n,
+                checks::NODE_SSHFILES,
+                "info",
+                &format!("{n}: the cert user can change its own ssh files, so code running as it could add a key"),
+                &format!("ca node upgrade {n} makes them root's, unless the account holds files the installer did not make"),
+            );
         }
         let abs = skew.abs();
         if abs > 300 {

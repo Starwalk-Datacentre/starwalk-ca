@@ -366,3 +366,17 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   run "$CA" renew --all; [ "$status" -ne 0 ]; [[ "$output" == *"does not hold the root this node pins"* ]]
   [ "$(cat "$FAKE/nodes/10.0.0.1/etc/certs/root_ca.crt")" = "$before" ]
 }
+
+@test "doctor notes the nodes where the cert user can change its own ssh files, and nothing where it cannot" {
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.sshfiles")" = absent ]                           # no home for it on this node: nothing to say
+  h="$FAKE/nodes/10.0.0.1/home/cert"; mkdir -p "$h/.ssh"; echo 'ssh-ed25519 AAAA' > "$h/.ssh/authorized_keys"
+  chmod 0755 "$h" "$h/.ssh"; chmod 0664 "$h/.ssh/authorized_keys"
+  out="$(doctor || true)"
+  [ "$(check "outreach-01.sshfiles")" = info ]; [ "$(check "app-01.sshfiles")" = absent ]
+  [[ "$(jq -r '.checks[] | select(.id == "outreach-01.sshfiles") | .hint' <<< "$out")" == *"ca node upgrade outreach-01"* ]]
+  if [ "$(id -u)" -eq 0 ]; then
+    chmod 0644 "$h/.ssh/authorized_keys"
+    out="$(doctor || true)"; [ "$(check "outreach-01.sshfiles")" = absent ]
+  fi
+}

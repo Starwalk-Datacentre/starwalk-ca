@@ -347,12 +347,17 @@ fi
 sudo setfacl -R  -m  u:$CERT_USER:rwx "$CERTS_DIR"
 sudo setfacl -R  -d -m u:$CERT_USER:rwx "$CERTS_DIR"
 
-sudo -u "$CERT_USER" bash -c '
-  mkdir -p ~/.ssh
-  chmod 700 ~/.ssh
-  touch ~/.ssh/authorized_keys
-  chmod 600 ~/.ssh/authorized_keys
-'
+# (a node enrolled before has these files root-owned, the way the agent installer leaves them:
+# nothing to prepare, and this user could not change them anyway)
+_cert_home="$(getent passwd "$CERT_USER" | cut -d: -f6)"
+if [[ "$(stat -c %u "$_cert_home/.ssh/authorized_keys" 2>/dev/null || echo x)" != 0 ]]; then
+  sudo -u "$CERT_USER" bash -c '
+    mkdir -p ~/.ssh
+    chmod 700 ~/.ssh
+    touch ~/.ssh/authorized_keys
+    chmod 600 ~/.ssh/authorized_keys
+  '
+fi
 stepdone "$CERTS_DIR, $_user_note"
 
 # No sudo rules for the cert user here: 'ca node add' installs the node agent

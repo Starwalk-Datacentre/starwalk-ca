@@ -155,6 +155,17 @@ trust_with() { cat "$@" | agent "1 trust"; }
   [[ ",$caps," == *",root-pin,"* && "$caps" =~ ^[a-z][a-z-]*(,[a-z][a-z-]*)*$ ]]
 }
 
+@test "hello says who controls the files sshd reads for the cert user, when the node has a home for it" {
+  run agent "1 hello"; [[ "$output" != *"AGENT|ssh_files|"* ]]
+  h="$R/home/cert"; mkdir -p "$h/.ssh"; echo 'ssh-ed25519 AAAA' > "$h/.ssh/authorized_keys"
+  chmod 0755 "$h" "$h/.ssh"; chmod 0664 "$h/.ssh/authorized_keys"          # others can write it: never sealed
+  run agent "1 hello"; [[ "$output" == *$'\nAGENT|ssh_files|user\n'* ]]
+  if [ "$(id -u)" -eq 0 ]; then                                            # root's own files, nobody else can write them
+    chmod 0644 "$h/.ssh/authorized_keys"
+    run agent "1 hello"; [[ "$output" == *$'\nAGENT|ssh_files|root\n'* ]]
+  fi
+}
+
 @test "epoch fencing: lower epochs are refused, higher ones raise the bar" {
   run agent "5 hello";  [ "$status" -eq 0 ]
   [ "$(cat "$R/var/lib/ca-agent/epoch")" = 5 ]

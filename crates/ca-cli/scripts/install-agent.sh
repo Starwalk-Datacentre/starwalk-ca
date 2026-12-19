@@ -18,6 +18,7 @@
 #   4. /etc/sudoers.d/ca-agent     the cert user may sudo the root helper, nothing else
 #   5. self-test as the cert user
 #   6. authorized_keys             the control plane key becomes command="ca-agent",restrict
+#      ssh files                   the cert user's home, ~/.ssh and authorized_keys become root-owned
 #   7. --retire-legacy             removes the broad sudo rules of the pre-agent installer
 set -euo pipefail
 umask 022
@@ -46,6 +47,55 @@ for c in sudo visudo install base64 tar; do
 done
 
 LIB=/usr/local/lib/ca-agent ETC=/etc/ca-agent STATE=/var/lib/ca-agent
+
+# The cert user's home, ~/.ssh and authorized_keys belong to root. The control plane's key runs only
+# the agent; these files are what keep code that runs as the cert user (a bug in the agent, say)
+# from adding a key of its own with no forced command and keeping a shell on the node. sshd reads
+# them as the cert user, so it must still be able to enter the home and read the file, and it
+# refuses files others can write. Only an account made for this is touched: nothing in its home but
+# what useradd put there, nothing in ~/.ssh but authorized_keys. If anything goes wrong the old
+# owners and modes are put back, because a lockout needs a visit to the console.
+harden_ssh_files() {
+  local home ak extra f mode reason saved uid gid path
+  home="$(getent passwd "$CERT_USER" | cut -d: -f6)"
+  ak="$home/.ssh/authorized_keys"
+  [[ -n "$home" && -d "$home" && ! -L "$home" && -d "$home/.ssh" && ! -L "$home/.ssh" && -f "$ak" && ! -L "$ak" ]] || return 0
+  extra="$(find "$home" -mindepth 1 -maxdepth 1 ! -name .ssh ! -name .bashrc ! -name .profile ! -name .bash_profile ! -name .bash_logout ! -name .bash_history -print -quit)"
+  [[ -n "$extra" ]] || extra="$(find "$home/.ssh" -mindepth 1 -maxdepth 1 ! -name authorized_keys -print -quit)"
+  if [[ -n "$extra" ]]; then
+    echo "[agent] the ssh files of $CERT_USER stay as they are: $extra is not something the installer made"
+    return 0
+  fi
+  local -a paths=("$home" "$home/.ssh" "$ak")
+  for f in .bashrc .profile .bash_profile .bash_logout; do
+    [[ -f "$home/$f" && ! -L "$home/$f" ]] && paths+=("$home/$f")
+  done
+  saved="$(stat -c '%u %g %a %n' "${paths[@]}")"
+  # already root's: nothing to do
+  awk '$1 != 0 { found = 1 } END { exit !found }' <<< "$saved" || return 0
+  reason=""
+  if chown root:root "${paths[@]}" 2>/dev/null && chmod 0755 "$home" "$home/.ssh" 2>/dev/null && chmod 0644 "$ak" 2>/dev/null; then
+    for path in "$home" "$home/.ssh" "$ak"; do
+      mode="$(stat -c %a "$path")"
+      (( (8#$mode & 8#022) == 0 )) || reason="$path can be written by others"
+    done
+    if [[ -z "$reason" ]]; then
+      sudo -u "$CERT_USER" test -x "$home" && sudo -u "$CERT_USER" test -x "$home/.ssh" && sudo -u "$CERT_USER" test -r "$ak" \
+        || reason="$CERT_USER could no longer reach its authorized_keys"
+    fi
+  else
+    reason="the owners could not be changed"
+  fi
+  if [[ -n "$reason" ]]; then
+    while read -r uid gid mode path; do
+      chown "$uid:$gid" "$path" 2>/dev/null || true
+      chmod "$mode" "$path" 2>/dev/null || true
+    done <<< "$saved"
+    echo "[agent] the ssh files of $CERT_USER are left as they were: $reason"
+    return 0
+  fi
+  echo "[agent] the ssh files of $CERT_USER now belong to root"
+}
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "${tmp:?}"' EXIT
 _ca_payload | tar -xzf - -C "$tmp"
@@ -153,6 +203,7 @@ if [[ -e "$pin" ]] && ! grep -q '^AGENT|root_pin|sha256:' <<< "$out"; then
 fi
 
 if [[ "$SELF_UPDATE" == true ]]; then
+  harden_ssh_files
   echo "[agent] updated to $version"
   exit 0
 fi
@@ -183,6 +234,7 @@ fi
 install -o "$CERT_USER" -g "$(id -gn "$CERT_USER")" -m 0600 "$new" "$ak"
 rm -f -- "$new"
 echo "[agent] control plane key restricted to the agent"
+harden_ssh_files
 
 # ── 7. retire the pre-agent sudo rules ──
 if [[ "$RETIRE" == true ]]; then

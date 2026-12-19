@@ -18,7 +18,7 @@
 
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -670,10 +670,14 @@ fn run() -> Result<(), Stop> {
     let ssh = format!("{home}/.ssh");
     let ak = format!("{ssh}/authorized_keys");
     let as_cert = |prog: &str, args: &[&str]| sh(cmd(prog).args(args).uid(uid).gid(gid));
-    if !(as_cert("mkdir", &["-p", &ssh])
-        && as_cert("chmod", &["700", &ssh])
-        && as_cert("touch", &[&ak])
-        && as_cert("chmod", &["600", &ak]))
+    // a node enrolled before has these files root-owned, the way the agent installer leaves them:
+    // nothing to prepare, and the cert user could not change them anyway
+    let sealed = std::fs::metadata(&ak).is_ok_and(|m| m.uid() == 0);
+    if !sealed
+        && !(as_cert("mkdir", &["-p", &ssh])
+            && as_cert("chmod", &["700", &ssh])
+            && as_cert("touch", &[&ak])
+            && as_cert("chmod", &["600", &ak]))
     {
         return stop(format!("cannot set up {ssh}"));
     }
