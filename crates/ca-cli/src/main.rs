@@ -48,7 +48,8 @@ impl Ctx {
 }
 
 const NOUNS: &[&str] = &[
-    "node", "service", "cert", "route", "template", "profile", "pki", "trust", "notify", "ha",
+    "node", "service", "cert", "route", "template", "profile", "pki", "trust", "crl", "notify",
+    "ha",
 ];
 const TOPS: &[&str] = &[
     "renew",
@@ -141,7 +142,7 @@ fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
         "version",
     ];
     match cmd {
-        "node" | "service" | "cert" | "route" | "trust" | "pki" | "profile" => {
+        "node" | "service" | "cert" | "route" | "trust" | "crl" | "pki" | "profile" => {
             if verb.is_empty()
                 || (READ_VERBS.contains(&verb) && !args.iter().any(|a| a == "--install"))
             {
