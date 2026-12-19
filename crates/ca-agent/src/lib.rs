@@ -420,6 +420,32 @@ pub fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The home directory of a uid, from /etc/passwd.
+pub fn home_of(uid: u32) -> Option<PathBuf> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    text.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.get(2)?.parse::<u32>().ok()? == uid).then_some(())?;
+        f.get(5).filter(|h| !h.is_empty()).map(PathBuf::from)
+    })
+}
+
+/// Who controls what sshd reads to let the control plane in: `root` when the home directory, its
+/// `.ssh` and `authorized_keys` all belong to root and nobody else can write them (so code running
+/// as the account cannot add a key of its own), otherwise `user`.
+pub fn ssh_files(home: &Path) -> &'static str {
+    use std::os::unix::fs::MetadataExt as _;
+    let sealed = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == 0 && m.mode() & 0o022 == 0)
+    };
+    if sealed(home) && sealed(&home.join(".ssh")) && sealed(&home.join(".ssh/authorized_keys")) {
+        "root"
+    } else {
+        "user"
+    }
+}
+
 /// The uid of a user and the gid of a group, from /etc/passwd and /etc/group.
 pub fn account_id(file: &str, name: &str) -> Option<u32> {
     let text = std::fs::read_to_string(file).ok()?;
@@ -432,6 +458,34 @@ pub fn account_id(file: &str, name: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn who_controls_the_ssh_files() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = std::env::temp_dir().join(format!("ca-agent-ssh-{}", std::process::id()));
+        let ssh = dir.join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let ak = ssh.join("authorized_keys");
+        std::fs::write(&ak, "ssh-ed25519 AAAA\n").unwrap();
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(&dir, 0o755);
+        mode(&ssh, 0o755);
+        mode(&ak, 0o644);
+        // files nobody else can write are sealed only if root owns them: the test runs as whoever
+        // it is, so it is root's when root runs it
+        let root_owns = std::fs::metadata(&dir).unwrap().uid() == 0;
+        assert_eq!(ssh_files(&dir), if root_owns { "root" } else { "user" });
+        // whoever owns them, a file others can write is never sealed
+        mode(&ak, 0o664);
+        assert_eq!(ssh_files(&dir), "user");
+        mode(&ak, 0o644);
+        mode(&dir, 0o775);
+        assert_eq!(ssh_files(&dir), "user");
+        assert_eq!(ssh_files(&dir.join("absent")), "user");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn requests() {
         use super::{Request, dec_cmp};
