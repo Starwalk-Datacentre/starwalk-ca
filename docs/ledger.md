@@ -15,7 +15,7 @@ exist, and the audit log says who ran which command.
 | `/var/lib/ca/pki/ledger.jsonl` | The ledger. One JSON object per line, mode 640, owned by `ca`. Under `pki/`, so the [HA sync](ha.md) carries it to a standby. |
 | `/var/lib/ca/ledger.head` | The number and hash of the last line this host wrote. Only the host that writes keeps one, and it is not synced. |
 | `/var/lib/ca/pki/ca.id` | The id of this CA, 32 hex characters, made once. It is copied onto the first line of every ledger file. |
-| `/var/lib/ca/ledger-archive/` | A ledger that was put aside (see below). Local to the host, never synced. |
+| `/var/lib/ca/ledger-archive/` | What was moved out of the active file (`segment-*`), a damaged ledger (`lost-*`), and the ledger a host had when it became a standby (`replaced-*`). Local to the host, never synced. |
 
 ## What is written
 
@@ -29,7 +29,7 @@ Every record has the same envelope:
 | `ts` | When it was written, UTC. |
 | `epoch` | The [HA epoch](ha.md) at that moment. |
 | `run` | A random id for the command that wrote it. |
-| `event` | `issued`, `revoked`, `seeded` or `restored`. |
+| `event` | `issued`, `revoked`, `seeded`, `restored`, `checkpoint` or `carried`. |
 | `ca` | The CA id, on the first line of the file only. |
 
 | Event | Keys after the envelope |
@@ -37,7 +37,9 @@ Every record has the same envelope:
 | `issued` | `id, serial, node, service, profile, cn, sans, issuer, not_before, not_after, sha256`. `issuer` is the fingerprint of the CA certificate that signed. |
 | `revoked` | `serial, issuer, not_after, id, reason, revoked_at, by`. `by` is the command: `cert revoke`, `cert rm`, `node rm` or `route rm`. |
 | `seeded` | The keys of an `issued` or a `revoked` record, plus `as` (which of the two) and `source`: `state` for what `state.json` held when the ledger began, `reconcile` for anything found later that was signed or revoked without passing through the ledger (by an older release, say). These were not seen at signing. |
-| `restored` | `reason` (`accept-loss`), `previous_head`, `kept_as`. The first line of a new chain after a loss. |
+| `restored` | `reason` (`accept-loss` or `restore`), `previous_head`, `kept_as`, and with a restore `restored_head`. The first line of a new chain after a loss, and the record a restore makes. |
+| `checkpoint` | `archived` (the number and hash of the last line that moved out), `segment`. The first line of an active file that continues an archived one: its `seq` carries on and its `prev` is the hash of the last archived line. |
+| `carried` | Every key of the original record, plus `was` (the original event) and `of` (its `seq`, `ts` and the hash of its line). A reader dates the signature by `of.ts` and `not_before`, not by the `ts` of the carried line, and counts it once, as the line it carries. |
 
 Certificate fingerprints are written as `ca cert show` prints them. A reader ignores keys it does
 not know; keys are only ever added.
@@ -69,6 +71,8 @@ by a failover. It does not stop an account that can write both files from rewrit
 ca ledger show              # records, counts, the last record, whether the head matches
 ca ledger show --json
 sudo ca ledger accept-loss  # the way out of a stopped ledger
+sudo ca ledger compact      # move what has expired to the archive (renew does it when worth it)
+sudo ca ledger salvage      # write what a kept ledger holds and this one lacks
 ```
 
 `ca ledger show` exits 1 when the ledger has stopped signing.
@@ -78,6 +82,59 @@ sudo ca ledger accept-loss  # the way out of a stopped ledger
 (naming the head the old one had), and writes what `state.json` knows as `seeded` records.
 Certificates signed, and revocations made, after the last good record are not in the new chain:
 the old file is kept so they can be recovered by hand.
+
+## Compaction
+
+Every sync resends all of `pki/` whenever it changes, so a ledger that only grows would make every
+sync bigger. `ca renew` therefore compacts the ledger when it is worth it (at least 500 lines would
+be dropped, and at least half the file), and `sudo ca ledger compact [--force]` does it on request.
+
+Compaction first carries over every record of each certificate that has not expired (its issue
+and its revocation, if any) and then moves the whole older part of the file, untouched, to
+`ledger-archive/segment-<first>-<last>.jsonl`. The active file is then a `checkpoint` naming the
+last archived line, the carried records, and whatever is written next, and it is bounded by the
+number of live certificates. A revocation with no end date for its certificate is kept until the
+latest end of the CA certificates the host holds. Compaction has its own audit entry
+(`ledger compact`), never changes what a revocation list would hold, and takes the lock, so it
+never runs between a record and the use of its certificate.
+
+If the active file reaches 64 MiB, the most one sync can carry, nothing is signed until
+`ca ledger compact` makes it smaller.
+
+## On a standby
+
+A standby holds a replica of the ledger, and takes a new one with each sync, except:
+
+- **A ledger that is behind its own, on the same chain,** is refused (`ledger: the payload's ledger
+  ends at record 2, behind this standby's 4`). A primary that was put back to an old backup would
+  otherwise shorten its standby's ledger at the next sync; the standby keeps what it has, the
+  primary sees a failed sync, and `ca doctor` and the alerts say so.
+- **A ledger that does not verify,** and **another chain** that does not mark itself as a new start
+  (its first line is not `restored`), are refused for the same reason.
+- A new start (the primary ran `ca ledger accept-loss`) is taken, and the standby keeps the ledger
+  it had in `ledger-archive/replaced-<time>.jsonl`.
+- A payload with no ledger at all (a primary older than this standby) does not take the standby's
+  away.
+
+When a host is enrolled as a standby (`ca ha adopt`) it keeps the ledger it finds in the archive
+too. The first sync after that says, once, how many revocations and certificates that file holds
+which the primary's chain lacks (also in the audit log, as `ha sync kept-ledger`), and `ca ledger
+show` and `ca doctor` say the same. Those are certificates that may still be in use. Copy the file to
+the primary and run `sudo ca ledger salvage --file <path>` there: it writes what the chain lacks as
+`seeded` records (`source: salvage`), the revocations first, and refreshes the revocation list. A
+file whose own chain does not verify is read line by line and its records are marked `unverified`.
+
+## Restoring a backup
+
+A backup takes the ledger (not its head). `ca restore` weighs it against the ledger the host had,
+which `--force` moves aside with the rest of the data directory:
+
+- If the host's ledger verifies, holds the backup's last line (the same history) and goes further,
+  it is kept: everything signed after the backup stays known, and so can be revoked by id.
+- Otherwise the backup's ledger goes on, and a `restored` record (`reason: restore`) names the
+  host's earlier head, the file it was kept as, and the backup's head. Whatever the host's ledger
+  held that the backup's does not is written as `seeded` records (`source: salvage`).
+- On a host that had no ledger, the record says so: `previous_head` is `null`.
 
 ## The revocation list
 

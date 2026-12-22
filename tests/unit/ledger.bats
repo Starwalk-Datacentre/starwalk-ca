@@ -19,6 +19,7 @@ rows() { jq -s -c "$@" "$L"; }
 # SHA-256 of line <n> of <file>, without its newline
 line_hash() { sed -n "${2}p" "$1" | tr -d '\n' | sha256sum | cut -d' ' -f1; }
 int_fp() { openssl x509 -in "$PKI/int.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
+later() { echo $(( $(date +%s) + $1 * 86400 )); }
 
 @test "every certificate is recorded before it is used, in a hash chain with a head" {
   run "$CA" renew --all --parallel 1
@@ -235,4 +236,121 @@ int_fp() { openssl x509 -in "$PKI/int.crt" -noout -fingerprint -sha256 | cut -d=
   "$CA" renew --all -q
   run --separate-stderr "$CA" doctor --offline --json
   [ "$(jq -r '[.checks[] | select(.id == "ledger")][0].status' <<< "$output")" = ok ]
+}
+
+@test "compaction moves what has expired to the archive and carries what has not, and the chain and the head hold" {
+  "$CA" renew --all -q; "$CA" renew --all -q                           # 7 day certificates: 4 lines
+  "$CA" profile apply long --route web --yes -q                        # 30 days from here on
+  "$CA" renew --all -q                                                 # 2 more: 6 lines
+  [ "$(rows length)" = 6 ]
+  export CA_TEST_NOW="$(later 10)"                                     # the 7 day ones have expired, the 30 day ones have not
+  run "$CA" ledger compact
+  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing to compact"* ]]       # 4 of 6 lines, but fewer than the 500 that make it worth it
+  run "$CA" ledger compact --force
+  [ "$status" -eq 0 ]; [[ "$output" == *"6 line(s) moved"* && "$output" == *"2 carried over"* && "$output" == *"3 line(s) in the active file"* ]]
+  seg="$(ls "$CA_HOME"/ledger-archive/segment-*.jsonl)"
+  [ "$(wc -l < "$seg")" = 6 ]; [ "$(head -n1 "$seg" | jq -c '[.seq, .event]')" = '[1,"issued"]' ]
+  # the active file: a checkpoint that names the last archived line, then the two carried
+  [ "$(rows '[.[].event]')" = '["checkpoint","carried","carried"]' ]
+  [ "$(rows '[.[].seq]')" = '[7,8,9]' ]
+  [ "$(rows '.[0].archived.sha256')" = "\"$(line_hash "$seg" 6)\"" ]
+  [ "$(rows '.[0].prev')" = "\"$(line_hash "$seg" 6)\"" ]
+  [ "$(rows '.[0].ca')" = "\"$(cat "$CA_HOME/pki/ca.id")\"" ]
+  [ "$(rows '.[1].prev')" = "\"$(line_hash "$L" 1)\"" ]
+  # each carried line says what it was and where it came from: the line in the archive with that hash
+  [ "$(rows '[.[1:][].was] | unique')" = '["issued"]' ]
+  for i in 1 2; do
+    n="$(rows ".[$i].of.seq")"
+    [ "$(rows ".[$i].of.sha256")" = "\"$(line_hash "$seg" "$n")\"" ]
+  done
+  [ "$(jq -c '[.seq, .sha256]' "$HEAD")" = "[9,\"$(line_hash "$L" 3)\"]" ]
+  run "$CA" ledger show
+  [ "$status" -eq 0 ]; [[ "$output" == *"checkpoint 1"* && "$output" == *"carried 2"* && "$output" == *"Status   ok"* ]]
+  run --separate-stderr "$CA" audit --verb "ledger compact" --json
+  [ "$(jq -r '[.[] | .result] | last' <<< "$output")" = ok ]
+  # signing goes on from the last carried line, and a carried certificate can still be revoked by id
+  unset CA_TEST_NOW
+  "$CA" renew --all -q
+  [ "$(rows '[.[3:][].seq]')" = '[10,11]' ]
+  [ "$(rows '.[3].prev')" = "\"$(line_hash "$L" 3)\"" ]
+  run "$CA" cert revoke app_web --yes -q
+  [ "$status" -eq 0 ]
+  [ "$(rows '[.[] | select(.event == "revoked") | .id] | unique')" = '["app_web"]' ]
+}
+
+@test "ca renew compacts by itself when enough has expired, and says so in the audit log" {
+  "$CA" renew --all -q; "$CA" renew --all -q
+  export CA_TEST_NOW="$(later 10)" CA_TEST_COMPACT_MIN=2
+  run "$CA" renew --due
+  [ "$status" -eq 0 ]; [[ "$output" == *"Ledger compacted"* ]]
+  [ "$(rows '[.[].event]')" = '["checkpoint"]' ]                       # everything had expired: nothing carried
+  run --separate-stderr "$CA" audit --verb "ledger compact" --json
+  [ "$(jq -c '[.[-1].result, .[-1].detail.carried, .[-1].detail.moved]' <<< "$output")" = '["ok",0,4]' ]
+  unset CA_TEST_NOW
+  run "$CA" renew --all
+  [ "$status" -eq 0 ]
+  [ "$(rows '.[0].event')" = '"checkpoint"' ]; [ "$(rows '[.[-2:][].event]')" = '["issued","issued"]' ]
+  run "$CA" ledger show; [ "$status" -eq 0 ]
+}
+
+@test "salvage writes what another ledger holds and this one lacks, revocations first" {
+  "$CA" renew --all -q; "$CA" renew --all -q
+  "$CA" cert revoke app_web --yes -q                                   # revokes both serials it had, signs a new one
+  cp "$L" "$BATS_TEST_TMPDIR/other.jsonl"
+  sed -i '1s/"event"/"evenT"/' "$L"; "$CA" ledger accept-loss --yes -q  # this host starts again, from what state.json knows
+  run "$CA" ledger salvage --file "$BATS_TEST_TMPDIR/other.jsonl" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"1 revocation(s)"* && "$output" == *"nothing changed"* ]]
+  run "$CA" ledger salvage --file "$BATS_TEST_TMPDIR/other.jsonl" --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"1 revocation(s)"* && "$output" == *"written to the ledger"* ]]
+  [ "$(rows '[.[] | select(.source == "salvage")] | length')" -ge 2 ]
+  [ "$(rows '[.[] | select(.source == "salvage") | .as] | first')" = '"revoked"' ]
+  [ "$(rows '[.[] | select(.source == "salvage") | .unverified] | all(. == null)')" = true ]
+  run "$CA" ledger salvage --file "$BATS_TEST_TMPDIR/other.jsonl" --yes # again: nothing new
+  [[ "$output" == *"0 revocation(s) and 0 certificate(s)"* ]]
+}
+
+# the intermediate key moves into the data directory, as ca init keeps it, so that a backup can open it
+backupable() {
+  cp "$PKI/int.key" "$CA_HOME/keys/int.key"
+  sed -i "s#^CA_INTERMEDIATE_KEY=.*#CA_INTERMEDIATE_KEY=\"$CA_HOME/keys/int.key\"#" "$CA_HOME/config/ca.conf"
+  BPASS="$BATS_TEST_TMPDIR/bpass"; printf 'backup passphrase 123\n' > "$BPASS"; ARCHIVE="$BATS_TEST_TMPDIR/out.cabackup"
+}
+
+@test "a restore keeps this host's ledger when it goes further than the backup's" {
+  backupable
+  "$CA" renew --all -q
+  "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASS"
+  "$CA" renew --all -q                                                 # two lines the backup lacks
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASS" --force --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"this host's own was kept"* ]]
+  [ "$(rows length)" = 4 ]
+  [ "$(jq -c '.seq' "$HEAD")" = 4 ]
+  run "$CA" ledger show; [ "$status" -eq 0 ]
+  run "$CA" renew --all -q; [ "$status" -eq 0 ]
+}
+
+@test "a restore on a host that had no ledger says so in the ledger" {
+  backupable
+  "$CA" renew --all -q
+  "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASS"
+  rm -rf "$CA_HOME"
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASS" --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"the backup's is in place"* ]]
+  [ "$(rows '.[-1] | [.event, .reason, .previous_head, .kept_as, .restored_head.seq]')" = '["restored","restore",null,null,2]' ]
+  run "$CA" ledger show; [ "$status" -eq 0 ]
+}
+
+@test "a restore of a backup this host's ledger does not go on from keeps the backup's, names both heads and salvages the host's lines" {
+  backupable
+  "$CA" renew --all -q                                                 # the backup's ledger: 2 lines
+  "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASS"
+  sed -i '1s/"event"/"evenT"/' "$L"; "$CA" ledger accept-loss --yes -q # this host's chain is another one from here on
+  "$CA" renew --all -q
+  host_head="$(jq -c '.seq' "$HEAD")"
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASS" --force --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"the backup's is in place"* && "$output" == *"kept as seeded records"* ]]
+  [ "$(rows '[.[] | select(.event == "restored")] | length')" = 1 ]
+  [ "$(rows '[.[] | select(.event == "restored")][0] | [.reason, .previous_head.seq, (.kept_as | type), .restored_head.seq]')" = "[\"restore\",$host_head,\"string\",2]" ]
+  [ "$(rows '[.[] | select(.source == "salvage")] | length')" -ge 2 ]
+  run "$CA" ledger show; [ "$status" -eq 0 ]
 }

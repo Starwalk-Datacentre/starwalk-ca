@@ -24,7 +24,7 @@ everything that does not need root.
 | `ca metrics` | Prometheus text on demand, or written after every run to `CA_METRICS_FILE` for a job of yours that pushes it out |
 | `ca notify show` / `ca notify test` | Webhook and mail destinations, and a test message |
 | `ca audit` | Who changed what, when, and whether it worked |
-| `ca ledger show` / `sudo ca ledger accept-loss` | The [ledger](ledger.md) of every signature and revocation, and the way out of one that stopped signing |
+| `ca ledger show` / `accept-loss` / `compact` / `salvage` | The [ledger](ledger.md) of every signature and revocation: what it holds, the way out of one that stopped signing, moving what has expired to the archive, and writing what a kept ledger holds and this one lacks |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
 | `ca upgrade` | Show the newest release, ask, then install it (tarball or .deb/.rpm), verified, with a snapshot first. `ca update` does the same |
 | `ca upgrade <version>` / `--rollback` | Install that release instead; `--rollback` undoes a tarball upgrade |

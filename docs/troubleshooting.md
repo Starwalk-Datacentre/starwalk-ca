@@ -73,6 +73,16 @@ kept in `/var/lib/ca/ledger-archive/`, not replaced:
 sudo ca ledger accept-loss
 ```
 
+## A standby refuses a sync: the ledger is behind
+
+`ca ha sync` fails with `ledger: the payload's ledger ends at record N, behind this standby's M`
+(or `does not verify`, or `is not a continuation`). The standby holds a longer ledger than the
+primary sends: the primary was put back to an older backup, or its ledger was damaged. The standby
+keeps what it has, so nothing is lost. On the primary, `ca ledger show` says what it holds. If the
+standby's ledger is the right one, restore the primary from a backup the standby's ledger goes on
+from, or promote the standby. If the primary's is, `sudo ca ledger accept-loss` on the primary
+starts a new chain that the standby takes (it keeps its own in `ledger-archive/`).
+
 ## Backups
 
 **Backups made after `ca pki root export --remove` cannot be restored by 1.x** (every release up to

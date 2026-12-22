@@ -57,7 +57,7 @@ fn validity(ctx: &Ctx) -> i64 {
 
 /// The time the list goes by: the clock, except in test builds, where `CA_TEST_NOW` sets it so the
 /// tests can age a list without waiting a week.
-fn clock(real: i64) -> i64 {
+pub(super) fn clock(real: i64) -> i64 {
     #[cfg(feature = "test-backend")]
     if let Some(t) = std::env::var("CA_TEST_NOW")
         .ok()

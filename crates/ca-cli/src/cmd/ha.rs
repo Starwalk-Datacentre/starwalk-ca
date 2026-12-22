@@ -1552,6 +1552,21 @@ fn recv_sync(ctx: &Ctx, epoch: i64, seq: &str, want: &str) -> Result<usize, (Str
         ));
     }
 
+    // the ledger: a standby never replaces its own with one that is behind it, that does not
+    // verify, or that is another chain with no restart marked; and a payload with no ledger at all
+    // (a primary that is older than this standby) must not take the standby's away
+    let local_ledger = std::fs::read(ca_pki::ledger::ledger_path(&ctx.paths)).ok();
+    let local_id = std::fs::read(ca_pki::ledger::id_path(&ctx.paths)).ok();
+    let has_ledger = tree.contains_key("pki/ledger.jsonl");
+    if let Some(e) = tree.get("pki/ledger.jsonl") {
+        match ca_pki::ledger::accept_payload(&ctx.paths, &e.data) {
+            Ok(ca_pki::ledger::Verdict::Apply) => {}
+            Ok(ca_pki::ledger::Verdict::ApplyKeepingOld) => {
+                let _ = ca_pki::ledger::put_aside_for_standby(&ctx.paths);
+            }
+            Err(m) => return Err((m, 3)),
+        }
+    }
     let mut n = 0usize;
     for m in ha::manifest(&ctx.paths) {
         if m.dir {
@@ -1571,6 +1586,29 @@ fn recv_sync(ctx: &Ctx, epoch: i64, seq: &str, want: &str) -> Result<usize, (Str
                 .map_err(|_| (format!("cannot write {}", m.path.display()), 1))?;
         }
         n += 1;
+    }
+    if !has_ledger {
+        for (bytes, dest) in [
+            (local_ledger, ca_pki::ledger::ledger_path(&ctx.paths)),
+            (local_id, ca_pki::ledger::id_path(&ctx.paths)),
+        ] {
+            if let Some(b) = bytes {
+                let _ = apply_file(&ctx.paths, "", &b, &dest);
+            }
+        }
+    }
+    // a ledger this host kept from an earlier role: say once what it holds that the primary's lacks
+    if let Some((file, revs, certs)) = ca_pki::ledger::report_replaced(&ctx.paths) {
+        ctx.out.warn(&format!(
+            "The ledger kept as {file} holds {revs} revocation(s) and {certs} certificate(s) the primary's does not. Copy it to the primary and run there: sudo ca ledger salvage --file <path>"
+        ));
+        ca_core::audit::log(
+            &ctx.paths,
+            &ctx.out,
+            0,
+            &["ha".to_owned(), "sync".to_owned(), "kept-ledger".to_owned()],
+            Some(json!({"file": file, "revocations": revs, "certs": certs})),
+        );
     }
     let seq_n = seq.parse().unwrap_or(0);
     ha::write_heartbeat(

@@ -649,5 +649,7 @@ fn housekeeping(ctx: &Ctx, reg: &ca_core::registry::Registry, conf: &Config) {
     });
     notify_expiring(ctx, reg, conf);
     crate::cmd::write_metrics_file(ctx, conf);
+    // a ledger that has grown moves what no longer matters out of the file the sync carries
+    crate::cmd::ledger::compact_if_due(ctx, conf);
     crate::cmd::ha_push_after_change(ctx);
 }

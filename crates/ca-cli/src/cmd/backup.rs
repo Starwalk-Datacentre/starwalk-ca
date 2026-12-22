@@ -705,6 +705,8 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             .split('\n')
             .any(|l| l.starts_with("CA_CERT="))
     });
+    // where the host's own data went, if it had any: its ledger is weighed against the backup's
+    let mut aside_dir: Option<PathBuf> = None;
     if existing {
         if !flag(p, "FORCE") {
             return Err(die(
@@ -745,6 +747,7 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         }
         ctx.out
             .warn(&format!("Existing CA moved to {}", aside.display()));
+        aside_dir = Some(aside);
     } else if !confirm(ctx, p, &format!("Restore '{shown2}' onto this host?"))? {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
@@ -815,6 +818,24 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     std::fs::rename(&tmp, &paths.conf).map_err(|e| io(&paths.conf, e))?;
 
     super::init::fix_ownership(ctx)?;
+    // whose ledger goes on: this host's own, if it goes further than the backup's; else the
+    // backup's, with a record that names both heads and what was kept
+    let conf_now = Config::load(&paths, &|_| {}).unwrap_or_else(|_| Config::from_env());
+    let ledger_kept = match ca_pki::ledger::after_restore(
+        &paths,
+        &ctx.out,
+        super::ledger::epoch(&paths),
+        aside_dir.as_deref(),
+        &super::ledger::known(&paths, &conf_now),
+    ) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            ctx.out.warn(&format!(
+                "The ledger was not settled after the restore: {e}"
+            ));
+            None
+        }
+    };
     if store == "systemd-creds" {
         super::init::credential_dropin(&paths.credstore);
     }
@@ -834,6 +855,15 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     let o = &ctx.out;
     o.ok(&format!("Restored '{shown2}' (passphrase: {store})"));
+    match ledger_kept.map(|r| (r.kept, r.salvaged)) {
+        Some((ca_pki::ledger::Kept::Host, _)) => {
+            o.say("    Ledger: this host's own was kept; it goes further than the backup's");
+        }
+        Some((ca_pki::ledger::Kept::Backup, n)) => o.say(&format!(
+            "    Ledger: the backup's is in place, with a 'restored' record that names both heads ({n} line(s) of this host's were kept as seeded records)"
+        )),
+        _ => {}
+    }
     o.say("    Check it:  sudo ca list && sudo ca renew --all --dry-run");
     if o.json {
         print_json(
