@@ -62,6 +62,7 @@ pub(super) fn ha_status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             "stale_minutes": ha::stale_minutes(&conf),
             "auto_promote": conf.get("HA_AUTO_PROMOTE") == "true",
             "promote_after_minutes": ha::promote_minutes(&conf),
+            "released": r("released"), "released_at": r("released_at"),
         });
         print_json(ctx, &v);
         return Ok(exit::OK);
@@ -138,12 +139,31 @@ pub(super) fn ha_status(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             };
             o.say(&format!("  Failover:  {failover} "));
         }
+        "fenced" if ha::released(&ctx.paths) => {
+            o.say(&format!(
+                "  HA:        RELEASED — this host was a standby until {}",
+                get_or(&rj, "released_at", "?")
+            ));
+            o.say("             Its CA keys and passphrase were shredded, its timers stopped, and it changes nothing. To use it as a standby again, enroll it from a primary: ca ha standby add --host <this host>");
+        }
         "fenced" => {
             o.say(&format!(
                 "  HA:        FENCED — a newer control plane took over: {}",
                 get_or(&rj, "fenced_by", "?")
             ));
             o.say("             This one changes nothing. Re-adopt it from the new primary: ca ha standby add --host <this host> --force");
+        }
+        "damaged" => {
+            o.say(&format!(
+                "  HA:        {} cannot be read as a role",
+                ctx.paths.ha_dir.join("role.json").display()
+            ));
+            o.say("             This control plane changes nothing until that is settled. A standby copy: sudo ca ha standby leave --force. A primary or a lone CA: restore the file from a backup, or remove it on purpose.");
+        }
+        other if ha::blocks_changes(other) && other != "standby" => {
+            o.say(&format!(
+                "  HA:        role '{other}', which this release does not know. This control plane changes nothing: use the release that set it"
+            ));
         }
         _ => {}
     }
@@ -238,7 +258,12 @@ pub(super) fn standby_add(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Resu
                 "This control plane was fenced by a newer one — it cannot have a standby",
             ));
         }
-        _ => {}
+        _ => {
+            return Err(ca_core::registry::ha_refuse(
+                &ctx.paths,
+                &ha::role(&ctx.paths),
+            ));
+        }
     }
     if primary_addr.is_empty() {
         primary_addr = detect_primary_addr();
@@ -456,10 +481,16 @@ pub(super) fn standby_rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let reg_epoch = ca_core::registry::require(&ctx.paths)
         .map_or_else(|_| "1".to_owned(), |r| remote::epoch(&r.doc));
     let (code, out) = remote::peer_call(&ctx.paths, &rj, &reg_epoch, "release", b"");
-    if !(code == 0 && out.lines().any(|l| l == "OK")) {
-        ctx.out.warn(
-            "The standby did not confirm (it may be down); on it, remove the role by hand: rm $CA_HA_DIR/role.json",
-        );
+    let confirmed = code == 0 && out.lines().any(|l| l == "OK");
+    if !confirmed {
+        let why = out
+            .lines()
+            .find_map(|l| l.strip_prefix("ERR "))
+            .map(|m| format!(" ({m})"))
+            .unwrap_or_default();
+        ctx.out.warn(&format!(
+            "The standby did not confirm{why}. It may still hold a copy of the CA keys: on it, run  sudo ca ha standby leave"
+        ));
     }
     let key = ctx.paths.keys_dir.join("ha_ed25519");
     if key.is_file() {
@@ -474,11 +505,160 @@ pub(super) fn standby_rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             .stderr(std::process::Stdio::null())
             .status();
     }
-    ctx.out.ok("Standby released");
+    if confirmed {
+        ctx.out
+            .ok("Standby released: it is fenced and its CA keys and passphrase were shredded");
+    } else {
+        ctx.out
+            .ok("Standby released on this side (it did not confirm: see above)");
+    }
+    if ctx.out.json {
+        print_json(ctx, &json!({"ok": true, "confirmed": confirmed}));
+    }
+    Ok(exit::OK)
+}
+
+/// `ca ha standby leave` (on the standby, root): give up the CA keys and leave HA. What the
+/// primary's `ca ha standby rm` does there for a standby it can reach; this is for one it could
+/// not reach, and for a host that must stop being a copy of the CA for any other reason.
+pub(super) fn standby_leave(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let role = ha::role(&ctx.paths);
+    let force = flag(p, "FORCE");
+    match role.as_str() {
+        "standby" | "fenced" => {}
+        "standalone" | "primary" => {
+            return Err(die(
+                exit::PRECOND,
+                "This host holds the CA itself, not a copy of it: there is nothing to leave",
+            ));
+        }
+        _ if force => {}
+        _ => {
+            return Err(die(
+                exit::PRECOND,
+                "ha/role.json cannot be read as a role, so this host cannot tell whether it is a standby. If it is a standby copy, run this again with --force; if it is a primary or a lone CA, do not: this shreds the CA keys",
+            ));
+        }
+    }
+    let already = role == "fenced" && ha::released(&ctx.paths);
+    if !already
+        && !confirm(
+            ctx,
+            p,
+            "Leave HA and shred every CA key, node key and the sealed passphrase on this host? (the CA itself stays on the primary)",
+        )?
+    {
+        ctx.out.say("Aborted.");
+        return Ok(exit::OK);
+    }
+    release_local(ctx).map_err(|m| die(exit::FAIL, m))?;
+    ctx.out.ok(if already {
+        "Already released: this host holds no CA keys"
+    } else {
+        "Left HA: this host is fenced and holds no CA keys"
+    });
+    if !already {
+        ctx.out.say(
+            "  If the primary still lists this host as its standby, remove it there: sudo ca ha standby rm",
+        );
+    }
     if ctx.out.json {
         print_json(ctx, &json!({"ok": true}));
     }
     Ok(exit::OK)
+}
+
+/// What a standby does when it is released, by the primary or by `ca ha standby leave`: it stops
+/// being a CA. Fenced first, so nothing can sign while the rest happens; the primary's key and the
+/// timers go; then every private key and the sealed passphrase are shredded. The role file stays,
+/// marked released, so the host refuses every change until it is enrolled again. Safe to run twice.
+fn release_local(ctx: &Ctx) -> Result<(), String> {
+    let at = Utc::from_unix(now()).iso();
+    let extra = json!({
+        "released": true, "released_at": at,
+        "peer": Value::Null, "primary": Value::Null, "primary_host": Value::Null,
+        "primary_port": Value::Null,
+    });
+    if !ha::set_role(&ctx.paths, "fenced", &extra) {
+        return Err("could not write the fenced role, so nothing was changed".to_owned());
+    }
+    for f in ["heartbeat.json", "sync.json"] {
+        let _ = std::fs::remove_file(ctx.paths.ha_dir.join(f));
+    }
+    if std::env::var_os("CA_HA_AUTHKEYS_OFF").is_none() {
+        remove_authkey(&authkeys_path());
+    }
+    stop_timers(&ctx.paths);
+    let left = wipe_key_material(&ctx.paths);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "fenced, but these could not be removed: {}. Remove them by hand",
+            left.join(", ")
+        ))
+    }
+}
+
+/// The units `ca ha standby add` enabled on the standby.
+fn stop_timers(paths: &Paths) {
+    if paths.layout == ca_core::paths::Layout::Fhs && super::init::has_systemd() {
+        let _ = std::process::Command::new("systemctl")
+            .args(["disable", "--now", "ca-renew.timer", "ca-ha.timer"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Every regular file under `dir`, links not followed (a link is returned to be removed, never
+/// opened).
+fn files_under(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => files_under(&path, depth + 1, out),
+            Ok(_) => out.push(path),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Shred the private keys and the sealed passphrase this host holds (what `adopt` and the syncs put
+/// there): everything in the keys directory, in `pki/secrets` and in `secrets`, and the systemd
+/// credential. Only places named by this host's own layout: never a path read from the replicated
+/// `ca.conf`, which a taken primary could aim at any file. A file is overwritten only when it is a
+/// regular file; a link is removed, not followed. Returns what is still there afterwards.
+fn wipe_key_material(paths: &Paths) -> Vec<String> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in [
+        paths.keys_dir.clone(),
+        paths.data_dir.join("pki").join("secrets"),
+        paths.data_dir.join("secrets"),
+    ] {
+        files_under(&dir, 0, &mut files);
+    }
+    files.push(paths.credstore.clone());
+    for f in &files {
+        match std::fs::symlink_metadata(f) {
+            Ok(m) if m.is_file() => super::shred_file(f),
+            Ok(_) => {
+                let _ = std::fs::remove_file(f);
+            }
+            Err(_) => {}
+        }
+    }
+    files
+        .iter()
+        .filter(|f| std::fs::symlink_metadata(f).is_ok())
+        .map(|f| f.display().to_string())
+        .collect()
 }
 
 // ── syncing (primary side) ───────────────────────────────────────────────────
@@ -818,6 +998,12 @@ fn retry_hello(link: &Link) -> bool {
 /// `ha_takeover <auto> <force>`: become the primary — raise the epoch, take
 /// the role, fence the nodes.
 pub(super) fn takeover(ctx: &Ctx, auto: bool, force: bool) -> Result<(), Fail> {
+    if ha::released(&ctx.paths) {
+        return Err(die(
+            exit::PRECOND,
+            "This host was released as a standby: it holds no CA keys, so it cannot take over (not even with --force). Enroll it again first: ca ha standby add --host <this host> (from a primary)",
+        ));
+    }
     let role = ha::role(&ctx.paths);
     if role != "standby" && !force {
         return Err(die(
@@ -1020,6 +1206,12 @@ fn serve(ctx: &mut Ctx, req: &str) -> u8 {
         .parse::<i64>()
         .unwrap_or(0);
 
+    // a second release of a host that is already released is not an error
+    if verb == "release" && role == "fenced" && ha::released(&ctx.paths) {
+        ctx.out.stdout("OK\n");
+        return 0;
+    }
+
     match verb {
         "hello" | "status" => {}
         "sync" | "heartbeat" | "release" => match role.as_str() {
@@ -1099,12 +1291,21 @@ fn serve(ctx: &mut Ctx, req: &str) -> u8 {
             0
         }
         "release" => {
-            ha::clear_role(&ctx.paths);
-            if std::env::var_os("CA_HA_AUTHKEYS_OFF").is_none() {
-                remove_authkey(&authkeys_path());
+            let done = release_local(ctx);
+            ca_core::audit::log(
+                &ctx.paths,
+                &ctx.out,
+                u8::from(done.is_err()),
+                &["ha".to_owned(), "release".to_owned()],
+                None,
+            );
+            match done {
+                Ok(()) => {
+                    ctx.out.stdout("OK\n");
+                    0
+                }
+                Err(msg) => reply_err(ctx, &msg, 1),
             }
-            ctx.out.stdout("OK\n");
-            0
         }
         "sync" => {
             let seq = argv.get(2).copied().unwrap_or("");
@@ -1438,8 +1639,8 @@ pub(super) fn adopt(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
     let mut initialised = std::fs::read_to_string(&ctx.paths.conf)
         .is_ok_and(|t| t.lines().any(|l| l.starts_with("CA_CERT=")));
-    if ha::role(&ctx.paths) == "standby" {
-        initialised = false; // re-adopting a standby is fine
+    if ha::role(&ctx.paths) == "standby" || ha::released(&ctx.paths) {
+        initialised = false; // re-adopting a standby is fine, and so is a released one (its keys are gone)
     }
     if initialised && !force {
         return Err(die(

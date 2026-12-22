@@ -34,6 +34,8 @@ primary ──ssh (HA key, pinned host key)──▶ standby: command="ca ha rec
 | primary | yes | yes | Pushes to its standby |
 | standby | no | no | Receives; `ca renew --due` from its timer is a quiet no-op; every changing command is refused with a hint |
 | fenced | no | no | Was a primary until a newer one took over |
+| fenced, released | no | no | Was a standby until the primary released it: its CA keys and passphrase are shredded |
+| damaged | no | no | `role.json` is there but cannot be read as a role. Nothing changes until it is repaired. No file at all is standalone |
 
 Reads (`status`, `doctor`, `ls`, `show`, `tui`) work everywhere.
 
@@ -119,8 +121,23 @@ primary becomes the standby; promote it again later if you want the roles back.
 ## Releasing a standby
 
 ```sh
-sudo ca ha standby rm     # it stops being a standby and keeps its copy of the data
+sudo ca ha standby rm     # on the primary
 ```
+
+The standby is fenced, its renew and HA timers are disabled, and its CA keys, node keys and
+sealed passphrase are shredded, so a released host cannot sign anything. What stays is a
+copy of what the primary shows anyway (the registry and the public certificates). It can be
+enrolled as a standby again with `ca ha standby add`, without `--force`.
+
+If the standby was down when you released it, it still holds the keys and still takes itself
+for a standby. On that host:
+
+```sh
+sudo ca ha standby leave  # the same, done locally
+```
+
+Do not remove `role.json` by hand to release a standby: a host without that file is a
+standalone CA, and a standby copy still has the keys.
 
 ## Runbook
 
@@ -129,4 +146,6 @@ sudo ca ha standby rm     # it stops being a standby and keeps its copy of the d
 | `ha_stale` alert | Check the primary. If it is up, look at `ca ha status --live` and `journalctl -u ca-ha` on both sides: usually ssh or the network between them |
 | Primary is gone for good | On the standby: `sudo ca ha promote`, then `ca status --live` to see every node answer at the new epoch |
 | Old primary came back after a promotion | Nothing to do for safety: it is fenced. Re-adopt it as the standby when ready |
+| The standby was down when you released it | On it: `sudo ca ha standby leave` |
+| `doctor` says `role.json` cannot be read | A standby copy: `sudo ca ha standby leave --force`. A primary or a lone CA: restore the file from a backup, or remove it on purpose |
 | `doctor` warns that the standby's sync failed | `ca ha sync --force` on the primary and read its error |

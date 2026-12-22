@@ -230,20 +230,25 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let config_ok = conf.is_some();
     let conf = conf.unwrap_or_else(Config::from_env);
     let registry_ok = ctx.paths.registry.is_file();
-    if config_ok {
+    // a host that was released as a standby holds no CA keys: its keys and its nodes are not
+    // checks that can pass, and the HA line says why
+    let released = ha::released(&ctx.paths);
+    if config_ok && !released {
         pki(ctx, &conf, &mut c);
     }
     if registry_ok {
         registry_state(ctx, &mut c);
     }
-    if registry_ok && config_ok {
+    if registry_ok && config_ok && !released {
         if offline {
             c.add(checks::NODES_SKIPPED, "info", "skipped (--offline)", "");
         } else {
             nodes(ctx, &mut c);
         }
     }
-    scheduling(ctx, &conf, &mut c);
+    if !released {
+        scheduling(ctx, &conf, &mut c);
+    }
     ha_checks(ctx, &conf, offline, &mut c);
     host(ctx, &mut c);
     if config_ok {
@@ -1596,6 +1601,14 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
                 c.add(checks::HA_FAILOVER, "info", "takeover is manual: ca ha promote", "");
             }
         }
+        "fenced" if ha::released(&ctx.paths) => c.add(checks::HA_ROLE,
+            "info",
+            &format!(
+                "released as a standby on {}: this host holds no CA keys and changes nothing",
+                rs("released_at", "?")
+            ),
+            "to use it as a standby again, enroll it from a primary: ca ha standby add --host <this host>",
+        ),
         "fenced" => c.add(checks::HA_ROLE,
             "fail",
             &format!(
@@ -1604,7 +1617,16 @@ fn ha_checks(ctx: &Ctx, conf: &Config, offline: bool, c: &mut Checks) {
             ),
             "it changes nothing; re-adopt it from the new primary: ca ha standby add --host <this host> --force",
         ),
-        _ => {}
+        "damaged" => c.add(checks::HA_ROLE,
+            "fail",
+            "ha/role.json is there but cannot be read as a role: this control plane changes nothing",
+            "a standby copy: sudo ca ha standby leave --force; a primary or a lone CA: restore the file from a backup, or remove it on purpose",
+        ),
+        other => c.add(checks::HA_ROLE,
+            "fail",
+            &format!("the HA role '{other}' is not one this release knows: this control plane changes nothing"),
+            "use the release that set it, or repair ha/role.json",
+        ),
     }
 }
 

@@ -126,13 +126,14 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
     code
 }
 
-/// `ha_guard`: a standby (or fenced) control plane changes nothing.
+/// `ha_guard`: a standby (or fenced) control plane changes nothing, and neither does one whose
+/// HA role file is damaged or names a role this release does not know.
 fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
     if std::env::var_os("CA_HA_BYPASS").is_some_and(|v| !v.is_empty()) {
         return None;
     }
     let role = ca_core::ha::role(&ctx.paths);
-    if role != "standby" && role != "fenced" {
+    if !ca_core::ha::blocks_changes(&role) {
         return None;
     }
     let cmd = args.first().map_or("", String::as_str);
@@ -257,7 +258,7 @@ fn run_noun(ctx: &mut Ctx, noun: &str, rest: &[String]) -> u8 {
         }
         ("ha", "standby") => {
             return match rest.first().map(String::as_str) {
-                Some(a @ ("add" | "rm")) => run_command(
+                Some(a @ ("add" | "rm" | "leave")) => run_command(
                     ctx,
                     &format!("ha standby {a}"),
                     rest.get(1..).unwrap_or(&[]),
@@ -266,7 +267,7 @@ fn run_noun(ctx: &mut Ctx, noun: &str, rest: &[String]) -> u8 {
                     ctx.out.stdout(&noun_usage("ha", ctx));
                     exit::OK
                 }
-                Some(_) => usage(ctx, "Usage: ca ha standby add|rm"),
+                Some(_) => usage(ctx, "Usage: ca ha standby add|rm|leave"),
             };
         }
         // the standby's forced command: SSH_ORIGINAL_COMMAND, not argv — no

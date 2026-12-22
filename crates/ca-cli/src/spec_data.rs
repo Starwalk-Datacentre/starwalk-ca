@@ -249,12 +249,24 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "ha standby rm",
-        desc: "Release the standby: it stops being one and keeps its copy of the data.",
+        desc: "Release the standby: it is fenced, its timers stop and its CA keys and passphrase are shredded.",
         globals: "json yes",
         args: &[],
         opts: &[
         ],
         examples: &[
+        ],
+    },
+    CommandSpec {
+        path: "ha standby leave",
+        desc: "On a standby, give up the CA keys and leave (for when the primary could not release it).",
+        globals: "json yes",
+        args: &[],
+        opts: &[
+            OptSpec { flag: "--force", kind: Kind::Bool, required: false, var: "FORCE", help: "Also when ha/role.json cannot be read (only if this host is a standby copy)", default: "false" },
+        ],
+        examples: &[
+            "sudo ca ha standby leave",
         ],
     },
     CommandSpec {
@@ -956,7 +968,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
 pub(crate) static NOUN_USAGE: &[(&str, &str)] = &[
     ("cert", "\nUsage:\n  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>] [--group <g>]\n  ca cert rm <id>\n  ca cert ls [--node <node>] [--service <svc>]\n  ca cert show <id>\n  ca cert enable <id> | ca cert disable <id>\n  ca cert revoke <id> [--reason <text>] [--remove]\n\nProfiles: {tpl:profiles}   (details: ca template show profiles <p>)\n\n"),
     ("crl", "\nUsage:\n  ca crl show                            The revocation list: number, dates, revoked serials\n  ca crl build                           Make it now (ca renew keeps it current)\n\nRun 'ca crl <verb> --help' for flags.\n\n"),
-    ("ha", "\nUsage:\n  ca ha standby add --host <host> [--port 22] [--user root] [--pass-file <f> | --identity <key>]\n                    [--host-key-fp <fp>] [--primary-addr <addr>] [--force]\n  ca ha standby rm\n  ca ha status [--live]\n  ca ha sync [--force]\n  ca ha promote [--force]\n  ca ha check | run\n\nInstall the same ca release on the standby first (do not run 'ca init' there).\nRun 'ca ha <verb> --help' for flags.\n\n"),
+    ("ha", "\nUsage:\n  ca ha standby add --host <host> [--port 22] [--user root] [--pass-file <f> | --identity <key>]\n                    [--host-key-fp <fp>] [--primary-addr <addr>] [--force]\n  ca ha standby rm\n  ca ha standby leave [--force]     (on the standby: give up the CA keys)\n  ca ha status [--live]\n  ca ha sync [--force]\n  ca ha promote [--force]\n  ca ha check | run\n\nInstall the same ca release on the standby first (do not run 'ca init' there).\nRun 'ca ha <verb> --help' for flags.\n\n"),
     ("node", "\nUsage:\n  ca node add <name> --ip <ip> --port <bootstrap-port> --user <bootstrap-user> [flags]\n  ca node rm <name> [--purge] [--with-routes]\n  ca node ls\n  ca node show <name>\n  ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]\n  ca node pin --all\n  ca node set <name> [--ip <ip>] [--ssh-port <port>]   the node moved (new address or ssh port)\n  ca node upgrade <name> | --all\n  ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update\n\nRun 'ca node <verb> --help' for flags.\n\n"),
     ("notify", "\nUsage:\n  ca notify show                        Configured destinations (URLs masked) and events\n  ca notify test [--event <e>]          Send a test message to every destination\n\nEvents: renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted ha_fenced\n\n"),
     ("pki", "\nUsage:\n  ca pki status                          Signing CA, expiries, trust bundle, certs by issuer\n  ca pki use-intermediate [--revert]     Sign with the intermediate CA from now on (root)\n  ca pki root export --output <file> [--remove]\n                                         Take the root key offline (root)\n\nRun 'ca pki <verb> --help' for flags.\n\n"),

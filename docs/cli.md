@@ -30,6 +30,7 @@ everything that does not need root.
 | `ca update --check` | Only say whether a newer release exists |
 | `ca node bundle > agent.sh` | The node agent as one script, for nodes that refuse self-update |
 | `ca ha standby add` | Add a standby control plane ([High availability](ha.md)) |
+| `ca ha standby rm` / `leave` | Release the standby: fenced, its CA keys shredded. `leave` does it on the standby itself |
 | `ca uninstall` | Remove the software; `--purge` also deletes the CA for good |
 
 ## The command list as JSON

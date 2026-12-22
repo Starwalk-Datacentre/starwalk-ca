@@ -291,8 +291,16 @@ fn print_status(
                 get_or(&rj, "primary_host", "?")
             ));
         }
+        "fenced" if ca_core::ha::released(&ctx.paths) => o.say(&format!(
+            "{} HA: RELEASED — this host was a standby; it holds no CA keys and changes nothing (ca ha status)",
+            style.mark(Mark::Warning)
+        )),
         "fenced" => o.say(&format!(
             "{} HA: FENCED — a newer control plane took over (ca ha status)",
+            style.mark(Mark::Error)
+        )),
+        "damaged" => o.say(&format!(
+            "{} HA: the role file cannot be read — this control plane changes nothing (ca ha status)",
             style.mark(Mark::Error)
         )),
         _ => {}
