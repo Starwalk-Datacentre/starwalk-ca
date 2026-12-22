@@ -28,10 +28,8 @@ you would rather not be named.
 
 | Version | Supported |
 |---|---|
-| 2.0.x | yes — the Rust rewrite, current stable, [docs/rust/contract.md](docs/rust/contract.md) |
-| 1.2.x | yes |
-| 1.1.x | yes |
-| < 1.1 | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
+| 2.2.x | yes, the newest release: every fix lands here, [docs/rust/contract.md](docs/rust/contract.md) |
+| 2.1.x and older | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
 
 ## Scope
 
