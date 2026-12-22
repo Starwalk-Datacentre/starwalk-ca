@@ -5,7 +5,7 @@
 
 mod plan;
 mod run;
-mod signer;
+pub(crate) mod signer;
 
 use ca_core::registry::Kind;
 use ca_core::render::Mark;
@@ -209,6 +209,10 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         );
         if certs.is_empty() {
             ctx.audit = Some(false);
+            // no certificate to renew, but the revocation list may be due
+            if crate::cmd::crl_needs_signer(ctx, &conf) {
+                crate::cmd::crl_keep_current(ctx, &conf, None);
+            }
             housekeeping(ctx, &reg, &conf);
             ctx.out.info("Nothing is due for renewal");
             if ctx.out.json {
@@ -300,6 +304,8 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         }
     }
     drop(env);
+    // the revocation list, with the key this run already decrypted
+    crate::cmd::crl_keep_current(ctx, &conf, Some(&signer));
     drop(signer);
 
     let report = report(&results, &started, skipped);

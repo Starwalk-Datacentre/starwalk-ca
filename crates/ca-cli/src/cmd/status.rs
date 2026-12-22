@@ -731,6 +731,24 @@ fn render_metrics(
         "Expiry of the CA certificates",
         ca_rows,
     );
+    // the revocation list, once there is one
+    if let Some(h) = super::crl_health(ctx, conf, now()).filter(|h| h.next_update > 0) {
+        metric(
+            "ca_crl_number",
+            "Number of the CRL the CA made last",
+            vec![(String::new(), h.number.to_string())],
+        );
+        metric(
+            "ca_crl_next_update_timestamp_seconds",
+            "When the CRL has to be replaced",
+            vec![(String::new(), h.next_update.to_string())],
+        );
+        metric(
+            "ca_crl_entries",
+            "Certificates on the CRL",
+            vec![(String::new(), h.entries.to_string())],
+        );
+    }
     out
 }
 

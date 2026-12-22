@@ -79,6 +79,29 @@ sudo ca ledger accept-loss  # the way out of a stopped ledger
 Certificates signed, and revocations made, after the last good record are not in the new chain:
 the old file is kept so they can be recovered by hand.
 
+## The revocation list
+
+`ca crl show` and `ca crl build` work with the certificate revocation list the CA makes at
+`/var/lib/ca/crl/ca.crl`. It is built from the ledger's revocations and from nothing else:
+
+- It is signed by the CA that signs certificates now (the intermediate while one is in use, else the
+  root), and lists the revoked certificates that CA signed. A revocation whose certificate another CA
+  signed is left out; one whose issuer the ledger does not know (it came from `state.json`) is on every
+  list.
+- An entry goes when its certificate has expired by itself. A revocation with no end date for the
+  certificate stays until the latest end of the CA certificates this host holds.
+- **A ledger that cannot be trusted gives no list.** If it does not verify, is shorter than its head
+  or is missing while its head says it existed, no list is made or replaced, and `ca crl build` says
+  why. An empty list would tell every service that nothing is revoked. Losing `state.json` does not
+  change the list.
+- The list number is the larger of the previous number plus one and the time, so a list made after
+  both the file and the record of its number were lost still outranks the ones before it.
+- A list is valid for the longest certificate lifetime among the profiles in use plus a week (14 days
+  with only the default profile). It is made again when a revocation is added or removed, when it is
+  past half its life, when it is damaged, and when another CA signs.
+
+`ca crl show` and `ca route check` only read, and are not in the audit log; `ca crl build` is.
+
 ## On a first start, and after an upgrade
 
 A control plane that has no ledger and no head starts one with its first signature, and writes a

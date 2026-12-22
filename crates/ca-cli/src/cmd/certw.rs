@@ -152,14 +152,16 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
     }
+    let mut revoked_n = 0;
     if !p.dry_run {
         // removing a cert revokes what was issued for it that has not expired
-        super::ledger::revoke(ctx, &[id.to_owned()], None, "cert rm", None).map_err(|e| {
-            die(
-                exit::FAIL,
-                format!("Nothing was removed: the ledger refused: {e}"),
-            )
-        })?;
+        revoked_n =
+            super::ledger::revoke(ctx, &[id.to_owned()], None, "cert rm", None).map_err(|e| {
+                die(
+                    exit::FAIL,
+                    format!("Nothing was removed: the ledger refused: {e}"),
+                )
+            })?;
     }
     let new = without_cert(&reg.doc, id);
     reg.write(&wopts(ctx, p), Some(&lock), new)?;
@@ -167,6 +169,9 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
     state_write(ctx, p, |st| ca_core::state::forget_cert(st, id));
+    if revoked_n > 0 {
+        super::ledger::refresh_list(ctx);
+    }
     if ctx.out.json {
         print_json(ctx, &json!({"ok": true, "removed": id}));
         return Ok(exit::OK);
@@ -413,6 +418,12 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         });
     }
 
+    // a revocation is only worth something once it is on the list: make it now, not at the next run
+    if (revoked_n > 0 || !old_serial.is_empty())
+        && let Ok(conf) = ca_core::conf::Config::load(&ctx.paths, &|w| ctx.out.warn(w))
+    {
+        super::crl_keep_current(ctx, &conf, None);
+    }
     let opt = |s: &str| {
         if s.is_empty() {
             Value::Null
