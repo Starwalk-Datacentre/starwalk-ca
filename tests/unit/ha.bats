@@ -293,16 +293,91 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
 
 # ── releasing, checking ──
 
-@test "standby rm releases the standby and shreds the HA key" {
+@test "standby rm releases the standby: fenced for good, its CA keys and passphrase shredded, the HA key gone" {
+  mkdir -p "$CA_HOME/pki/secrets"; echo "intermediate key" > "$CA_HOME/pki/secrets/intermediate_ca_key"
   enroll_standby -q
+  [ -s "$STB/secrets/ca-pass" ]; [ -s "$STB/keys/outreach-01_ed25519" ]; [ -s "$STB/pki/secrets/intermediate_ca_key" ]
   run "$CA" ha standby rm;  [ "$status" -eq 64 ]                                         # needs --yes without a terminal
   run "$CA" ha standby rm --yes
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 0 ]; [[ "$output" == *"shredded"* ]]
   [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = standalone ]
-  [ "$(stb ha status --json 2>/dev/null | jq -r .role)" = standalone ]
   [ ! -e "$CA_HOME/keys/ha_ed25519" ]; ! grep -q ca-ha-primary "$STB_AUTHKEYS"
+  # the released host reads fenced, marked released, and nothing it could sign or log in with is left
+  run --separate-stderr stb ha status --json
+  [ "$(jq -r '[.role, .released] | join(",")' <<< "$output")" = "fenced,true" ]
+  [ ! -e "$STB/secrets/ca-pass" ]; [ -z "$(ls -A "$STB/keys")" ]; [ -z "$(find "$STB/pki/secrets" -type f)" ]
+  [ ! -e "$STB/ha/heartbeat.json" ]; [ ! -e "$STB/ha/sync.json" ]
+  # its public side is only a copy of what the primary shows anyway
+  [ -f "$STB/pki/certs/root_ca.crt" ]; cmp "$CA_HOME/config/nodes.json" "$STB/config/nodes.json"
+  # and the primary's own files are untouched
+  [ -s "$CA_HOME/keys/outreach-01_ed25519" ]; [ -s "$CA_HOME/pki/secrets/intermediate_ca_key" ]
   run "$CA" ha sync;  [ "$status" -ne 0 ]
   run "$CA" ha standby rm --yes;  [ "$status" -eq 3 ]
+}
+
+@test "a released standby changes nothing, cannot take over, and is enrolled again without --force" {
+  enroll_standby -q
+  "$CA" ha standby rm --yes -q
+  run stb cert add c9 --node app-01 --service nginx --type server --san c9.test
+  [ "$status" -eq 3 ]; [[ "$output" == *"released as a standby"* ]]
+  run stb renew --all;  [ "$status" -eq 3 ]
+  run stb renew --due;  [ "$status" -eq 3 ]
+  run stb ha promote --yes --force;  [ "$status" -eq 3 ]; [[ "$output" == *"released as a standby"* ]]
+  [ "$(stb ha status --json 2>/dev/null | jq -r .role)" = fenced ]
+  run stb status;  [[ "$output" == *"RELEASED"* ]]
+  out="$(stb doctor --offline --json 2>/dev/null || true)"
+  [ "$(jq -r '[.checks[] | select(.section == "HA")][0].status' <<< "$out")" = info ]
+  [ "$(jq -r '[.checks[] | select(.section == "PKI" or .section == "Scheduling")] | length' <<< "$out")" = 0 ]   # no CA keys and no timers, so nothing there to fail
+  # a second release is not an error
+  run env SSH_ORIGINAL_COMMAND="1 release" CA_HOME="$STB" CA_HA_AUTHKEYS="$STB_AUTHKEYS" "$CA" ha recv
+  [ "$status" -eq 0 ]; [[ "$output" == *"OK"* ]]
+  # it can be a standby again: the enrollment needs no --force, because its keys are gone
+  run enroll_standby
+  [ "$status" -eq 0 ]; [[ "$output" == *"Standby ready"* ]]
+  [ "$(stb ha status --json 2>/dev/null | jq -r .role)" = standby ]
+  [ -s "$STB/secrets/ca-pass" ]
+}
+
+@test "standby leave: a standby the primary could not reach gives up its keys by itself" {
+  enroll_standby -q
+  touch "$FAKE/down.standby.test"
+  run "$CA" ha standby rm --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"did not confirm"* && "$output" == *"ca ha standby leave"* ]]
+  rm "$FAKE/down.standby.test"
+  # it still is a standby holding the keys
+  [ "$(stb ha status --json 2>/dev/null | jq -r .role)" = standby ]; [ -s "$STB/secrets/ca-pass" ]
+  run stb ha standby leave;  [ "$status" -eq 64 ]                                       # needs --yes without a terminal
+  run stb ha standby leave --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"Left HA"* && "$output" == *"sudo ca ha standby rm"* ]]
+  [ ! -e "$STB/secrets/ca-pass" ]; [ -z "$(ls -A "$STB/keys")" ]
+  [ "$(stb ha status --json 2>/dev/null | jq -r '[.role, .released] | join(",")')" = "fenced,true" ]
+  ! grep -q ca-ha-primary "$STB_AUTHKEYS"
+  run stb ha standby leave --yes;  [ "$status" -eq 0 ]; [[ "$output" == *"Already released"* ]]
+  # a primary or a lone CA holds the CA itself: nothing to leave, and nothing shredded
+  run "$CA" ha standby leave --yes;  [ "$status" -eq 3 ]; [[ "$output" == *"nothing to leave"* ]]
+  [ -s "$CA_HOME/keys/outreach-01_ed25519" ]
+}
+
+@test "a role file that is there but cannot be read stops every change; no role file is standalone" {
+  [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = standalone ]
+  mkdir -p "$CA_HOME/ha"; printf '{ not json' > "$CA_HOME/ha/role.json"
+  [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = damaged ]
+  run "$CA" cert add c9 --node app-01 --service nginx --type server --san c9.test
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot be read as a role"* ]]
+  run "$CA" renew --all;  [ "$status" -eq 3 ]
+  run "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.9 --yes
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot be read as a role"* ]]
+  run "$CA" status;  [[ "$output" == *"role file cannot be read"* ]]
+  out="$("$CA" doctor --offline --json 2>/dev/null || true)"
+  [ "$(jq -r '[.checks[] | select(.section == "HA")][0].status' <<< "$out")" = fail ]
+  # reading works, and a host that cannot tell whether it is a standby does not shred on a plain yes
+  run "$CA" cert ls;  [ "$status" -eq 0 ]
+  run "$CA" ha standby leave --yes;  [ "$status" -eq 3 ]; [[ "$output" == *"--force"* ]]
+  [ -s "$CA_HOME/keys/outreach-01_ed25519" ]
+  # removing the file on purpose makes the host standalone again
+  rm "$CA_HOME/ha/role.json"
+  run "$CA" cert add c9 --node app-01 --service nginx --type server --san c9.test
+  [ "$status" -eq 0 ]
 }
 
 @test "ha run: a primary syncs, a standby watches, anything else does nothing" {

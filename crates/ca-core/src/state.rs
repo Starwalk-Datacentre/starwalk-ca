@@ -59,14 +59,15 @@ impl State {
 
 /// `state_write`: change state.json under its own lock, atomically. Never fails
 /// the caller: a problem is reported as a warning. Does nothing under
-/// `--dry-run`, and on a standby or fenced control plane.
+/// `--dry-run`, and on a control plane that must not change anything (a standby, a fenced one,
+/// one whose HA role file is damaged).
 pub fn write(paths: &Paths, out: &Out, dry_run: bool, change: impl FnOnce(&mut Value)) {
     if dry_run {
         return;
     }
     if std::env::var_os("CA_HA_BYPASS").is_none_or(|v| v.is_empty()) {
         let role = crate::ha::role(paths);
-        if role == "standby" || role == "fenced" {
+        if crate::ha::blocks_changes(&role) {
             return;
         }
     }

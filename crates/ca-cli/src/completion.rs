@@ -191,7 +191,7 @@ __FLAGCASE__
     "profile show"|"profile set"|"profile rm"|"profile reset"|"profile apply") mapfile -t COMPREPLY < <(compgen -W "$(_ca_names profile)" -- "$cur") ;;
     "template show") mapfile -t COMPREPLY < <(compgen -W "services profiles snippets" -- "$cur") ;;
     "pki root") mapfile -t COMPREPLY < <(compgen -W "export" -- "$cur") ;;
-    "ha standby") mapfile -t COMPREPLY < <(compgen -W "add rm" -- "$cur") ;;
+    "ha standby") mapfile -t COMPREPLY < <(compgen -W "add rm leave" -- "$cur") ;;
   esac
   case "$p0" in
     completion) mapfile -t COMPREPLY < <(compgen -W "bash zsh" -- "$cur") ;;
@@ -248,7 +248,7 @@ _ca_names() {   # <kind> <tag> — node, route, cert or profile names from the r
 const ZSH_NESTED: &str = r#"# "route member", "ha standby", "pki root": one more word, then that command's flags
 _ca_nested() {
   local base="$1" sub
-  (( CURRENT == 4 )) && { case "$base" in "pki root") compadd export ;; *) compadd add rm ;; esac; return; }
+  (( CURRENT == 4 )) && { case "$base" in "pki root") compadd export ;; "ha standby") compadd add rm leave ;; *) compadd add rm ;; esac; return; }
   sub="${base// /_}_${words[4]}"; sub="${sub//-/_}"
   shift 3 words; (( CURRENT -= 3 ))
   "_ca_${sub}"

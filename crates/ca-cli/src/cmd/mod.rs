@@ -64,6 +64,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "ha status" => ha::ha_status(ctx, p),
         "ha standby add" => ha::standby_add(ctx, spec, p),
         "ha standby rm" => ha::standby_rm(ctx, p),
+        "ha standby leave" => ha::standby_leave(ctx, p),
         "ha sync" => ha::sync(ctx, p),
         "ha check" => ha::check(ctx),
         "ha run" => ha::run(ctx),

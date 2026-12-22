@@ -105,12 +105,35 @@ pub struct WriteOpts<'a> {
 
 /// `ha_refuse`: a standby or fenced control plane changes nothing.
 pub fn ha_refuse(paths: &Paths, role: &str) -> Fail {
+    if role == "fenced" && crate::ha::released(paths) {
+        return Fail::new(
+            exit::PRECOND,
+            "This host was released as a standby: its CA keys and passphrase are gone and it changes nothing. To use it as a standby again, enroll it from a primary: ca ha standby add --host <this host>".into(),
+        );
+    }
     if role == "fenced" {
         return Fail::new(
             exit::PRECOND,
             format!(
                 "This control plane was fenced: a newer one took over (epoch {} is out of date). It changes nothing. Re-adopt it as a standby from the new primary: ca ha standby add --host <this host> --force",
                 tostring(&crate::ha::registry_epoch(paths))
+            ),
+        );
+    }
+    if role == "damaged" {
+        return Fail::new(
+            exit::PRECOND,
+            format!(
+                "{} is there but cannot be read as a role, so this control plane cannot tell whether it is a primary or a copy of one. It changes nothing until that is settled. A standby copy: sudo ca ha standby leave --force. A primary or a lone CA: restore the file from a backup, or remove it on purpose",
+                paths.ha_dir.join("role.json").display()
+            ),
+        );
+    }
+    if role != "standby" {
+        return Fail::new(
+            exit::PRECOND,
+            format!(
+                "This control plane has the HA role '{role}', which this release does not know. It changes nothing: use the release that set it"
             ),
         );
     }
@@ -188,7 +211,7 @@ impl Registry {
     ) -> Result<(), Fail> {
         if std::env::var_os("CA_HA_BYPASS").is_none_or(|v| v.is_empty()) {
             let role = crate::ha::role(w.paths);
-            if role == "standby" || role == "fenced" {
+            if crate::ha::blocks_changes(&role) {
                 return Err(ha_refuse(w.paths, &role));
             }
         }

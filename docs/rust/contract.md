@@ -377,6 +377,16 @@ Where 2.0 does not print exactly what 1.2.2 prints, on purpose:
   section prints what 1.2.x prints. Like `status --live`, it compares a node's agent with
   the 2.0 agent release (see "The agent bundle"), and an HA standby with the 2.0 release
   (a standby still on 1.2.x gets "the standby runs 1.2.x, this host 2.0.0": upgrade both).
+- **Releasing a standby fences the host and shreds its CA keys.** `ca ha standby rm` (and
+  `ca ha standby leave` on the standby itself) used to clear the role and leave the host
+  reading `standalone` with the CA key, the sealed passphrase, the node keys and the
+  renew timer, so it could go on signing. The released host now reads `fenced` with
+  `released: true`, its `ca-renew.timer` and `ca-ha.timer` are disabled, and the keys
+  directory, `pki/secrets`, `secrets` and the systemd credential are shredded (places named
+  by this host's own layout, never a path from the replicated `ca.conf`). It can be
+  enrolled again without `--force`; `ca ha promote` is refused on it. A `role.json` that is
+  there but cannot be read as a role reads `damaged` and refuses every change; no file is
+  still `standalone`.
 - **`ca ha standby add` without `--primary-addr`** asks the kernel which address a
   connection leaving this host would use (a UDP socket's local address after `connect`,
   which sends nothing) in place of `hostname -I | awk '{print $1}'`; same answer on an

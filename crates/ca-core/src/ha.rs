@@ -13,19 +13,54 @@ fn read_json(p: &std::path::Path) -> Option<Value> {
         .and_then(|b| crate::json::parse(&String::from_utf8_lossy(&b)))
 }
 
-/// `ha_role`: standalone, primary, standby or fenced (whatever role.json says).
-pub fn role(paths: &Paths) -> String {
+/// How `role.json` reads. A file that is not there is a host that never joined HA: standalone.
+/// A file that is there but cannot be read, parsed or names no role is not the same thing as no
+/// file: it is damaged, and a host with a damaged role changes nothing until someone repairs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleFile {
+    Missing,
+    Valid(String),
+    Damaged,
+}
+
+/// Read `role.json` (see [`RoleFile`]).
+pub fn role_file(paths: &Paths) -> RoleFile {
     let f = paths.ha_dir.join("role.json");
     match std::fs::read(&f) {
-        Err(_) => "standalone".into(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => RoleFile::Missing,
+        Err(_) => RoleFile::Damaged,
         Ok(b) => match crate::json::parse(&String::from_utf8_lossy(&b)) {
-            None => "standalone".into(),
+            None => RoleFile::Damaged,
             Some(v) => match get(&v, "role") {
-                Some(r) if crate::json::truthy(Some(r)) => tostring(r),
-                _ => "standalone".into(),
+                Some(r) if crate::json::truthy(Some(r)) && !tostring(r).is_empty() => {
+                    RoleFile::Valid(tostring(r))
+                }
+                _ => RoleFile::Damaged,
             },
         },
     }
+}
+
+/// `ha_role`: standalone, primary, standby or fenced (whatever role.json says), or `damaged`
+/// when the file is there and cannot be read as a role. No file is standalone.
+pub fn role(paths: &Paths) -> String {
+    match role_file(paths) {
+        RoleFile::Missing => "standalone".into(),
+        RoleFile::Valid(r) => r,
+        RoleFile::Damaged => "damaged".into(),
+    }
+}
+
+/// May a control plane in this role change anything? Only a standalone one and a primary may.
+/// A standby, a fenced one, one whose role file is damaged and one with a role this release does
+/// not know all refuse: when in doubt a host that might be a copy of the CA does not act as one.
+pub fn blocks_changes(role: &str) -> bool {
+    !matches!(role, "standalone" | "primary")
+}
+
+/// Was this host released as a standby: fenced, with its CA keys and passphrase shredded?
+pub fn released(paths: &Paths) -> bool {
+    get(&role_json(paths), "released").is_some_and(|v| crate::json::truthy(Some(v)))
 }
 
 /// `ha_role_json`: role.json if it is an object, else {}.
@@ -234,6 +269,73 @@ pub fn allowed_entry(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `Paths` whose HA directory is `dir`, and nothing else matters here.
+    fn paths_with_ha_dir(dir: &std::path::Path) -> Paths {
+        let ha = dir.display().to_string();
+        Paths::resolve(&|k| (k == "CA_HA_DIR").then(|| ha.clone()), &|_| false)
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ca-ha-role-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("scratch dir");
+        d
+    }
+
+    #[test]
+    fn a_missing_role_file_is_standalone_and_a_damaged_one_is_not() {
+        let d = scratch("roles");
+        let p = paths_with_ha_dir(&d);
+        assert_eq!(role_file(&p), RoleFile::Missing);
+        assert_eq!(role(&p), "standalone");
+
+        let write = |text: &str| std::fs::write(d.join("role.json"), text).expect("write");
+        write(r#"{"role":"standby","since":"x"}"#);
+        assert_eq!(role_file(&p), RoleFile::Valid("standby".into()));
+        assert_eq!(role(&p), "standby");
+
+        // there, but not a role: none of these is "no HA"
+        for bad in [
+            "",
+            "{ not json",
+            "[]",
+            "{}",
+            r#"{"role":""}"#,
+            r#"{"role":null}"#,
+        ] {
+            write(bad);
+            assert_eq!(role_file(&p), RoleFile::Damaged, "{bad:?}");
+            assert_eq!(role(&p), "damaged", "{bad:?}");
+        }
+        // unreadable: a directory where the file should be
+        std::fs::remove_file(d.join("role.json")).expect("rm");
+        std::fs::create_dir(d.join("role.json")).expect("mkdir");
+        assert_eq!(role_file(&p), RoleFile::Damaged);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_standalone_host_and_a_primary_may_change_things() {
+        for ok in ["standalone", "primary"] {
+            assert!(!blocks_changes(ok), "{ok}");
+        }
+        for no in ["standby", "fenced", "damaged", "", "primary2", "Standby"] {
+            assert!(blocks_changes(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn released_is_a_mark_on_the_role_file() {
+        let d = scratch("released");
+        let p = paths_with_ha_dir(&d);
+        assert!(!released(&p));
+        std::fs::write(d.join("role.json"), r#"{"role":"fenced","fenced_by":"x"}"#).expect("w");
+        assert!(!released(&p));
+        std::fs::write(d.join("role.json"), r#"{"role":"fenced","released":true}"#).expect("w");
+        assert!(released(&p));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn allowed_entry_matches_the_bash_regex() {
