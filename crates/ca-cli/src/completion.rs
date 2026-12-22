@@ -26,6 +26,7 @@ fn noun_desc(noun: &str) -> &str {
         "trust" => "The trust bundle nodes verify against",
         "notify" => "Webhook and mail notifications",
         "ha" => "Control plane high availability",
+        "ledger" => "The record of every signature and revocation",
         other => other,
     }
 }

@@ -68,6 +68,16 @@ CONF
   openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d -in "$CA_HOME/keys/root_ca_key.enc" -pass "file:$pf" >/dev/null
 }
 
+@test "the ledger goes into a backup, its head does not" {
+  printf 'line\n' > "$CA_HOME/pki/ledger.jsonl"; printf '{"seq":1}\n' > "$CA_HOME/ledger.head"
+  "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
+  rm -rf "$CA_HOME"
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASSF" --yes
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CA_HOME/pki/ledger.jsonl")" = line ]
+  [ ! -e "$CA_HOME/ledger.head" ]
+}
+
 @test "backup refuses to overwrite a file or write binary to a terminal" {
   touch "$ARCHIVE"
   run "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"

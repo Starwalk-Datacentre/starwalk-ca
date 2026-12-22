@@ -307,6 +307,35 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   run "$CA" doctor --offline --json;  [ "$(jq -r '[.checks[] | select(.section == "HA")][0].status' <<< "$output")" = fail ]
 }
 
+@test "the ledger travels with the sync, a standby has no head, and a promoted one makes its own" {
+  "$CA" renew --all -q                                               # writes the ledger and its head here
+  enroll_standby -q
+  "$CA" ha sync --force -q
+  cmp "$CA_HOME/pki/ledger.jsonl" "$STB/pki/ledger.jsonl"
+  cmp "$CA_HOME/pki/ca.id" "$STB/pki/ca.id"
+  [ -s "$CA_HOME/ledger.head" ]; [ ! -e "$STB/ledger.head" ]
+  run stb ledger show
+  [ "$status" -eq 0 ]; [[ "$output" == *"Head     none: this host does not write the ledger"* ]]
+  run stb doctor --offline --json                                    # a standby is not asked for a head
+  [ "$(jq -r '[.checks[] | select(.id == "ledger")] | length' <<< "$output")" = 0 ]
+  hb_age 15; stb ha promote --yes -q
+  [ "$(cat "$STB/ledger.head")" = "$(cat "$CA_HOME/ledger.head")" ]
+  run stb ledger show
+  [ "$status" -eq 0 ]; [[ "$output" == *"matches this host's head file"* ]]
+}
+
+@test "an old primary that comes back as a standby keeps the ledger it had, and has no head" {
+  "$CA" renew --all -q
+  enroll_standby -q
+  hb_age 15; stb ha promote --yes -q
+  old="$(cat "$CA_HOME/pki/ledger.jsonl")"
+  export STB="$CA_HOME" STB_AUTHKEYS="$BATS_TEST_TMPDIR/old_authorized_keys"
+  run env CA_HOME="$BATS_TEST_TMPDIR/stb" "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.8 --yes --force
+  [ "$status" -eq 0 ]
+  [ ! -e "$CA_HOME/ledger.head" ]
+  [ "$(cat "$CA_HOME"/ledger-archive/replaced-*.jsonl)" = "$old" ]
+}
+
 @test "the old primary can come back as the new standby" {
   enroll_standby -q
   hb_age 15; stb ha promote --yes -q
