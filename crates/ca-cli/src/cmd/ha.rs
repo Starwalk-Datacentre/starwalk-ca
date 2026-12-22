@@ -833,6 +833,14 @@ pub(super) fn push(ctx: &Ctx, conf: &Config, force: bool) -> Result<(), u8> {
             &|w| ctx.out.warn(w),
         );
         ctx.out.err(&format!("Fenced by the standby: {why}"));
+        // a timer run changes the role too: it is recorded here, whoever started the sync
+        ca_core::audit::log(
+            &ctx.paths,
+            &ctx.out,
+            2,
+            &["ha".to_owned(), "sync".to_owned(), "fenced".to_owned()],
+            None,
+        );
         return Err(2);
     }
     ctx.out.err(&format!("HA sync failed: {why}"));
@@ -927,7 +935,15 @@ fn watch(ctx: &Ctx, conf: &Config) -> Result<(), Fail> {
             ));
             return Ok(());
         }
-        takeover(ctx, true, false)?;
+        let taken = takeover(ctx, true, false);
+        ca_core::audit::log(
+            &ctx.paths,
+            &ctx.out,
+            u8::from(taken.is_err()),
+            &["ha".to_owned(), "promote".to_owned(), "--auto".to_owned()],
+            None,
+        );
+        taken?;
     }
     Ok(())
 }
@@ -1187,6 +1203,23 @@ fn reply_err(ctx: &Ctx, msg: &str, code: u8) -> u8 {
 
 /// `ha_serve`: one request from the primary.
 fn serve(ctx: &mut Ctx, req: &str) -> u8 {
+    let code = serve_one(ctx, req);
+    // the timer's routine syncs and heartbeats are not recorded, but a refusal is: a fenced or
+    // split-brain peer, a payload that does not check out, a release that failed
+    let verb = req.split_whitespace().nth(1).unwrap_or("");
+    if code != 0 && matches!(verb, "sync" | "heartbeat" | "release") {
+        ca_core::audit::log(
+            &ctx.paths,
+            &ctx.out,
+            code,
+            &["ha".to_owned(), verb.to_owned(), "refused".to_owned()],
+            None,
+        );
+    }
+    code
+}
+
+fn serve_one(ctx: &mut Ctx, req: &str) -> u8 {
     if !req
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b':' | b'-'))
@@ -1289,23 +1322,20 @@ fn serve(ctx: &mut Ctx, req: &str) -> u8 {
             ctx.out.stdout("OK\n");
             0
         }
-        "release" => {
-            let done = release_local(ctx);
-            ca_core::audit::log(
-                &ctx.paths,
-                &ctx.out,
-                u8::from(done.is_err()),
-                &["ha".to_owned(), "release".to_owned()],
-                None,
-            );
-            match done {
-                Ok(()) => {
-                    ctx.out.stdout("OK\n");
-                    0
-                }
-                Err(msg) => reply_err(ctx, &msg, 1),
+        "release" => match release_local(ctx) {
+            Ok(()) => {
+                ca_core::audit::log(
+                    &ctx.paths,
+                    &ctx.out,
+                    0,
+                    &["ha".to_owned(), "release".to_owned()],
+                    None,
+                );
+                ctx.out.stdout("OK\n");
+                0
             }
-        }
+            Err(msg) => reply_err(ctx, &msg, 1),
+        },
         "sync" => {
             let seq = argv.get(2).copied().unwrap_or("");
             let want = argv.get(3).copied().unwrap_or("");

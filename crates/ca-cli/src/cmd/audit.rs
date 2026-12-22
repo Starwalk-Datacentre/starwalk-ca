@@ -71,18 +71,35 @@ pub(super) fn audit(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         }
         return Ok(exit::OK);
     }
-    // every JSON value in the files, in order (jq -s); an unreadable line is skipped
+    // every entry in the files, in order. A line that is not JSON (a torn write, a hand edit) is
+    // skipped and counted: the lines after it are still read, and stdout stays one array.
     let mut rows: Vec<Value> = Vec::new();
+    let mut damaged = 0usize;
     for f in &files {
         let text = std::fs::read(f)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
-        for v in serde_json::Deserializer::from_str(&text).into_iter::<Value>() {
-            match v {
-                Ok(v) => rows.push(v),
-                Err(_) => break,
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            // two writes that met can leave two entries on one line: whatever parses is kept
+            let mut bad = false;
+            for v in serde_json::Deserializer::from_str(line).into_iter::<Value>() {
+                match v {
+                    Ok(v) => rows.push(v),
+                    Err(_) => {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            if bad {
+                damaged += 1;
             }
         }
+    }
+    if damaged > 0 {
+        ctx.out.warn(&format!(
+            "{damaged} damaged line(s) in the audit log were skipped (the other entries are shown)"
+        ));
     }
     let (since, verb, user) = (p.get("SINCE"), p.get("VERB"), p.get("USER_F"));
     let failed = flag(p, "FAILED");
