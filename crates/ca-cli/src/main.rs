@@ -133,9 +133,6 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
 /// `ha_guard`: a standby (or fenced) control plane changes nothing, and neither does one whose
 /// HA role file is damaged or names a role this release does not know.
 fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
-    if std::env::var_os("CA_HA_BYPASS").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
     let role = ca_core::ha::role(&ctx.paths);
     if !ca_core::ha::blocks_changes(&role) {
         return None;

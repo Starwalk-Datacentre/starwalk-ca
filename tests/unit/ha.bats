@@ -73,7 +73,7 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
 
 @test "standby add checks before it changes anything" {
   run "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.9 --dry-run
-  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing was changed"* ]]; [ ! -e "$CA_HA_DIR/role.json" ] || [ ! -s "$CA_HA_DIR/role.json" ]
+  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing was changed"* ]]; [ ! -s "$CA_HOME/ha/role.json" ]
   run "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/nope" --primary-addr 10.9.9.9 --yes
   [ "$status" -eq 64 ]
   run "$CA" ha standby add --host standby.test --user someone --identity "$BATS_TEST_TMPDIR/bootstrap_key" --yes
@@ -264,6 +264,26 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ ! -e "$FAKE/nodes/10.0.0.1/etc/certs/outreach_web.test.crt" ]        # nothing was changed on the nodes
   # and the old primary's own housekeeping already found out: its sync was refused
   [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = fenced ]
+}
+
+@test "no environment variable lifts a fence, skips a sync or moves the role" {
+  enroll_standby -q
+  hb_age 15; stb ha promote --yes -q
+  run "$CA" ha sync --force;  [ "$status" -eq 2 ]                                   # the old primary learns it is fenced
+  for v in CA_HA_BYPASS=1 CA_HA_BYPASS_SYNC=1 "CA_HA_DIR=$BATS_TEST_TMPDIR/elsewhere"; do
+    run env "$v" "$CA" cert add c9 --node app-01 --service nginx --type server --san c9.test
+    [ "$status" -eq 3 ]; [[ "$output" == *"was fenced"* ]]
+    run env "$v" "$CA" renew --due;  [ "$status" -eq 3 ]
+  done
+  [ ! -e "$BATS_TEST_TMPDIR/elsewhere" ]
+  [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = fenced ]
+}
+
+@test "CA_HA_BYPASS_SYNC does not turn a sync into nothing" {
+  enroll_standby -q
+  : > "$FAKE/ha.calls"
+  CA_HA_BYPASS_SYNC=1 "$CA" ha sync --force -q
+  [ "$(grep -c ' sync ' "$FAKE/ha.calls")" -eq 1 ]
 }
 
 @test "the new primary refuses the old one's syncs, which then knows it is fenced and changes nothing" {

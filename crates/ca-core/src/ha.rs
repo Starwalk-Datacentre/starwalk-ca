@@ -270,16 +270,16 @@ pub fn allowed_entry(path: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A `Paths` whose HA directory is `dir`, and nothing else matters here.
+    /// A `Paths` for a CA_HOME at `dir`: its HA directory is `dir/ha`, and nothing else matters here.
     fn paths_with_ha_dir(dir: &std::path::Path) -> Paths {
-        let ha = dir.display().to_string();
-        Paths::resolve(&|k| (k == "CA_HA_DIR").then(|| ha.clone()), &|_| false)
+        let home = dir.display().to_string();
+        Paths::resolve(&|k| (k == "CA_HOME").then(|| home.clone()), &|_| false)
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("ca-ha-role-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("scratch dir");
+        std::fs::create_dir_all(d.join("ha")).expect("scratch dir");
         d
     }
 
@@ -290,7 +290,8 @@ mod tests {
         assert_eq!(role_file(&p), RoleFile::Missing);
         assert_eq!(role(&p), "standalone");
 
-        let write = |text: &str| std::fs::write(d.join("role.json"), text).expect("write");
+        let write =
+            |text: &str| std::fs::write(d.join("ha").join("role.json"), text).expect("write");
         write(r#"{"role":"standby","since":"x"}"#);
         assert_eq!(role_file(&p), RoleFile::Valid("standby".into()));
         assert_eq!(role(&p), "standby");
@@ -309,8 +310,8 @@ mod tests {
             assert_eq!(role(&p), "damaged", "{bad:?}");
         }
         // unreadable: a directory where the file should be
-        std::fs::remove_file(d.join("role.json")).expect("rm");
-        std::fs::create_dir(d.join("role.json")).expect("mkdir");
+        std::fs::remove_file(d.join("ha").join("role.json")).expect("rm");
+        std::fs::create_dir(d.join("ha").join("role.json")).expect("mkdir");
         assert_eq!(role_file(&p), RoleFile::Damaged);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -330,9 +331,17 @@ mod tests {
         let d = scratch("released");
         let p = paths_with_ha_dir(&d);
         assert!(!released(&p));
-        std::fs::write(d.join("role.json"), r#"{"role":"fenced","fenced_by":"x"}"#).expect("w");
+        std::fs::write(
+            d.join("ha").join("role.json"),
+            r#"{"role":"fenced","fenced_by":"x"}"#,
+        )
+        .expect("w");
         assert!(!released(&p));
-        std::fs::write(d.join("role.json"), r#"{"role":"fenced","released":true}"#).expect("w");
+        std::fs::write(
+            d.join("ha").join("role.json"),
+            r#"{"role":"fenced","released":true}"#,
+        )
+        .expect("w");
         assert!(released(&p));
         let _ = std::fs::remove_dir_all(&d);
     }
