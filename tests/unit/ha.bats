@@ -223,6 +223,9 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   CA_SKIP_TCP_PROBE= run stb ha check;   [ "$status" -eq 0 ]
   [ "$(stb ha status --json 2>/dev/null | jq -r .role)" = primary ]
   [ "$(jq -r .epoch "$STB/config/nodes.json")" = 2 ]
+  # a takeover by the timer is in the audit log of the host that took over
+  run --separate-stderr stb audit --verb "ha promote" --json
+  [ "$(jq -r '[.[] | select(.args | index("--auto")) | .result] | join(",")' <<< "$output")" = ok ]
 }
 
 @test "without the opt-in a silent primary never triggers a takeover" {
@@ -271,6 +274,12 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ "$status" -eq 2 ]; [[ "$output" == *"Fenced by the standby"* ]]
   [ "$("$CA" ha status --json 2>/dev/null | jq -r .role)" = fenced ]
   [ "$(notified ha_fenced)" -eq 1 ]
+  # the refusal is in the new primary's audit log, and the old primary's own fencing in its own;
+  # the routine syncs are in neither
+  run --separate-stderr stb audit --verb "ha sync" --json
+  [ "$(jq -r '[.[] | .exit] | join(",")' <<< "$output")" = 3 ]
+  run --separate-stderr "$CA" audit --verb "ha sync" --json
+  [ "$(jq -r '[.[] | "\(.args | join(" ")):\(.exit)"] | join(",")' <<< "$output")" = "fenced:2" ]
   run "$CA" cert add c9 --node app-01 --service nginx --type server --san c9.test
   [ "$status" -eq 3 ]; [[ "$output" == *"was fenced"* && "$output" == *"--force"* ]]
   run "$CA" renew --due;   [ "$status" -eq 3 ]

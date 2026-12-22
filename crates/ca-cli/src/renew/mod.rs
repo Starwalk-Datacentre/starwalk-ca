@@ -306,6 +306,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
             .as_u64()
             .unwrap_or(0),
     );
+    ctx.audit_detail = Some(json!({"renewed": ok_n, "failed": fail_n, "halted": halted_n}));
     let r = report.clone();
     state_write(&ctx.paths, &ctx.out, false, move |doc| {
         if let Some(o) = doc.as_object_mut() {

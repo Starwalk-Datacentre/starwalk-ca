@@ -37,6 +37,10 @@ pub(crate) struct Ctx {
     /// a command's own say on the audit log (`ca renew` records only runs
     /// that got the renew lock, and not timer ticks with nothing to do)
     pub audit: Option<bool>,
+    /// what a command did, for its audit entry (`ca renew`: how many renewed, failed and halted).
+    /// Absent when the command stopped before it did anything: an entry never reports the counts
+    /// of an earlier run.
+    pub audit_detail: Option<ca_core::json::Value>,
 }
 
 impl Ctx {
@@ -89,6 +93,7 @@ fn main() -> ExitCode {
         child_env: Vec::new(),
         not_ported: false,
         audit: None,
+        audit_detail: None,
     };
     let code = run(&mut ctx, &args);
     ca_core::secret::forget();
@@ -114,7 +119,7 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
     let audit = ca_core::audit::wanted(args) && cmd != "renew";
     let code = dispatch(ctx, cmd, args);
     if ctx.audit.unwrap_or(audit) && !ctx.not_ported {
-        ca_core::audit::log(&ctx.paths, &ctx.out, code, args, None);
+        ca_core::audit::log(&ctx.paths, &ctx.out, code, args, ctx.audit_detail.take());
     }
     // a primary hands every change to its standby right away (the timer is
     // only the safety net); renew (excluded from `audit`) does this itself,
