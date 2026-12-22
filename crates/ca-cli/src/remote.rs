@@ -23,9 +23,12 @@ pub(crate) fn epoch(reg_doc: &Value) -> String {
     field_or(reg_doc, "epoch", "1")
 }
 
-/// The ssh options of key-based connections (`_ssh_opts`).
-pub(crate) fn options(paths: &Paths, host_keys: HostKeys) -> Options {
-    Options::from_env(paths.known_hosts.clone(), host_keys)
+/// The ssh options of key-based connections (`_ssh_opts`). A host is trusted only when its key is
+/// pinned in known_hosts, on every path that signs, writes to a node or only looks: nothing here
+/// pins a key on first contact. The pins are made by `ca node add`, `node pin`, `node set` and
+/// `ha standby add`, after the operator has seen the fingerprint.
+pub(crate) fn options(paths: &Paths) -> Options {
+    Options::from_env(paths.known_hosts.clone(), HostKeys::Strict)
 }
 
 /// `_ssh_prepare`: the run directory, and an empty known_hosts if none.
@@ -297,7 +300,7 @@ pub(crate) fn peer_call(
         "ha-peer",
         dest,
         Auth::Key(PathBuf::from(key)),
-        options(paths, HostKeys::Strict),
+        options(paths),
         epoch,
     );
     let o = link.exec(&format!("{epoch} {verb}"), stdin);
@@ -317,4 +320,15 @@ pub(crate) fn ha_reply<'a>(reply: &'a str, key: &str) -> &'a str {
         .lines()
         .find_map(|l| l.strip_prefix(prefix.as_str()))
         .unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_key_is_never_trusted_on_first_contact() {
+        let paths = Paths::resolve(&|_| None, &|_| false);
+        assert_eq!(options(&paths).host_keys, HostKeys::Strict);
+    }
 }

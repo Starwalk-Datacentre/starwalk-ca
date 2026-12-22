@@ -321,7 +321,7 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             && !tostring(get(&entry, "agent").unwrap_or(&Value::Null)).is_empty();
         if is_agent {
             crate::remote::prepare(&ctx.paths);
-            let opts = crate::remote::options(&ctx.paths, ca_ssh::client::HostKeys::AcceptNew);
+            let opts = crate::remote::options(&ctx.paths);
             let link =
                 crate::remote::Link::node(&node, &entry, &opts, &crate::remote::epoch(&reg.doc));
             let r = crate::remote::agent_raw(&link, &["remove", id], b"");

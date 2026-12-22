@@ -13,7 +13,6 @@ use ca_core::registry::Registry;
 use ca_core::store::{Lock, LockError};
 use ca_core::templates::Templates;
 use ca_core::{Fail, exit};
-use ca_ssh::client::HostKeys;
 
 use super::{die, print_json, service_json, templates, usage};
 use crate::Ctx;
@@ -166,7 +165,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         }
     };
 
-    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     let epoch = remote::epoch(&reg.doc);
     let tpl = templates(ctx);
     let all_certs = reg.all_certs();

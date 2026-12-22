@@ -307,8 +307,8 @@ const REPEATED: [(&str, Mark, &str); 4] = [
     ("reach", Mark::Error, "{n} nodes did not answer"),
     (
         "hostkey",
-        Mark::Warning,
-        "{n} nodes have no pinned host key (pinned on first contact)",
+        Mark::Error,
+        "{n} nodes have no pinned host key, so they are not contacted",
     ),
     (
         "agent",
@@ -1103,7 +1103,7 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
         return;
     };
     remote::prepare(&ctx.paths);
-    let opts = remote::options(&ctx.paths, ca_ssh::client::HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     let epoch = remote::epoch(&reg.doc);
     let release = crate::bundle::release(&ctx.paths).ok();
     // the roots this CA's trust bundle holds, as a node pins them
@@ -1129,10 +1129,11 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
             c.add_node(
                 &n,
                 checks::NODE_HOSTKEY,
-                "warn",
-                &format!("{n}: no pinned host key for {ip}:{port} (pinned on first contact)"),
-                &format!("ca node pin {n}"),
+                "fail",
+                &format!("{n}: no pinned host key for {ip}:{port}, so it is not contacted"),
+                &format!("check its fingerprint, then: ca node pin {n}"),
             );
+            continue;
         }
         if !remote::tcp_probe(&ip, &port, 3) {
             seen(&n, false, "port not reachable", None);
@@ -1946,22 +1947,25 @@ mod tests {
         let pin = |n: &str| {
             check(
                 "Nodes",
-                "warn",
+                "fail",
                 &format!("{n}.hostkey"),
-                &format!("{n}: no pinned host key for 10.0.0.1:22"),
-                &format!("ca node pin {n}"),
+                &format!("{n}: no pinned host key for 10.0.0.1:22, so it is not contacted"),
+                &format!("check its fingerprint, then: ca node pin {n}"),
             )
         };
         let checks = [pin("a-01"), pin("b-01"), pin("c-01")];
         let out = text(&checks, false);
         assert!(
             out.contains(
-                "3 nodes have no pinned host key (pinned on first contact): a-01 b-01 c-01"
+                "3 nodes have no pinned host key, so they are not contacted: a-01 b-01 c-01"
             ),
             "{out}"
         );
-        assert!(out.contains("→ ca node pin <name>"), "{out}");
-        assert_eq!(out.matches("▲").count(), 2, "{out}"); // the summary and the one line
+        assert!(
+            out.contains("→ check its fingerprint, then: ca node pin <name>"),
+            "{out}"
+        );
+        assert_eq!(out.matches("✖").count(), 2, "{out}"); // the summary and the one line
         // two nodes stay as they are
         let two = text(&[pin("a-01"), pin("b-01")], false);
         assert!(

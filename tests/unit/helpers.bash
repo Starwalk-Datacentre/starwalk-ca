@@ -82,6 +82,8 @@ setup_fake_nodes() {
     printf 'validate = test -e %s/nodes/%s/valid\nreload = true\nhealth = true\n' "$FAKE" "$ip" \
       > "$FAKE/nodes/$ip/etc/ca-agent/services/nginx.conf"
     touch "$FAKE/nodes/$ip/valid"
+    # the node is pinned, as an enrollment leaves it: a host with no pin is not contacted
+    echo "$ip ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake" >> "$CA_HOME/config/known_hosts"
   done
   cat > "$FAKE/bin/ssh" <<'SSH'
 #!/bin/bash

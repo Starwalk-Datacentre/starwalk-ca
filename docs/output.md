@@ -171,17 +171,20 @@ The report starts with the verdict, and everything after it is something to read
 ```
 CA doctor · 2026-12-16 10:25 UTC
 
-✖ 2 failed   ·   8 warnings   ·   24 passed   ·   2 notes
+✖ 4 failed   ·   8 warnings   ·   24 passed   ·   2 notes
 
 Failed
   Certs
     ✖ 1 cert(s) expired: db.internal
         → ca renew --due
+  Nodes
+    ✖ 3 nodes have no pinned host key, so they are not contacted: edge-01 edge-02 db-01
+        → check its fingerprint, then: ca node pin <name>
 
 Warnings
   Nodes
-    ▲ 3 nodes have no pinned host key (pinned on first contact): edge-01 edge-02 db-01
-        → ca node pin <name>
+    ▲ 3 legacy nodes without an agent (broad sudo rules): web-01 web-02 web-03
+        → ca node upgrade <name>
 
 24 passing checks not shown: ca doctor --all lists them
 ```

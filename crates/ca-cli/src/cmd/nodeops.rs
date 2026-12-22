@@ -11,7 +11,7 @@ use ca_core::json::{self, Value, get, json, tostring};
 use ca_core::registry::{Registry, route_apps, with};
 use ca_core::secret::{self, Secret};
 use ca_core::{Fail, exit};
-use ca_ssh::client::{Auth, Dest, HostKeys, Options, shell_quote};
+use ca_ssh::client::{Auth, Dest, Options, shell_quote};
 use ca_ssh::known_hosts::{self, host_pattern};
 use zeroize::Zeroizing;
 
@@ -128,6 +128,61 @@ pub(super) fn ssh_pin(
         for (t, k) in &scanned {
             let _ = ca_ssh::client::append_pin(&ctx.paths.known_hosts, &pat, t, k);
         }
+    }
+    Ok(true)
+}
+
+/// `ca node pin --reset`: pin the key the host presents now in place of the one pinned, but only
+/// after it is confirmed (the fingerprint given with `--host-key-fp`, or a yes once the operator
+/// has seen it). The old pin stays until then, so a reset that is refused, fails, or finds the node
+/// down leaves a host that is refused, never one that is trusted on first contact.
+fn ssh_repin(ctx: &Ctx, p: &Parsed, host: &str, port: &str, expected: &str) -> Result<bool, Fail> {
+    let o = &ctx.out;
+    remote::prepare(&ctx.paths);
+    let scanned = scan(host, port);
+    if scanned.is_empty() {
+        o.err(&format!("Could not read a host key from {host}:{port}"));
+        o.stderr(
+            "    The pinned key was left as it was. Check the address and port, and that sshd answers there.\n",
+        );
+        return Ok(false);
+    }
+    let fps = fingerprints(&scanned);
+    let have = pinned(ctx, host, port);
+    if any_of(&have, &scanned) {
+        o.ok(&format!("Host key for {host}:{port} already pinned"));
+        return Ok(true);
+    }
+    if !have.is_empty() {
+        o.say(&format!(
+            "  Pinned until now: {}",
+            fingerprints(&have).join(" ")
+        ));
+    }
+    if expected.is_empty() {
+        o.say(&format!("  Host key fingerprints for {host}:{port} now:"));
+        for f in &fps {
+            o.say(&format!("    {f}"));
+        }
+        o.say("  Compare with the node's: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub");
+        if !confirm(ctx, p, "Trust this host key instead of the pinned one?")? {
+            o.err("Host key not trusted — the old pin was kept");
+            return Ok(false);
+        }
+    } else if fps.iter().any(|f| f == expected) {
+        o.ok("Host key matches the expected fingerprint");
+    } else {
+        o.err(&format!(
+            "Host key for {host}:{port} does not match --host-key-fp {expected}"
+        ));
+        o.err(&format!("  presented: {}", fps.join(" ")));
+        o.err("  The old pin was kept");
+        return Ok(false);
+    }
+    unpin(ctx, host, port);
+    let pat = host_pattern(host, port);
+    for (t, k) in &scanned {
+        let _ = ca_ssh::client::append_pin(&ctx.paths.known_hosts, &pat, t, k);
     }
     Ok(true)
 }
@@ -497,8 +552,7 @@ fn add_steps(
     // through the node's regular ssh port, the way every later call reaches it
     ctx.out.info("Verifying the agent answers on the CA key...");
     let epoch = remote::epoch(&reg.doc);
-    let mut opts = remote::options(&ctx.paths, HostKeys::Strict);
-    opts.host_keys = HostKeys::Strict;
+    let opts = remote::options(&ctx.paths);
     let probe = Link::new(
         name,
         Dest {
@@ -656,7 +710,7 @@ pub(super) fn bootstrap_link(
     identity: Option<&Path>,
     pass: Secret,
 ) -> Link {
-    let mut opts: Options = remote::options(&ctx.paths, HostKeys::Strict);
+    let mut opts: Options = remote::options(&ctx.paths);
     opts.connect_timeout = Duration::from_secs(10);
     let auth = if let Some(k) = identity {
         Auth::Key(k.to_path_buf())
@@ -704,18 +758,13 @@ pub(super) fn pin(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     for n in &names {
         let node = reg.node(n).cloned().unwrap_or(Value::Null);
         let (ip, port) = (node_ip(&node), node_port(&node));
-        if reset {
-            if !confirm(
-                ctx,
-                p,
-                &format!("Forget the pinned host key for {n} ({ip}:{port})?"),
-            )? {
-                continue;
-            }
-            unpin(ctx, &ip, &port);
-        }
         ctx.out.info(&format!("{n} ({ip}:{port})"));
-        if ssh_pin(ctx, p, &ip, &port, host_fp, &[])? {
+        let done = if reset {
+            ssh_repin(ctx, p, &ip, &port, host_fp)?
+        } else {
+            ssh_pin(ctx, p, &ip, &port, host_fp, &[])?
+        };
+        if done {
             let fp = pinned_fps(ctx, &ip, &port);
             reg_update(ctx, p, |doc| {
                 map_nodes(
@@ -1013,7 +1062,7 @@ pub(super) fn set(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, F
     if let Some(n) = reg.node(name)
         && json::truthy(get(n, "agent"))
     {
-        let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+        let opts = remote::options(&ctx.paths);
         let link = Link::node(name, n, &opts, &remote::epoch(&reg.doc));
         remote::prepare(&ctx.paths);
         if agent_raw(&link, &["hello"], b"").code == 0 {
@@ -1227,7 +1276,7 @@ fn upgrade_one(
     let (ip, port) = (node_ip(&node), node_port(&node));
     let user = json::get_or(&node, "cert_user", "cert");
     let epoch = remote::epoch(&reg.doc);
-    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     o.info(&format!("{n}: {action}"));
 
     // agent requests, their messages printed (and the last kept)
