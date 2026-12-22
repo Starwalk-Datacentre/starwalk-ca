@@ -93,8 +93,9 @@ What it downloads depends on how StarWalk CA was installed:
 | a `.deb` | `starwalk-ca_<version>_<amd64\|arm64>.deb`, with `apt-get` | `sudo ca upgrade <older version>` |
 | an `.rpm` | `starwalk-ca-<version>-1.<arch>.rpm`, with `dnf` or `yum` | `sudo ca upgrade <older version>` |
 
-Either way the file is checked against the release's signed `SHA256SUMS` before anything runs (and
-the signature too when `cosign` is installed), and a tarball's `ca` must be built for this machine.
+Either way the file is checked against the release's signed `SHA256SUMS` before anything runs, the
+signature is checked with `cosign` (without it `ca upgrade` refuses the release unless you add
+`--allow-unsigned`), and a tarball's `ca` must be built for this machine.
 Your configuration and data are snapshotted to `/var/backups/starwalk-ca` first. There is no
 package repository yet, so `apt upgrade` and `dnf upgrade` do not see new releases: use
 `ca upgrade`.

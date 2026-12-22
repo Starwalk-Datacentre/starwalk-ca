@@ -56,6 +56,8 @@ Q
 echo "\$*" >> "$L/dnf"
 Q
   chmod +x "$B"/*
+  # cosign: says yes and records what it was asked (the release below has a bundle for it)
+  printf '#!/bin/bash\necho "$*" >> "%s/cosign"\n' "$L" > "$B/cosign"; chmod +x "$B/cosign"
   export PATH="$B:$PATH"
 }
 
@@ -69,6 +71,7 @@ release() {
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca_${v}_all.deb"
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca-$v-1.noarch.rpm"
   (cd "$d" && sha256sum starwalk-ca-"$v".tar.gz starwalk-ca_"$v"_all.deb starwalk-ca-"$v"-1.noarch.rpm > SHA256SUMS)
+  echo '{}' > "$d/SHA256SUMS.sigstore.json"
 }
 
 # as a package install: this checkout is the package's code directory

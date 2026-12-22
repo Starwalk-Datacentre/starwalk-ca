@@ -55,6 +55,13 @@ if [[ "$1" == -q && "$2" == starwalk-ca ]]; then [[ "${INSTALLED:-}" == rpm ]]; 
 [[ "$3" == '%{NAME}' ]] && sed -n 1p "$4" || sed -n 2p "$4"
 Q
   printf '#!/bin/bash\necho "$*" >> "%s/dnf"\n' "$L" > "$B/dnf"
+  # cosign: the real one needs the network and a real signature. This one records what it was
+  # asked and says yes, unless $L/cosign-fails exists
+  cat > "$B/cosign" <<COSIGN
+#!/bin/bash
+echo "\$*" >> "$L/cosign"
+[[ ! -e "$L/cosign-fails" ]]
+COSIGN
   chmod +x "$B"/*
   export PATH="$B:$PATH" INSTALLED=deb CA_PACKAGE_DIR="$REPO_ROOT"
 }
@@ -67,6 +74,7 @@ release() {
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca_${v}_${da}.deb"
   printf 'starwalk-ca\n%s\n' "$v" > "$d/starwalk-ca-$v-1.$rpa.rpm"
   (cd "$d" && sha256sum ./*.deb ./*.rpm | sed 's#  \./#  #' > SHA256SUMS)
+  echo '{}' > "$d/SHA256SUMS.sigstore.json"          # what cosign is asked to check
 }
 
 @test "a .deb install upgrades to the package built for this machine" {
@@ -116,4 +124,15 @@ release() {
   [ "$status" -eq 3 ]; [[ "$output" == *"1.2.2 is older than 2.0.0"* ]]
   ! grep -q releases/download "$L/curl" 2>/dev/null
   [ ! -e "$L/apt" ]; [ ! -e "$L/dnf" ]
+}
+
+@test "a package release is refused without cosign, and installs with --allow-unsigned" {
+  rm -f "$B/cosign"
+  if command -v cosign >/dev/null; then skip "cosign is installed on this machine"; fi
+  run "$CA" update --yes
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot be verified"* ]]
+  [ ! -e "$L/apt" ]
+  run "$CA" update --yes --allow-unsigned
+  [ "$status" -eq 0 ]; [[ "$output" == *"--allow-unsigned was given"* ]]
+  [ -e "$L/apt" ]
 }

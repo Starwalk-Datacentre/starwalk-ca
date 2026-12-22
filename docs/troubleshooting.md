@@ -10,7 +10,7 @@ sudo ca doctor
 
 | You see | Do this |
 |---|---|
-| `cosign not installed: verifying checksums only` | Not an error. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify the signature too |
+| `cosign is not installed, so this release cannot be verified` | Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and run `ca upgrade` again. `--allow-unsigned` installs on the checksum alone, which says nothing about who built the release |
 | `Clock is not NTP-synchronised` | Turn on chrony or systemd-timesyncd. Short-lived certificates need the right time |
 | `Run ca as root` | Put `sudo` in front |
 

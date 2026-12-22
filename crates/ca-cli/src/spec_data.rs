@@ -934,6 +934,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         opts: &[
             OptSpec { flag: "--check", kind: Kind::Bool, required: false, var: "CHECK", help: "Only say whether a newer release exists; change nothing", default: "false" },
             OptSpec { flag: "--force", kind: Kind::Bool, required: false, var: "FORCE", help: "Reinstall the newest release even if it is installed already", default: "false" },
+            OptSpec { flag: "--allow-unsigned", kind: Kind::Bool, required: false, var: "ALLOW_UNSIGNED", help: "Install although cosign is not installed to verify the release (its checksum list proves nothing about who built it)", default: "false" },
         ],
         examples: &[
             "sudo ca update --check",
@@ -954,6 +955,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
             OptSpec { flag: "--rollback", kind: Kind::Bool, required: false, var: "ROLLBACK", help: "Switch back to the previous release (tarball installs)", default: "false" },
             OptSpec { flag: "--list", kind: Kind::Bool, required: false, var: "LIST", help: "List installed releases", default: "false" },
             OptSpec { flag: "--force", kind: Kind::Bool, required: false, var: "FORCE", help: "Reinstall even if that version is already current", default: "false" },
+            OptSpec { flag: "--allow-unsigned", kind: Kind::Bool, required: false, var: "ALLOW_UNSIGNED", help: "Install although cosign is not installed to verify the release (its checksum list proves nothing about who built it)", default: "false" },
         ],
         examples: &[
             "sudo ca upgrade                   # the newest release",

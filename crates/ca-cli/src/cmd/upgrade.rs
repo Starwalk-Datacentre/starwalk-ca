@@ -265,8 +265,11 @@ fn latest(repo: &str) -> Option<String> {
 }
 
 /// `_upgrade_fetch_sums <version> <dir>`: the release's SHA256SUMS into
-/// `dir`, its sigstore signature checked when cosign is installed.
-fn fetch_sums(ctx: &Ctx, repo: &str, version: &str, dir: &Path) -> Result<(), Fail> {
+/// `dir`, its sigstore signature checked with `cosign`. Without cosign the release cannot be
+/// verified and is refused: the checksum list comes from the same place as the release, so it
+/// shows the download is whole and nothing about who built it. `--allow-unsigned` accepts that
+/// knowingly.
+fn fetch_sums(ctx: &Ctx, p: &Parsed, repo: &str, version: &str, dir: &Path) -> Result<(), Fail> {
     let base = format!("https://github.com/{repo}/releases/download/v{version}");
     let sums_path = dir.join("SHA256SUMS");
     if !curl_download(&[
@@ -312,9 +315,15 @@ fn fetch_sums(ctx: &Ctx, repo: &str, version: &str, dir: &Path) -> Result<(), Fa
             ));
         }
         ctx.out.ok("Release signature verified (sigstore)");
+    } else if flag(p, "ALLOW_UNSIGNED") {
+        ctx.out.warn(
+            "cosign is not installed and --allow-unsigned was given: the release is checked against its SHA256SUMS only, a list that comes from the same place as the release and says nothing about who built it",
+        );
     } else {
-        ctx.out
-            .warn("cosign not installed: checksums verified, signature not checked");
+        return Err(die(
+            exit::PRECOND,
+            "cosign is not installed, so this release cannot be verified. Install cosign and run this again. Only if you trust the download and the network it came over, add --allow-unsigned: the checksum list comes from the same place as the release and says nothing about who built it",
+        ));
     }
     Ok(())
 }
@@ -703,7 +712,7 @@ fn install_package(
     ctx.out.info(&format!(
         "Downloading the v{version} {kind} package from {repo}..."
     ));
-    fetch_sums(ctx, &repo, &version, &work)?;
+    fetch_sums(ctx, p, &repo, &version, &work)?;
     let sums_text = std::fs::read_to_string(work.join("SHA256SUMS")).unwrap_or_default();
     let asset = sums_text
         .lines()
@@ -1087,7 +1096,7 @@ fn upgrade_core(
         ]) {
             return Err(die(exit::FAIL, format!("Download failed: {base}/{asset}")));
         }
-        fetch_sums(ctx, &repo, v, &work)?;
+        fetch_sums(ctx, p, &repo, v, &work)?;
         checksums_path = work.join("SHA256SUMS").to_string_lossy().into_owned();
         tarball = tb;
     }
