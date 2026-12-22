@@ -45,7 +45,7 @@ starts with 2.0.2.
 ## Download
 
 ```sh
-v=2.1.0
+v=2.2.0
 arch="$(uname -m)"
 base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
 for f in "starwalk-ca-$v-$arch.tar.gz" "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
@@ -87,7 +87,7 @@ cosign verify-blob --bundle "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
 `node/get.sh` runs `node-install.sh` on a server, and checks it the same way first:
 
 ```sh
-v=2.1.0
+v=2.2.0
 base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
 curl -fsSLO "$base/node-install.sh" "$base/node-install.sh.sigstore.json"
 cosign verify-blob --bundle node-install.sh.sigstore.json \
@@ -175,13 +175,13 @@ above, after the image workflow has checked `SHA256SUMS` and its signature the s
 tarballs':
 
 ```sh
-cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.1.0 \
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.2.0 \
   --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 The image also carries an SBOM and build provenance, which you can read with
-`docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.1.0 --format '{{ json .SBOM }}'`
+`docker buildx imagetools inspect ghcr.io/starwalk-datacentre/starwalk-ca:2.2.0 --format '{{ json .SBOM }}'`
 (or `.Provenance`).
 
 ## Packages

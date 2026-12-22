@@ -157,7 +157,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "ca-agent"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "aws-lc-rs",
  "ca-core",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "ca-cli"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "ansi-to-tui",
  "ca-core",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "ca-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "miniz_oxide",
  "rustix",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "ca-pki"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "aws-lc-rs",
  "ca-core",
@@ -206,11 +206,11 @@ dependencies = [
 
 [[package]]
 name = "ca-proto"
-version = "2.1.0"
+version = "2.2.0"
 
 [[package]]
 name = "ca-ssh"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "aws-lc-rs",
  "ca-core",
