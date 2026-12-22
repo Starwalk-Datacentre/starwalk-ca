@@ -42,8 +42,16 @@ fn unique_sorted(mut v: Vec<String>) -> Vec<String> {
     v
 }
 
-/// `renew_due`: the certs that need renewing now, each with `due_reason`.
-pub(super) fn due(certs: Vec<Value>, st: &State, tpl: &Templates, now: i64) -> Vec<Value> {
+/// `renew_due`: the certs that need renewing now, each with `due_reason`. A cert that already ends
+/// when the signing CA does (`ca_end`) is not due however little is left: a new one would end the
+/// same day, and the timer would issue it again every tick until the CA is rotated.
+pub(super) fn due(
+    certs: Vec<Value>,
+    st: &State,
+    tpl: &Templates,
+    now: i64,
+    ca_end: Option<i64>,
+) -> Vec<Value> {
     let mut rb_of: HashMap<String, Option<f64>> = HashMap::new();
     certs
         .into_iter()
@@ -63,8 +71,9 @@ pub(super) fn due(certs: Vec<Value>, st: &State, tpl: &Templates, now: i64) -> V
                 (Some(_), None) => (true, "profile unusable".to_owned()),
                 (Some(t), Some(rb)) => {
                     let left = t - now;
+                    let at_ca_end = left > 0 && ca_end.is_some_and(|end| t >= end);
                     #[allow(clippy::cast_precision_loss)]
-                    let d = (left as f64) <= rb;
+                    let d = (left as f64) <= rb && !at_ca_end;
                     let why = if left <= 0 {
                         "expired".to_owned()
                     } else {

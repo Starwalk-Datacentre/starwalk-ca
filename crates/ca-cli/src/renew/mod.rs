@@ -139,7 +139,11 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
 
     if p.dry_run {
         if due_only {
-            certs = plan::due(certs, &State::load(&ctx.paths), &tpl, now());
+            // a dry run reads the configuration only to see when the signing CA ends
+            let ca_end = Config::load(&ctx.paths, &|_| {})
+                .ok()
+                .and_then(|c| signer::signing_end(&c));
+            certs = plan::due(certs, &State::load(&ctx.paths), &tpl, now(), ca_end);
         }
         let jobs = plan::plan(&certs, &order, &targets);
         let (head, text, doc) = plan::dry_run(&jobs, skipped, parallel);
@@ -196,7 +200,13 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
                "certs": [], "routes": [], "groups": []})
     };
     if due_only {
-        certs = plan::due(certs, &State::load(&ctx.paths), &tpl, now());
+        certs = plan::due(
+            certs,
+            &State::load(&ctx.paths),
+            &tpl,
+            now(),
+            signer::signing_end(&conf),
+        );
         if certs.is_empty() {
             ctx.audit = Some(false);
             housekeeping(ctx, &reg, &conf);

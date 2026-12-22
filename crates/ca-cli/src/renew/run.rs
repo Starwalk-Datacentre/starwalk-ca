@@ -384,16 +384,29 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
     let cert_file = env.local_cert_dir.join(format!("{id}.crt"));
     let key_file = env.local_cert_dir.join(format!("{id}.key"));
     let t = now();
+    let (not_after, cut) = env.signer.leaf_end(t, life).map_err(|e| {
+        log.err(&format!("failed to issue {id}: {e}"));
+        1
+    })?;
+    if cut {
+        log.warn(&format!(
+            "{id}: valid until {} only, the day the signing CA expires, not the {} its profile asks for (ca pki status shows the CA's dates)",
+            Utc::from_unix(not_after).iso(),
+            Utc::from_unix(t.saturating_add(life)).iso()
+        ));
+    }
     let spec = LeafSpec {
         cn: cn.clone(),
         sans,
         eku: eku_v,
         not_before: t,
-        not_after: t.saturating_add(life),
+        not_after,
         serial: None,
     };
 
     let mut legacy_key: Option<zeroize::Zeroizing<String>> = None;
+    // the key the certificate is for, as it was asked for: the new certificate must carry it
+    let want_spki: Vec<u8>;
     let der = if agent {
         // the key is made on the node; only the CSR comes here, only the cert goes back
         let reply = agent_call(log, link, &["csr", &id, &key_type, &cn], b"")?;
@@ -409,6 +422,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
                 ));
                 1
             })?;
+        want_spki = csr.spki.clone();
         issue::issue_leaf(&env.signer.issuer, &csr.spki, csr.key_type, &spec).map_err(|e| {
             log.err(&format!("failed to sign {id}: {e}"));
             1
@@ -418,17 +432,23 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
             log.err(&format!("failed to issue {id}: {e}"));
             1
         })?;
-        let der =
-            issue::issue_leaf(&env.signer.issuer, &key.spki_der(), kt, &spec).map_err(|e| {
-                log.err(&format!("failed to issue {id}: {e}"));
-                1
-            })?;
+        want_spki = key.spki_der();
+        let der = issue::issue_leaf(&env.signer.issuer, &want_spki, kt, &spec).map_err(|e| {
+            log.err(&format!("failed to issue {id}: {e}"));
+            1
+        })?;
         legacy_key = Some(zeroize::Zeroizing::new(ca_pki::pem::encode(
             "PRIVATE KEY",
             key.pkcs8_der(),
         )));
         der
     };
+    // held against the CA before anything is written or sent
+    let c = env.signer.check_leaf(&der, &want_spki, now()).map_err(|why| {
+        let msg = format!("failed to issue {id}: the new certificate was refused and nothing was written: {why}");
+        log.err(&msg);
+        1
+    })?;
     let mut pem = issue::cert_pem(&der);
     if mode == "intermediate" {
         // the intermediate-signed leaf travels with its intermediate
@@ -448,10 +468,6 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
         crate::cmd::shred_file(&key_file);
     }
 
-    let c = ca_pki::x509::Cert::from_der(der).ok_or_else(|| {
-        log.err(&format!("{id}: the new certificate does not parse"));
-        1
-    })?;
     let facts = json!({
         "serial": c.serial_hex(),
         "not_before": Utc::from_unix(c.not_before()).iso(),

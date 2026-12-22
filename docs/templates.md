@@ -95,7 +95,7 @@ eku          = auto
 
 | Key | |
 |---|---|
-| `lifetime` | Validity of each issued cert: a number with `s`, `m`, `h` or `d` |
+| `lifetime` | Validity of each issued cert: a number with `s`, `m`, `h` or `d`. Never longer than the signing CA has left: a cert is cut short, with a warning, rather than outlive its CA |
 | `renew_before` | `ca renew --due` renews once less than this is left. The gap between this and the timer interval (15 min) is how long the control plane may be down before anything expires: 56h for `default` |
 | `key_type` | `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `ed25519` (the key is made on the node) |
 | `eku` | `server`, `client`, `both`, or `auto` (from the cert's `--type`) |
