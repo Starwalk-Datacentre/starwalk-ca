@@ -154,14 +154,19 @@ check_requirements() {
   done
 }
 
+# This host's address, for the enrollment command the installer prints. A host with no default route
+# (an isolated network, a lab) has none to find: under `set -e -o pipefail` a failing lookup would end
+# the script before the sign-in details are shown, so every lookup may fail, and a placeholder is
+# printed when nothing answers.
 get_primary_ip() {
+  local addr=""
   if command -v ip &>/dev/null; then
-    ip route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}'
-  elif command -v hostname &>/dev/null; then
-    hostname -I 2>/dev/null | awk '{print $1}'
-  else
-    echo "<unknown-ip>"
+    addr="$(ip route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}' || true)"
   fi
+  if [[ -z "$addr" ]] && command -v hostname &>/dev/null; then
+    addr="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  fi
+  echo "${addr:-<this-host-address>}"
 }
 
 write_sudoers() {
