@@ -336,6 +336,57 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ "$(cat "$CA_HOME"/ledger-archive/replaced-*.jsonl)" = "$old" ]
 }
 
+@test "a ledger behind the standby's is refused, and a new chain the primary says it started is taken" {
+  "$CA" renew --all -q
+  enroll_standby -q
+  "$CA" ha sync --force -q
+  cp "$CA_HOME/pki/ledger.jsonl" "$BATS_TEST_TMPDIR/old.jsonl"
+  "$CA" renew --all -q                                               # the primary goes on, the standby follows
+  [ "$(wc -l < "$STB/pki/ledger.jsonl")" = 4 ]
+  cp "$BATS_TEST_TMPDIR/old.jsonl" "$CA_HOME/pki/ledger.jsonl"       # the primary is put back to an older ledger
+  run "$CA" ha sync --force
+  [ "$status" -ne 0 ]; [[ "$output" == *"the payload's ledger ends at record 2, behind this standby's 4"* ]]
+  [ "$(wc -l < "$STB/pki/ledger.jsonl")" = 4 ]
+  run --separate-stderr stb audit --verb "ha sync" --json
+  [ "$(jq -r '[.[] | select(.args | index("refused")) | .exit] | last' <<< "$output")" = 3 ]
+  # a ledger that does not verify is refused too: the standby keeps its own
+  sed -i '1s/"event"/"evenT"/' "$CA_HOME/pki/ledger.jsonl"
+  run "$CA" ha sync --force
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not verify"* ]]
+  [ "$(wc -l < "$STB/pki/ledger.jsonl")" = 4 ]
+  # the primary starts a new chain on purpose: the standby takes it, and keeps what it had
+  "$CA" ledger accept-loss --yes -q
+  run "$CA" ha sync --force
+  [ "$status" -eq 0 ]
+  [ "$(head -n1 "$STB/pki/ledger.jsonl" | jq -r .event)" = restored ]
+  [ "$(wc -l < "$STB"/ledger-archive/replaced-*.jsonl)" = 4 ]
+}
+
+@test "a revocation that never reached the new primary is reported when the old one comes back, and salvaged there" {
+  enroll_standby -q
+  "$CA" renew --all -q
+  touch "$FAKE/down.standby.test"                                    # the standby cannot be reached
+  "$CA" cert revoke app_web --yes --reason lost -q || true           # revoked on the old primary, which cannot sync it
+  rm "$FAKE/down.standby.test"
+  hb_age 15; stb ha promote --yes -q
+  export STB="$CA_HOME" STB_AUTHKEYS="$BATS_TEST_TMPDIR/old_authorized_keys"
+  run env CA_HOME="$BATS_TEST_TMPDIR/stb" "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.8 --yes --force
+  [ "$status" -eq 0 ]
+  kept="$(ls "$CA_HOME"/ledger-archive/replaced-*.jsonl)"
+  # the first sync said what the kept ledger holds that the new chain lacks
+  run --separate-stderr "$CA" audit --verb "ha sync" --json
+  [ "$(jq -r '[.[] | select(.args | index("kept-ledger")) | .detail.revocations] | first' <<< "$output")" -ge 1 ]
+  run "$CA" ledger show
+  [[ "$output" == *"revocation(s)"* && "$output" == *"sudo ca ledger salvage"* ]]
+  run --separate-stderr "$CA" doctor --offline --json
+  [ "$(jq -r '[.checks[] | select(.id == "ledger")][0].status' <<< "$output")" = fail ] || true
+  # copied to the new primary, it is salvaged there
+  cp "$kept" "$BATS_TEST_TMPDIR/old.jsonl"
+  run env CA_HOME="$BATS_TEST_TMPDIR/stb" "$CA" ledger salvage --file "$BATS_TEST_TMPDIR/old.jsonl" --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"written to the ledger"* ]]
+  [ "$(jq -sr '[.[] | select(.source == "salvage") | .as] | first' "$BATS_TEST_TMPDIR/stb/pki/ledger.jsonl")" = revoked ]
+}
+
 @test "the old primary can come back as the new standby" {
   enroll_standby -q
   hb_age 15; stb ha promote --yes -q

@@ -56,6 +56,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "audit" => audit::audit(ctx, p),
         "ledger show" => ledger::show(ctx, p),
         "ledger accept-loss" => ledger::accept_loss(ctx, p),
+        "ledger compact" => ledger::compact(ctx, p),
+        "ledger salvage" => ledger::salvage(ctx, p),
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx, p),
         "trust push" => trust::push(ctx, spec, p),
