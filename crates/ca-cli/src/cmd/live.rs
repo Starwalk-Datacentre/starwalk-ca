@@ -9,7 +9,7 @@ use ca_core::conf::Config;
 use ca_core::json::{self, Value, get, json, tostring, truthy};
 use ca_core::registry::Registry;
 use ca_core::time::now;
-use ca_ssh::client::{HostKeys, Options, shell_quote};
+use ca_ssh::client::{Options, shell_quote};
 
 use crate::Ctx;
 use crate::remote::{self, Link, agent_raw, hello_json};
@@ -24,7 +24,7 @@ const AT_ONCE: usize = 8;
 /// each answered remembered in state.json.
 pub(super) fn probe_all(ctx: &Ctx, reg: &Registry, conf: &Config, names: &[String]) -> Vec<Value> {
     remote::prepare(&ctx.paths);
-    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     let epoch = remote::epoch(&reg.doc);
     let cert_dir = conf.get("REMOTE_CERT_DIR").to_owned();
     let mut rows: Vec<Value> = Vec::with_capacity(names.len());

@@ -50,7 +50,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 
 - **ssh only, host keys pinned.** Each node's host key is pinned at enrollment (shown
   for you to confirm, or given with `--host-key-fp`) before any secret is sent. A changed
-  key is refused until an operator re-pins it.
+  key is refused until an operator re-pins it, and a host with no pin is not contacted at
+  all: no renewal, check or install ever pins a key on first contact. Only `ca node add`,
+  `node pin`, `node set` and `ha standby add` do, after you have seen the fingerprint, and
+  `node pin --reset` keeps the old pin until the new fingerprint is confirmed.
 - **No shell.** The control plane's key on a node is a forced command
   (`command="ca-agent",restrict`): no pty, no forwarding, and only the agent's verbs.
 - **The node decides what runs.** The agent runs as the unprivileged cert user. Its one

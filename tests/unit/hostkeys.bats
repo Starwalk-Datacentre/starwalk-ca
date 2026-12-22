@@ -85,3 +85,36 @@ pinned() { [ -s "$KH" ] && grep -c '^10.0.0.1 ssh-ed25519 ' "$KH"; }
   grep -q "$(cut -d' ' -f2 "$FAKE/hostkeys/b.pub")" "$KH"
   ! grep -q "$(cut -d' ' -f2 "$FAKE/hostkeys/a.pub")" "$KH"
 }
+
+@test "--reset keeps the old pin until the new key is confirmed: a refusal, a silent node and a missing yes change nothing" {
+  "$CA" node pin app-01 --yes </dev/null
+  before="$(cat "$KH")"
+  newkey b; serve 10.0.0.1 b
+  run "$CA" node pin app-01 --reset --host-key-fp SHA256:wrong --yes </dev/null
+  [ "$status" -ne 0 ]; [ "$(cat "$KH")" = "$before" ]
+  rm "$FAKE/hostkeys/10.0.0.1.pub"                                   # the node does not answer
+  run "$CA" node pin app-01 --reset --yes </dev/null
+  [ "$status" -ne 0 ]; [ "$(cat "$KH")" = "$before" ]
+  serve 10.0.0.1 b
+  run "$CA" node pin app-01 --reset </dev/null                        # no terminal and no --yes: it will not decide
+  [ "$status" -ne 0 ]; [ "$(cat "$KH")" = "$before" ]
+  run "$CA" node pin app-01 --reset --yes --host-key-fp "$(fp b)" </dev/null
+  [ "$status" -eq 0 ]
+  ! grep -q "$(cut -d' ' -f2 "$FAKE/hostkeys/a.pub")" "$KH"
+  [ "$(pinned)" = 1 ]
+}
+
+@test "doctor fails a node with no pin and does not contact it" {
+  make_pki
+  run "$CA" doctor --json
+  [ "$(jq -r '[.checks[] | select(.id == "app-01.hostkey")][0].status' <<< "$output")" = fail ]
+  [ "$(jq -r '[.checks[] | select(.id == "app-01.reach" or .id == "app-01.agent")] | length' <<< "$output")" = 0 ]
+  "$CA" node pin app-01 --yes </dev/null
+  run "$CA" doctor --json
+  [ "$(jq -r '[.checks[] | select(.id == "app-01.hostkey")] | length' <<< "$output")" = 0 ]
+}
+
+@test "no command trusts a host key on first contact" {
+  run grep -rn "AcceptNew" "$REPO_ROOT/crates/ca-cli/src"
+  [ "$status" -eq 1 ]
+}

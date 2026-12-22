@@ -18,7 +18,6 @@ use ca_core::store::{Lock, LockError};
 use ca_core::templates::Templates;
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, exit};
-use ca_ssh::client::HostKeys;
 
 use crate::Ctx;
 use crate::notifier::{Notifier, state_write};
@@ -262,7 +261,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         epoch: crate::remote::epoch(&reg.doc),
         local_cert_dir: local_dir,
         remote_cert_dir: rdir,
-        ssh: crate::remote::options(&ctx.paths, HostKeys::AcceptNew),
+        ssh: crate::remote::options(&ctx.paths),
         retries: u32::try_from(env_num("CA_RETRIES", 2)).unwrap_or(2),
         retry_delay: env_num("CA_RETRY_DELAY", 2),
     };

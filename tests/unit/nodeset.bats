@@ -21,7 +21,7 @@ echo "$host $(cut -d' ' -f1,2 "$f")"
 STUB
   chmod +x "$FAKE/bin/ssh-keyscan"
   hostkey a; hostkey b
-  KH="$CA_HOME/config/known_hosts"
+  KH="$CA_HOME/config/known_hosts"; rm -f "$KH"
   pin 10.0.0.1 a; pin 10.0.0.2 b
 }
 

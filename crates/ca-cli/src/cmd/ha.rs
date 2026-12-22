@@ -15,7 +15,6 @@ use ca_core::paths::Paths;
 use ca_core::secret::{self, Secret};
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, VERSION, exit};
-use ca_ssh::client::HostKeys;
 use zeroize::Zeroizing;
 
 use super::nodeops::{bootstrap_link, pub_path, ssh_pin};
@@ -1072,7 +1071,7 @@ pub(super) fn takeover(ctx: &Ctx, auto: bool, force: bool) -> Result<(), Fail> {
 
     // Fence now rather than at the next renewal: the first hello at the new epoch
     // makes every node agent refuse the old primary from then on.
-    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     let epoch_str = new_epoch.to_string();
     let (mut fenced_n, mut total) = (0u32, 0u32);
     let mut down = Vec::new();

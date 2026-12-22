@@ -37,7 +37,9 @@ pub enum HostKeys {
     /// Only a pinned key is accepted (`StrictHostKeyChecking=yes`).
     Strict,
     /// A host with no pin is pinned on first contact; a pinned one must match
-    /// (`StrictHostKeyChecking=accept-new`).
+    /// (`StrictHostKeyChecking=accept-new`). The library's tests use it; `ca` never does: a host
+    /// is pinned only by `ca node add`, `pin`, `set` and `ha standby add`, after the operator
+    /// has seen its fingerprint.
     AcceptNew,
 }
 
@@ -401,11 +403,10 @@ async fn handshake(
 fn host_key_failure(dest: &Dest, pattern: &str, v: &Verdict) -> Failure {
     let message = match v {
         Verdict::Changed { presented } => format!(
-            "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED for {pattern}: the host presented {presented}, which is not the key pinned for it.\nHost key verification failed."
+            "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED for {pattern}: the host presented {presented}, which is not the key pinned for it.\nHost key verification failed: if the node was rebuilt, check its new fingerprint, then run: ca node pin <node> --reset"
         ),
         Verdict::NotPinned { presented } => format!(
-            "No {} host key is known for {pattern} (it presented {presented}) and you have requested strict checking.\nHost key verification failed.",
-            presented.split(':').next().unwrap_or("such")
+            "No host key is pinned for {pattern} (it presented {presented}), and a key is never trusted on first contact.\nHost key verification failed: check the fingerprint on the node, then run: ca node pin <node>"
         ),
         _ => format!("Host key verification failed for {}.", dest.host),
     };

@@ -8,7 +8,6 @@ use ca_core::json::{self, Value, get, json, tostring};
 use ca_core::registry::Kind;
 use ca_core::registry::{Registry, route_materialize, with};
 use ca_core::{Fail, exit, valid};
-use ca_ssh::client::HostKeys;
 
 use super::service::{add_plain, exists as service_exists};
 use super::{
@@ -952,7 +951,7 @@ fn install(
         ));
     }
     let base = json::merge_values(&base, &json!({"include_dir": inc}));
-    let opts = remote::options(&ctx.paths, HostKeys::AcceptNew);
+    let opts = remote::options(&ctx.paths);
     let epoch = remote::epoch(&reg.doc);
     let mut prepared = false;
     let mut results = Vec::new();
