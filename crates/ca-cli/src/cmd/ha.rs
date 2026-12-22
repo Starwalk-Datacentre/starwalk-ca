@@ -1069,6 +1069,12 @@ pub(super) fn takeover(ctx: &Ctx, auto: bool, force: bool) -> Result<(), Fail> {
             "peer": Value::Null, "primary": Value::Null, "primary_host": Value::Null,
         }),
     );
+    // this host writes the ledger now: its head is made from the one it received
+    if let Err(e) = ca_pki::ledger::set_head_from_ledger(&ctx.paths) {
+        ctx.out.warn(&format!(
+            "The ledger received from the old primary does not verify, so nothing is signed until it is looked at (ca ledger show): {e}"
+        ));
+    }
     let (ts, prev2, ne) = (Utc::from_unix(now()).iso(), prev.clone(), new_epoch);
     ca_core::state::write_unchecked(&ctx.paths, &ctx.out, move |doc| {
         if let Some(o) = doc.as_object_mut() {
@@ -1711,6 +1717,26 @@ pub(super) fn adopt(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         "standby",
         &json!({"primary_host": paddr, "primary_port": pport}),
     );
+    // A standby holds a replica of the ledger and writes none: its head goes, and a ledger it finds
+    // is kept. Lines an old primary wrote that never reached the new one are certificates that may
+    // still be in use, revocations among them.
+    match ca_pki::ledger::put_aside_for_standby(&ctx.paths) {
+        Ok(Some(r)) => ctx.out.warn(&format!(
+            "The ledger found on this host was kept as {}/{}: {} record(s), the last #{}, {} of them revocation(s). Whatever it holds that the primary's ledger does not is a certificate that may still be in use",
+            ca_pki::ledger::archive_dir(&ctx.paths).display(),
+            r.file,
+            r.records,
+            r.last_seq,
+            r.revocations
+        )),
+        Ok(None) => {}
+        Err(e) => {
+            return Err(die(
+                exit::FAIL,
+                format!("Could not put the ledger found here aside: {e}"),
+            ));
+        }
+    }
 
     // how THIS host keeps the passphrase (never replicated)
     let systemd = ctx.paths.layout == ca_core::paths::Layout::Fhs && super::init::has_systemd();

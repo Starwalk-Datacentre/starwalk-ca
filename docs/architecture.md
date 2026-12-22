@@ -81,7 +81,7 @@ pushed by `ca trust push` (the root by default).
 |---|---|---|
 | `/opt/starwalk-ca/releases/<v>/`, `current`, `previous` | root | the code; `ca upgrade --rollback` flips `current` back |
 | `/etc/ca/` (`ca.conf`, `ca.local.conf`, `templates/`, `credstore/`) | root:ca, 750 | configuration; root edits, `ca` reads |
-| `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `issued/`, `audit.jsonl`, `ha/`) | ca, 700 | data |
+| `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `issued/`, `audit.jsonl`, `ledger.head`, `ledger-archive/`, `ha/`) | ca, 700 | data |
 | `/run/ca/` | ca | locks |
 
 Root runs `ca`, and `ca` immediately re-executes itself as the unprivileged `ca` user
