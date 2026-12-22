@@ -95,8 +95,8 @@ It's better to know this now than to find out later.
 - **It's young.** We run it ourselves, but not many other people have yet, and nobody outside the
   project has audited the code. The README lists the [known limits](../README.md#known-limits) in
   full.
-- **A replaced certificate stays valid until it expires.** There's no revocation list, which is why
-  the lifetimes are short.
+- **A replaced certificate stays valid until it expires.** The CA makes a revocation list, but nothing
+  sends it to your services yet, which is why the lifetimes are short.
 
 ## Is it for you?
 
