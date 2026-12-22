@@ -172,6 +172,14 @@ pub(crate) fn revoke(
     Ok(targets.len())
 }
 
+/// After revocations were written: make the revocation list current now, not at the next run.
+/// Never fails the caller (a list that cannot be made is a warning).
+pub(crate) fn refresh_list(ctx: &Ctx) {
+    if let Ok(conf) = Config::load(&ctx.paths, &|_| {}) {
+        super::crl_keep_current(ctx, &conf, None);
+    }
+}
+
 // ── ca ledger show ──────────────────────────────────────────────────────────
 
 /// `ca ledger show`: what the ledger holds, and whether it is fit to sign with.

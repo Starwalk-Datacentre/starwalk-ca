@@ -24,6 +24,7 @@ fn noun_desc(noun: &str) -> &str {
         "profile" => "Cert profiles (lifetime, renewal window, key type)",
         "pki" => "Signing CA and the root key",
         "trust" => "The trust bundle nodes verify against",
+        "crl" => "The revocation list",
         "notify" => "Webhook and mail notifications",
         "ha" => "Control plane high availability",
         "ledger" => "The record of every signature and revocation",

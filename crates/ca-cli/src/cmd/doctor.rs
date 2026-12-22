@@ -76,6 +76,7 @@ mod checks {
             CONFIG_CONF_MODE = ("Config", "conf_mode");
             CONFIG_DATA_DIR = ("Config", "data_dir");
             CONFIG_LAYOUT = ("Config", "layout");
+            PKI_CRL = ("PKI", "crl");
             PKI_INTERMEDIATE_CERT = ("PKI", "intermediate_cert");
             PKI_LEDGER = ("PKI", "ledger");
             PKI_PASSPHRASE = ("PKI", "passphrase");
@@ -828,6 +829,10 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
                 ctx.paths.conf.display()
             ),
         );
+    }
+    // the revocation list: only when there is one, or a revocation that needs one
+    if let Some(h) = super::crl_health(ctx, conf, now()) {
+        c.add(checks::PKI_CRL, h.level, &h.message, &h.hint);
     }
 }
 

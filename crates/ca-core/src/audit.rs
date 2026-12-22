@@ -13,8 +13,8 @@ use crate::paths::{Layout, Paths};
 use crate::store::{self, Lock};
 
 const READ_VERBS: &[&str] = &[
-    "ls", "show", "list", "status", "doctor", "audit", "metrics", "snippet", "inspect", "help",
-    "version",
+    "ls", "show", "list", "status", "doctor", "audit", "metrics", "snippet", "inspect", "check",
+    "help", "version",
 ];
 
 /// `audit_wanted`: does this command line change anything?
@@ -45,7 +45,16 @@ pub fn wanted(args: &[String]) -> bool {
     }
     if matches!(
         cmd,
-        "node" | "service" | "cert" | "route" | "pki" | "trust" | "notify" | "profile" | "ledger"
+        "node"
+            | "service"
+            | "cert"
+            | "route"
+            | "pki"
+            | "trust"
+            | "notify"
+            | "profile"
+            | "ledger"
+            | "crl"
     ) {
         if v1.is_empty() {
             return false;
@@ -215,6 +224,7 @@ pub fn log(paths: &Paths, out: &Out, rc: u8, args: &[String], detail: Option<Val
             | "ha"
             | "profile"
             | "ledger"
+            | "crl"
     ) {
         verb = format!("{cmd} {}", rest.first().map_or("", String::as_str));
         rest = rest.get(1..).unwrap_or(&[]);

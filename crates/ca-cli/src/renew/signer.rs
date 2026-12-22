@@ -8,7 +8,7 @@ use ca_core::{Fail, exit};
 use ca_pki::issue::Issuer;
 use ca_pki::x509::Cert;
 
-pub(super) struct Signer {
+pub(crate) struct Signer {
     pub issuer: Issuer,
     /// "intermediate" or "root"
     pub mode: &'static str,
@@ -111,7 +111,7 @@ fn is_file(p: &str) -> bool {
     std::path::Path::new(p).is_file()
 }
 
-pub(super) fn setup(paths: &Paths, conf: &Config, out: &ca_core::out::Out) -> Result<Signer, Fail> {
+pub(crate) fn setup(paths: &Paths, conf: &Config, out: &ca_core::out::Out) -> Result<Signer, Fail> {
     let Some(pass) = ca_core::secret::ca_passphrase(paths, conf, out) else {
         let env = |k: &str, d: &str| {
             std::env::var(k)

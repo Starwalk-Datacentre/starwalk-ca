@@ -94,9 +94,10 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
     }
+    let mut revoked_n = 0;
     if !p.dry_run && !certs.is_empty() {
         // removing a node revokes what was issued for its certs that has not expired
-        super::ledger::revoke(ctx, &certs, None, "node rm", None).map_err(|e| {
+        revoked_n = super::ledger::revoke(ctx, &certs, None, "node rm", None).map_err(|e| {
             die(
                 exit::FAIL,
                 format!("Nothing was removed: the ledger refused: {e}"),
@@ -150,6 +151,9 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if p.dry_run {
         ctx.out.say("[dry-run] nothing removed");
         return Ok(exit::OK);
+    }
+    if revoked_n > 0 {
+        super::ledger::refresh_list(ctx);
     }
     ctx.out.ok(&format!("'{name}' removed from registry"));
     if !routes.is_empty() {
