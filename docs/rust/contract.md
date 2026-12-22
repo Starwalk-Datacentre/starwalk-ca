@@ -165,7 +165,10 @@ These apply to all Rust code. A PR that breaks one is not merged.
 - **Lints:** `clippy -D warnings`; no `unwrap`, `expect` or `panic` outside tests
   (`Cargo.toml`, `[workspace.lints]`). Release builds abort on panic.
 - **Releases** are verified on every `ca upgrade`, natively and always: the sigstore
-  signature over `SHA256SUMS`, against the release workflow's identity.
+  signature over `SHA256SUMS`, against the release workflow's identity. The signature is checked
+  by the `cosign` binary, not natively (checksums are computed natively). Without `cosign` the
+  upgrade is refused unless `--allow-unsigned` is given, because the checksum list comes from the
+  same place as the release and says nothing about who built it.
 
 ## Lightness targets
 

@@ -41,8 +41,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Audit.** Every changing command is appended to `/var/lib/ca/audit.jsonl` (mode 600):
   who (the sudo user, the login, or systemd), the arguments, and the result.
 - **Verified software.** Releases ship `SHA256SUMS` signed keylessly with sigstore
-  (cosign). `get.sh` and `ca upgrade` verify the checksum, and the signature when cosign is
-  installed, before running anything (`CA_REQUIRE_SIGNATURE=1` makes `get.sh` insist on it).
+  (cosign). `ca upgrade` verifies the signature and the checksum before running anything,
+  and refuses a release it cannot verify (no `cosign` on the host) unless you add
+  `--allow-unsigned`. `get.sh` verifies the checksum, and the signature when cosign is
+  installed (`CA_REQUIRE_SIGNATURE=1` makes it insist on it).
   Each tarball also has its own signature, SLSA build provenance and an SBOM; see
   [verifying releases](verifying-releases.md). The 2.0 installer downloads nothing else: `ca` is one static binary.
 

@@ -52,6 +52,14 @@ case "\$url" in
 esac
 CURL
   chmod +x "$B/curl"
+  # cosign: the real one needs the network and a real signature. This one records what it was
+  # asked and says yes, unless $L/cosign-fails exists
+  cat > "$B/cosign" <<COSIGN
+#!/bin/bash
+echo "\$*" >> "$L/cosign"
+[[ ! -e "$L/cosign-fails" ]]
+COSIGN
+  chmod +x "$B/cosign"
   export PATH="$B:$PATH"
 }
 
@@ -85,6 +93,7 @@ release() {
   tar -czf "$d/starwalk-ca-$v-$a.tar.gz" -C "$d" "starwalk-ca-$v"
   rm -rf "${d:?}/starwalk-ca-$v"
   (cd "$d" && sha256sum ./*.tar.gz | sed 's#  \./#  #' > SHA256SUMS)
+  echo '{}' > "$d/SHA256SUMS.sigstore.json"          # what cosign is asked to check
 }
 
 # a ca binary that says it is for the other architecture (ELF e_machine, bytes 18 and 19)
@@ -163,4 +172,32 @@ other_arch_ca() {
   run "$P/current/ca" upgrade --file "$R/v1.2.2/starwalk-ca-1.2.2-$ARCH.tar.gz" --checksums "$R/v1.2.2/SHA256SUMS" --yes
   [ "$status" -eq 3 ]; [[ "$output" == *"1.2.2 is older than 2.0.0"* ]]
   [ ! -e "$L/installed" ]; [ "$(readlink "$P/current")" = "releases/$CUR" ]
+}
+
+@test "the release's signature is checked with cosign, against the release workflow; a signature that does not verify refuses it" {
+  run "$P/current/ca" upgrade 9.9.9 --yes
+  [ "$status" -eq 0 ]; [[ "$output" == *"Release signature verified"* ]]
+  grep -q 'verify-blob' "$L/cosign"
+  grep -qF 'release\.yml@refs/tags/v' "$L/cosign"
+  grep -q 'token.actions.githubusercontent.com' "$L/cosign"
+  rm -f "$L/installed"; touch "$L/cosign-fails"
+  run "$P/current/ca" upgrade 9.9.9 --yes --force
+  [ "$status" -ne 0 ]; [[ "$output" == *"signature does not verify"* ]]
+  [ ! -e "$L/installed" ]
+}
+
+@test "without cosign a release is refused before anything is installed; --allow-unsigned installs it on the checksum alone, with a warning" {
+  rm -f "$B/cosign"
+  if command -v cosign >/dev/null; then skip "cosign is installed on this machine"; fi
+  run "$P/current/ca" upgrade 9.9.9 --yes
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot be verified"* && "$output" == *"--allow-unsigned"* ]]
+  [ ! -e "$L/installed" ] && [ ! -d "$CA_SNAPSHOT_DIR" ]
+  run "$P/current/ca" upgrade 9.9.9 --yes --allow-unsigned
+  [ "$status" -eq 0 ]; [[ "$output" == *"--allow-unsigned was given"* ]]
+  [ "$(cat "$L/installed")" = "9.9.9 --no-deps" ]
+  # the newest release (ca update) takes the same path
+  rm -f "$L/installed"
+  run "$P/current/ca" update --yes --force
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot be verified"* ]]
+  [ ! -e "$L/installed" ]
 }
