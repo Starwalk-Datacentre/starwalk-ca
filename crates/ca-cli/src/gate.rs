@@ -167,12 +167,11 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
         }
     }
 
-    // the commands that sign: renew, doctor (checks the key), cert revoke, crl build and profile apply
+    // the commands that sign: renew, doctor (checks the key), cert revoke and profile apply
     // (which re-issue via 'ca renew') get the sealed passphrase decrypted for the ca user
     let sub = args.get(1).map_or("", String::as_str);
     if (matches!(cmd, "renew" | "doctor")
         || (cmd, sub) == ("cert", "revoke")
-        || (cmd, sub) == ("crl", "build")
         || (cmd, sub) == ("profile", "apply"))
         && ctx.paths.credstore.is_file()
         && let Some(s) = ca_core::secret::creds_decrypt(&ctx.paths.credstore)

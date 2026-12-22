@@ -40,9 +40,9 @@ impl std::fmt::Display for IssueError {
 #[derive(Debug)]
 pub struct Issuer {
     pub cert_der: Vec<u8>,
-    pub(crate) subject: Vec<u8>,
-    pub(crate) ski: Option<Vec<u8>>,
-    pub(crate) key: PrivateKey,
+    subject: Vec<u8>,
+    ski: Option<Vec<u8>>,
+    key: PrivateKey,
 }
 
 /// What this module needs from a CA certificate.
@@ -176,7 +176,7 @@ fn name(attrs: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// UTCTime through 2049, GeneralizedTime after (RFC 5280, as Go does).
-pub(crate) fn time(t: i64) -> Vec<u8> {
+fn time(t: i64) -> Vec<u8> {
     let u = ca_core::time::Utc::from_unix(t);
     if (1950..2050).contains(&u.year) {
         let s = format!(
@@ -207,7 +207,7 @@ fn serial(fixed: Option<&Vec<u8>>) -> Result<Vec<u8>, IssueError> {
     Ok(der::uint(&b))
 }
 
-pub(crate) fn extension(oid: &str, critical: bool, value: &[u8]) -> Vec<u8> {
+fn extension(oid: &str, critical: bool, value: &[u8]) -> Vec<u8> {
     if critical {
         der::seq(&[&der::oid(oid), &der::boolean(true), &der::octets(value)])
     } else {
@@ -260,7 +260,7 @@ fn san_value(sans: &[String]) -> Result<Option<Vec<u8>>, IssueError> {
 }
 
 /// Sign a TBSCertificate: Certificate DER.
-pub(crate) fn finish(tbs: &[u8], key: &PrivateKey) -> Result<Vec<u8>, IssueError> {
+fn finish(tbs: &[u8], key: &PrivateKey) -> Result<Vec<u8>, IssueError> {
     let sig = key.sign(tbs).map_err(|_| IssueError::Crypto)?;
     Ok(der::seq(&[
         tbs,
