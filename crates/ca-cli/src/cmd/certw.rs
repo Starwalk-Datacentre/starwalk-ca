@@ -386,12 +386,6 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         });
     }
 
-    // a revocation is only worth something once it is on the list: make it now, not at the next run
-    if !old_serial.is_empty()
-        && let Ok(conf) = ca_core::conf::Config::load(&ctx.paths, &|w| ctx.out.warn(w))
-    {
-        super::crl_keep_current(ctx, &conf, None);
-    }
     let opt = |s: &str| {
         if s.is_empty() {
             Value::Null
