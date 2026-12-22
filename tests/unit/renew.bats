@@ -14,6 +14,12 @@ setup() {
 }
 
 crt_count() { grep -c 'BEGIN CERTIFICATE' "$1"; }
+# the intermediate again, with <days> left: a CA that is about to end
+short_intermediate() {
+  openssl x509 -req -in "$PKI/int.csr" -CA "$PKI/root.crt" -CAkey "$PKI/root.key" -set_serial 3 -days "$1" \
+    -extfile "$PKI/int.ext" -out "$PKI/int.crt" >/dev/null 2>&1
+}
+enddate() { openssl x509 -enddate -noout -in "$1" | cut -d= -f2; }
 
 @test "renew --all issues intermediate-signed chains and records state" {
   run "$CA" renew --all --parallel 1
@@ -28,6 +34,34 @@ crt_count() { grep -c 'BEGIN CERTIFICATE' "$1"; }
   [ "$(state '.last_run | [.renewed, .failed, .halted]')" = '[2,0,0]' ]
   # keys were generated on the nodes: nothing private on the control plane
   [ -z "$(find "$CA_HOME/issued" -name '*.key')" ]
+}
+
+@test "a certificate never outlives the CA that signs it, and says so" {
+  short_intermediate 3                                          # the default profile asks for 7 days
+  run "$CA" renew --all --parallel 1
+  [ "$status" -eq 0 ]; [[ "$output" == *"2 renewed, 0 failed"* ]]
+  [[ "$output" == *"the day the signing CA expires"* ]]
+  f="$FAKE/nodes/10.0.0.2/etc/certs/app_web.crt"
+  [ "$(enddate "$f")" = "$(enddate "$PKI/int.crt")" ]
+  openssl verify -CAfile "$PKI/root.crt" -untrusted "$f" "$f" >/dev/null
+}
+
+@test "a certificate that already ends with its CA is not issued again on every tick" {
+  short_intermediate 2                                          # inside the 56h renewal window from the start
+  "$CA" renew --all -q
+  serial="$(state -r '.certs.app_web.serial')"
+  run "$CA" renew --due
+  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing is due"* ]]
+  [ "$(state -r '.certs.app_web.serial')" = "$serial" ]
+  run --separate-stderr "$CA" renew --due --dry-run --json
+  [ "$(jq -c '[.certs[].id]' <<< "$output")" = '[]' ]
+}
+
+@test "a CA that has expired issues nothing, and nothing is written" {
+  short_intermediate 0                                          # ends the moment it begins
+  run "$CA" renew --all
+  [ "$status" -ne 0 ]; [[ "$output" == *"expired"* ]]
+  [ -z "$(find "$CA_HOME/issued" -name '*.crt')" ]
 }
 
 @test "root-signed when no intermediate is configured" {

@@ -153,6 +153,13 @@ These apply to all Rust code. A PR that breaks one is not merged.
   - Subject, SANs, EKU and basic constraints come from the registry.
   - The key type must match the profile's.
   - RSA keys under 2048 bits and unknown curves are refused.
+  - A certificate never outlives the CA that signs it: its end date is cut to the CA's own, with
+    a warning, and a CA that has expired (or is not valid yet) issues nothing.
+  - Every new certificate is checked against the CA before it is written or sent: it carries the
+    key that was asked for, the CA's key signed it, it lies inside the CA's dates, and it
+    validates against the trust bundle. A certificate that fails is not written.
+  - A certificate that already ends when its CA does is not renewed again: a new one would end the
+    same day. Rotate the CA (`ca doctor` warns well before).
 - **SSH.**
   - Exec channels only; there is no code to request forwarding, an agent or a pty.
   - Host keys are pinned; an unknown or changed key is refused.
