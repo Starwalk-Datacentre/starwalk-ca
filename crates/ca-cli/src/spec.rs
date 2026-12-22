@@ -550,6 +550,7 @@ mod tests {
             child_env: Vec::new(),
             not_ported: false,
             audit: None,
+            audit_detail: None,
         }
     }
 

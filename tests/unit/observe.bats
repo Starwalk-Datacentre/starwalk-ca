@@ -230,6 +230,33 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(jq -c '[.[].result]' <<< "$output")" = '["ok","fail"]' ]
 }
 
+@test "audit: a damaged line is skipped and counted, and the entries after it are still shown" {
+  for c in c1 c2 c3; do "$CA" cert add $c --node app-01 --service nginx --type server --san $c.test -q; done
+  f="$CA_HOME/audit.jsonl"; n="$(wc -l < "$f")"
+  { head -n 2 "$f"; echo '{ this is not json'; tail -n +3 "$f"; } > "$BATS_TEST_TMPDIR/a"; cat "$BATS_TEST_TMPDIR/a" > "$f"
+  run --separate-stderr "$CA" audit --json
+  [ "$status" -eq 0 ]; [ "$(jq length <<< "$output")" -eq "$n" ]
+  [[ "$stderr" == *"1 damaged line(s) in the audit log were skipped"* ]]
+  [ "$(jq -r '.[-1].args | index("c3") != null' <<< "$output")" = true ]            # the last entry, after the damage
+  # two entries on one line are both kept; an entry followed by junk is kept and its line counted
+  e='{"ts":"2026-12-22T00:00:00Z","user":"u","via":"login","verb":"cert add","args":["x1"],"exit":0,"result":"ok","version":"t"}'
+  printf '%s%s\n%s junk\n' "$e" "$e" "$e" >> "$f"
+  run --separate-stderr "$CA" audit --json
+  [ "$(jq length <<< "$output")" -eq "$((n + 3))" ]
+  [[ "$stderr" == *"2 damaged line(s)"* ]]
+}
+
+@test "a renew that stops before it starts records no counts, not the ones of the run before it" {
+  renewed                                                                           # a clean run: 2 renewed
+  echo "not the passphrase" > "$PKI/pass"                                           # the signing key can no longer be opened
+  run "$CA" renew --all
+  [ "$status" -ne 0 ]
+  run --separate-stderr "$CA" audit --verb renew --json
+  [ "$(jq length <<< "$output")" -eq 2 ]
+  [ "$(jq -c '.[0].detail' <<< "$output")" = '{"renewed":2,"failed":0,"halted":0}' ]
+  [ "$(jq -c '.[1] | [.result, (.detail // "none")]' <<< "$output")" = '["fail","none"]' ]
+}
+
 # ── doctor ──
 
 
