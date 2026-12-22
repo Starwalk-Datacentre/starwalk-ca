@@ -20,7 +20,7 @@ everything that does not need root.
 | `ca route check [<r>]` | Do the issued certificates carry the names the route's config relies on (the app name for `proxy_ssl_name`, the client name)? Exit 1 if not |
 | `ca route snippet <r>` | Config to paste on both ends; `--install` keeps ca's part (TLS, the app pool) on the nodes as include files |
 | `ca pki status` / `ca trust show` | The signing CA, and the bundle nodes verify against |
-| `ca metrics` | Prometheus text (or `CA_METRICS_FILE` for the node-exporter textfile collector) |
+| `ca metrics` | Prometheus text on demand, or written after every run to `CA_METRICS_FILE` for a job of yours that pushes it out |
 | `ca notify show` / `ca notify test` | Webhook and mail destinations, and a test message |
 | `ca audit` | Who changed what, when, and whether it worked |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
