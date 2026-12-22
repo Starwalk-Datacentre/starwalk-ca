@@ -670,6 +670,65 @@ pub fn inspect(paths: &Paths) -> Inspection {
     }
 }
 
+/// A revocation as a list of revoked certificates needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revocation {
+    pub serial: String,
+    /// the fingerprint of the CA certificate that signed it, when the ledger knows
+    pub issuer: Option<String>,
+    /// when the revoked certificate ends by itself, when the ledger knows
+    pub not_after: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+/// Every revocation the ledger holds, once per serial (the first record of it wins). The issuer and
+/// the end date a bare revocation lacks are taken from the record that says the certificate was
+/// issued, when there is one. Err: the ledger cannot be trusted (it does not verify, is shorter than
+/// its head, is missing while the head says it existed...), and a list must not be made from it.
+/// A host that has never signed anything has no ledger: that is `Ok` and empty.
+pub fn revocations(paths: &Paths) -> Result<Vec<Revocation>, String> {
+    let chain = read(&ledger_path(paths));
+    let head = read_head(paths);
+    if let Some(why) = problem(&chain, &head) {
+        return Err(why);
+    }
+    let Some(c) = chain.ok().flatten() else {
+        return Ok(Vec::new());
+    };
+    let mut issued: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    let mut out: Vec<Revocation> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for l in &c.lines {
+        let (Some(side), Some(serial)) = (seeded_as(&l.rec), str_of(&l.rec, "serial")) else {
+            continue;
+        };
+        let pick = |k: &str| str_of(&l.rec, k).map(str::to_owned);
+        match side {
+            "issued" => {
+                issued.insert(serial.to_owned(), (pick("issuer"), pick("not_after")));
+            }
+            "revoked" if seen.insert(serial.to_owned()) => out.push(Revocation {
+                serial: serial.to_owned(),
+                issuer: pick("issuer"),
+                not_after: pick("not_after"),
+                revoked_at: pick("revoked_at"),
+            }),
+            _ => {}
+        }
+    }
+    for r in &mut out {
+        if let Some((issuer, end)) = issued.get(&r.serial) {
+            if r.issuer.is_none() {
+                r.issuer.clone_from(issuer);
+            }
+            if r.not_after.is_none() {
+                r.not_after.clone_from(end);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Where a ledger is kept when it is put aside: `<data>/ledger-archive/<what>-<UTC time>.jsonl`.
 fn aside(paths: &Paths, what: &str) -> Result<PathBuf, String> {
     let dir = archive_dir(paths);
@@ -988,6 +1047,54 @@ mod tests {
         let live: Vec<String> = w.live_serials("a").into_iter().map(|s| s.serial).collect();
         // 01 is revoked, 03 has expired
         assert_eq!(live, ["02"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_revocations_come_with_what_the_issued_record_knows_and_only_from_a_ledger_that_verifies()
+    {
+        let (d, p) = home("revs");
+        let out = Out::default();
+        assert_eq!(revocations(&p), Ok(Vec::new())); // never signed anything: nothing revoked
+        {
+            let mut w = open(&p, &out, &Known::default()).expect("open");
+            w.append("issued", issued("a", "01", "2099-01-01T00:00:00Z"))
+                .expect("append");
+            // a bare revocation (as a seeded one from state.json is), then a repeat of it, then another
+            w.append(
+                "revoked",
+                json!({"serial": "01", "id": "a", "revoked_at": "2026-12-01T00:00:00Z"}),
+            )
+            .expect("append");
+            w.append(
+                "revoked",
+                json!({"serial": "01", "id": "a", "revoked_at": "2026-12-02T00:00:00Z"}),
+            )
+            .expect("append");
+            w.append(
+                "revoked",
+                json!({"serial": "0F", "id": "z", "not_after": "2030-01-01T00:00:00Z"}),
+            )
+            .expect("append");
+        }
+        let r = revocations(&p).expect("revocations");
+        assert_eq!(r.len(), 2, "once per serial");
+        let one = r.iter().find(|x| x.serial == "01").expect("01");
+        assert_eq!(one.issuer.as_deref(), Some("AA:BB"));
+        assert_eq!(one.not_after.as_deref(), Some("2099-01-01T00:00:00Z"));
+        assert_eq!(
+            one.revoked_at.as_deref(),
+            Some("2026-12-01T00:00:00Z"),
+            "the first record wins"
+        );
+        let other = r.iter().find(|x| x.serial == "0F").expect("0F");
+        assert_eq!(
+            (other.issuer.as_deref(), other.not_after.as_deref()),
+            (None, Some("2030-01-01T00:00:00Z"))
+        );
+        // a ledger that does not verify gives no revocations, not an empty list
+        std::fs::write(ledger_path(&p), b"garbage\n").expect("damage");
+        assert!(revocations(&p).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

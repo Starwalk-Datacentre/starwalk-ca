@@ -586,9 +586,10 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .filter(|c| get(c, "route").and_then(Value::as_str) == Some(name))
         .map(|c| tostring(get(c, "id").unwrap_or(&Value::Null)))
         .collect();
+    let mut revoked_n = 0;
     if !p.dry_run && !ids.is_empty() {
         // removing a route revokes what was issued for its certs that has not expired
-        super::ledger::revoke(ctx, &ids, None, "route rm", None).map_err(|e| {
+        revoked_n = super::ledger::revoke(ctx, &ids, None, "route rm", None).map_err(|e| {
             die(
                 exit::FAIL,
                 format!("Nothing was removed: the ledger refused: {e}"),
@@ -611,6 +612,9 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ca_core::state::forget_cert(st, id);
         }
     });
+    if revoked_n > 0 {
+        super::ledger::refresh_list(ctx);
+    }
     if ctx.out.json {
         print_json(ctx, &json!({"ok": true, "removed": name}));
         return Ok(exit::OK);

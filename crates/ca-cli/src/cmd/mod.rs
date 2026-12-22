@@ -3,6 +3,7 @@
 mod audit;
 mod backup;
 mod certw;
+mod crl;
 mod doctor;
 mod ha;
 mod init;
@@ -105,6 +106,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "node upgrade" => nodeops::upgrade(ctx, spec, p),
         "notify show" => notify::show(ctx),
         "notify test" => notify::test(ctx, p),
+        "crl show" => crl::show(ctx, p),
+        "crl build" => crl::build(ctx, p),
         "renew" => crate::renew::renew(ctx, spec, p),
         _ => return None,
     };
@@ -124,6 +127,9 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
     })
 }
 
+pub(crate) use crl::{
+    health as crl_health, keep_current as crl_keep_current, needs_signer as crl_needs_signer,
+};
 pub(crate) use service::service_json;
 
 /// `"$CA_CODE_DIR/ca" renew --cert <id> [-q] >&2`: this same binary, its
