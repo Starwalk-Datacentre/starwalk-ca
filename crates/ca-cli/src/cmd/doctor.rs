@@ -611,16 +611,26 @@ fn ledger(ctx: &Ctx, c: &mut Checks) {
             "the ledger ends in an unfinished line, which was never used; the next write cuts it off",
             "ca ledger show",
         ),
-        (None, true, false) => c.add(
-            checks::PKI_LEDGER,
-            "ok",
-            &format!(
-                "ledger holds {} record(s), up to #{}",
-                i.records,
-                i.last.as_ref().map_or(0, |h| h.seq)
+        (None, true, false) => match i.salvage.as_ref().filter(|(_, revs, _)| *revs > 0) {
+            Some((file, revs, certs)) => c.add(
+                checks::PKI_LEDGER,
+                "warn",
+                &format!(
+                    "{file}, kept from an earlier role, holds {revs} revocation(s) and {certs} certificate(s) this ledger lacks"
+                ),
+                "sudo ca ledger salvage",
             ),
-            "",
-        ),
+            None => c.add(
+                checks::PKI_LEDGER,
+                "ok",
+                &format!(
+                    "ledger holds {} record(s), up to #{}",
+                    i.records,
+                    i.last.as_ref().map_or(0, |h| h.seq)
+                ),
+                "",
+            ),
+        },
     }
 }
 

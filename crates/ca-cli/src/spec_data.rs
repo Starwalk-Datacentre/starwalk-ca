@@ -144,6 +144,30 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        path: "ledger compact",
+        desc: "Move what no longer matters out of the ledger's active file, so one sync stays small. Nothing is deleted: the lines go to the archive, untouched.",
+        globals: "json dry-run",
+        args: &[],
+        opts: &[
+            OptSpec { flag: "--force", kind: Kind::Bool, required: false, var: "FORCE", help: "Compact even when little has expired", default: "false" },
+        ],
+        examples: &[
+            "ca ledger compact",
+        ],
+    },
+    CommandSpec {
+        path: "ledger salvage",
+        desc: "Write the certificates and revocations a kept ledger holds and this one lacks, as seeded records (revocations first).",
+        globals: "json dry-run yes",
+        args: &[],
+        opts: &[
+            OptSpec { flag: "--file", kind: Kind::Str, required: false, var: "FILE", help: "The ledger to read (default: the newest kept from an earlier role, ledger-archive/replaced-*)", default: "" },
+        ],
+        examples: &[
+            "sudo ca ledger salvage",
+        ],
+    },
+    CommandSpec {
         path: "ledger accept-loss",
         desc: "The way out of a ledger that stopped signing (damaged, shortened, missing or forked): keep the old file, start a new chain.",
         globals: "json dry-run yes",
@@ -996,7 +1020,7 @@ pub(crate) static NOUN_USAGE: &[(&str, &str)] = &[
     ("cert", "\nUsage:\n  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>] [--group <g>]\n  ca cert rm <id>\n  ca cert ls [--node <node>] [--service <svc>]\n  ca cert show <id>\n  ca cert enable <id> | ca cert disable <id>\n  ca cert revoke <id> [--serial <hex>] [--reason <text>] [--remove]\n\nProfiles: {tpl:profiles}   (details: ca template show profiles <p>)\n\n"),
     ("crl", "\nUsage:\n  ca crl show                            The revocation list: number, dates, revoked serials\n  ca crl build                           Make it now (ca renew keeps it current)\n\nRun 'ca crl <verb> --help' for flags.\n\n"),
     ("ha", "\nUsage:\n  ca ha standby add --host <host> [--port 22] [--user root] [--pass-file <f> | --identity <key>]\n                    [--host-key-fp <fp>] [--primary-addr <addr>] [--force]\n  ca ha standby rm\n  ca ha standby leave [--force]     (on the standby: give up the CA keys)\n  ca ha status [--live]\n  ca ha sync [--force]\n  ca ha promote [--force]\n  ca ha check | run\n\nInstall the same ca release on the standby first (do not run 'ca init' there).\nRun 'ca ha <verb> --help' for flags.\n\n"),
-    ("ledger", "\nUsage:\n  ca ledger show [--json]              What the ledger holds, and whether it is fit to sign with\n  ca ledger accept-loss                The way out of a stopped ledger (the old file is kept)\n\nRun 'ca ledger <verb> --help' for flags.\n\n"),
+    ("ledger", "\nUsage:\n  ca ledger show [--json]              What the ledger holds, and whether it is fit to sign with\n  ca ledger accept-loss                The way out of a stopped ledger (the old file is kept)\n  ca ledger compact [--force]          Move what no longer matters to the archive (renew does it when worth it)\n  ca ledger salvage [--file <f>]       Write what a kept ledger holds and this one lacks\n\nRun 'ca ledger <verb> --help' for flags.\n\n"),
     ("node", "\nUsage:\n  ca node add <name> --ip <ip> --port <bootstrap-port> --user <bootstrap-user> [flags]\n  ca node rm <name> [--purge] [--with-routes]\n  ca node ls\n  ca node show <name>\n  ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]\n  ca node pin --all\n  ca node set <name> [--ip <ip>] [--ssh-port <port>]   the node moved (new address or ssh port)\n  ca node upgrade <name> | --all\n  ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update\n\nRun 'ca node <verb> --help' for flags.\n\n"),
     ("notify", "\nUsage:\n  ca notify show                        Configured destinations (URLs masked) and events\n  ca notify test [--event <e>]          Send a test message to every destination\n\nEvents: renew_failed renew_recovered expiring_soon node_unreachable node_recovered ha_stale ha_promoted ha_fenced\n\n"),
     ("pki", "\nUsage:\n  ca pki status                          Signing CA, expiries, trust bundle, certs by issuer\n  ca pki use-intermediate [--revert]     Sign with the intermediate CA from now on (root)\n  ca pki root export --output <file> [--remove]\n                                         Take the root key offline (root)\n\nRun 'ca pki <verb> --help' for flags.\n\n"),
