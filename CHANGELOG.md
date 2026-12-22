@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.2.0: the node pins the root, and a released standby cannot sign
+
+Flags and exit codes are as they were, and `--json` only gains keys: `ca ha status --json` has `released` and
+`released_at`, and its `role` can be `damaged`; `ca doctor --json` has new node checks (`<node>.rootpin`,
+`<node>.sshfiles`, `<node>.optins`) and reports a node with no pinned host key as a failure (`<node>.hostkey`)
+where it was a warning; `ca trust show --pin` is new. Nothing is removed or renamed. Upgrade the control plane
+and its standby first, then the nodes: `ca node upgrade --all`.
+
+**Security**
+- A released standby kept the CA keys and read as a standalone control plane. Releasing a standby
+  (`ca ha standby rm`) now fences it, stops its renew and HA timers, and shreds its CA keys, node keys and
+  sealed passphrase. `ca ha standby leave` does the same on the standby itself, for when the primary could
+  not reach it, and a released host can be enrolled again without `--force`. A `role.json` that is there
+  but cannot be read now stops every change instead of reading as standalone. Upgrade the standby to this
+  release too: an older standby keeps the old behaviour.
+- No command trusts a host key on first contact any more. A key is pinned by `ca node add`, `node pin`,
+  `node set` and `ha standby add`, after its fingerprint has been shown and confirmed. `ca node pin --reset`
+  keeps the old pin until the new fingerprint is confirmed. A node with no pin is not contacted and not
+  renewed: run `ca doctor` before upgrading, and `ca node pin --all` for any that are missing, after
+  checking their fingerprints.
+- `ca upgrade` and `ca update` refuse a release when `cosign` is not installed to verify it, instead of
+  installing it on its checksum alone. `--allow-unsigned` installs on the checksum, with a warning.
+- The node agent pins the root. Its key hash is written to `/etc/ca-agent/root.pin` when the node is enrolled
+  (`ca node add` passes it) or, on a node that exists, at its first upgrade from the root it already trusts,
+  and `trust` then takes only a bundle whose every certificate chains to it. A control plane that is taken
+  can no longer swap a node's trust anchors. To reset it, edit the file as root. `ca trust show --pin` prints
+  the lines.
+- On the nodes the installer made the account on, the cert user's home, `~/.ssh`, `authorized_keys` and the
+  shell skeleton files belong to root, so code running as that user cannot add an ssh key. A lockout guard
+  puts everything back if sshd can no longer read the file. A node that holds other files in the home is left
+  alone, and `ca doctor` says so.
+
+**Routes**
+- `ca route check` checks the names an mTLS route relies on, and `ca route show` prints the name of the app
+  certificate. The nginx app snippet compares the client certificate's name exactly instead of by pattern.
+  `docs/mtls.md` says which names have to match.
+
+**Fixes and docs**
+- `node/install.sh` no longer stops in silence on a host with no default route: it prints a placeholder for
+  the address, and the sign-in details.
+- `hello` reports `config` and `caps`, and `ca doctor` lists the opt-ins of each node.
+- The README starts with why and a plain guide, and the security docs say what an attacker gets from each
+  part. Dependency updates.
+
 ## 2.1.0: a terminal you can read
 
 Everything you read in a terminal was redesigned. `--json`, the exit codes and the flags are what they
