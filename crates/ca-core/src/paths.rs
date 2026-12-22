@@ -119,8 +119,10 @@ impl Paths {
         let keys_dir = path_or("CA_KEYS_DIR", data_dir.join("keys"));
         let credstore = path_or("CA_CREDSTORE", config_dir.join("credstore/ca-pass.cred"));
         let code_dir = path_or("CA_CODE_DIR", exe_dir());
-        let ha_dir = path_or("CA_HA_DIR", data_dir.join("ha"));
-        let audit_file = path_or("CA_AUDIT_FILE", data_dir.join("audit.jsonl"));
+        // not overridable from the environment: whoever can set it could move the HA role or the
+        // audit log out of sight of the people who read them
+        let ha_dir = data_dir.join("ha");
+        let audit_file = data_dir.join("audit.jsonl");
 
         Self {
             layout,

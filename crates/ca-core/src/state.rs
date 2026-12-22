@@ -65,18 +65,15 @@ pub fn write(paths: &Paths, out: &Out, dry_run: bool, change: impl FnOnce(&mut V
     if dry_run {
         return;
     }
-    if std::env::var_os("CA_HA_BYPASS").is_none_or(|v| v.is_empty()) {
-        let role = crate::ha::role(paths);
-        if crate::ha::blocks_changes(&role) {
-            return;
-        }
+    let role = crate::ha::role(paths);
+    if crate::ha::blocks_changes(&role) {
+        return;
     }
     write_unchecked(paths, out, change);
 }
 
 /// Like [`write`], but never refused for a standby or fenced role: HA's own
-/// takeover (`CA_HA_BYPASS=1 state_write` in lib/ha.sh), which is exactly how
-/// a standby stops being one.
+/// takeover, which is exactly how a standby stops being one.
 pub fn write_unchecked(paths: &Paths, out: &Out, change: impl FnOnce(&mut Value)) {
     let Ok(_lock) = Lock::acquire(&paths.state_lock, std::time::Duration::from_secs(30)) else {
         out.warn(&format!(

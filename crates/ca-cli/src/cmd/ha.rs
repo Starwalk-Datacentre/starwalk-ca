@@ -749,9 +749,6 @@ pub(super) fn push(ctx: &Ctx, conf: &Config, force: bool) -> Result<(), u8> {
         ctx.out.err("Not a primary — nothing to sync");
         return Err(1);
     }
-    if std::env::var_os("CA_HA_BYPASS_SYNC").is_some_and(|v| !v.is_empty()) {
-        return Ok(());
-    }
     let reg_doc = ca_core::registry::require(&ctx.paths)
         .map(|r| r.doc)
         .unwrap_or_else(|_| json!({}));

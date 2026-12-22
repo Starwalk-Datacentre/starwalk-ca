@@ -39,7 +39,7 @@ curl through a file descriptor, never on its command line (tokens in URLs would 
 
 | Key | |
 |---|---|
-| `CA_METRICS_FILE` | Write Prometheus text here after every run, e.g. `/var/lib/node_exporter/textfile/ca.prom` (the directory must be writable by `ca`) |
+| `CA_METRICS_FILE` | Write Prometheus text here after every run, e.g. `/var/lib/ca/metrics.prom` (the directory must be writable by `ca`). Let something of yours that only connects out pick the file up and push it to your monitoring (a Pushgateway, for example). Do not run an exporter on the CA host: it would listen |
 
 `ca metrics` prints the same text on demand. Series include
 `ca_cert_expiry_timestamp_seconds`, `ca_cert_last_success_timestamp_seconds`,

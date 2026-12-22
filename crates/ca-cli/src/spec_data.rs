@@ -307,7 +307,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         globals: "",
         args: &[],
         opts: &[
-            OptSpec { flag: "--write", kind: Kind::Bool, required: false, var: "WRITE", help: "Write CA_METRICS_FILE (node_exporter textfile collector) instead of printing", default: "false" },
+            OptSpec { flag: "--write", kind: Kind::Bool, required: false, var: "WRITE", help: "Write CA_METRICS_FILE (for a job of yours that pushes it out) instead of printing", default: "false" },
         ],
         examples: &[
             "ca metrics | grep expiry",

@@ -79,19 +79,28 @@ pub(crate) fn harden_process() {
     let _ = rustix::process::setrlimit(rustix::process::Resource::Core, zero);
 }
 
+/// A `ca` that this program started after dropping privileges carries `CA_PRIV_DROPPED`, so that it
+/// does not go through the gate again. The mark counts only when the process really is the `ca`
+/// account: setting the variable in any other process gets no gate skipped.
+fn privilege_dropped(marked: bool, is_ca_user: bool) -> bool {
+    marked && is_ca_user
+}
+
 /// Decide whether this command may run as this user, and drop root to the
 /// `ca` user where the command does not need root. `Err` carries the exit code
 /// (the message has been printed).
 pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
-    if ctx.paths.layout != Layout::Fhs
-        || std::env::var_os("CA_PRIV_DROPPED").is_some_and(|v| !v.is_empty())
-    {
+    if ctx.paths.layout != Layout::Fhs {
         return Ok(());
     }
     let cmd = args.first().map_or("", String::as_str);
     let euid = rustix::process::geteuid().as_raw();
     let ca_user = ctx.paths.ca_user.clone();
     let is_ca_user = || user_name(euid).is_some_and(|n| n == ca_user);
+    let marked = std::env::var_os("CA_PRIV_DROPPED").is_some_and(|v| !v.is_empty());
+    if privilege_dropped(marked, is_ca_user()) {
+        return Ok(());
+    }
     let die = |ctx: &crate::Ctx, msg: &str| {
         ctx.out.err(msg);
         Err(exit::PRECOND)
@@ -248,4 +257,18 @@ pub(crate) fn user_group_ids(user: &str) -> Option<(u32, u32)> {
 /// The gid of a group by name (`chown root:<group>`).
 pub(crate) fn group_id(group: &str) -> Option<u32> {
     groups(group, "").0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::privilege_dropped;
+
+    #[test]
+    fn the_drop_mark_counts_only_for_the_ca_account() {
+        assert!(privilege_dropped(true, true));
+        // anyone else who sets the variable gets no gate skipped
+        assert!(!privilege_dropped(true, false));
+        assert!(!privilege_dropped(false, true));
+        assert!(!privilege_dropped(false, false));
+    }
 }

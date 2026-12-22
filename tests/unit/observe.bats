@@ -219,6 +219,14 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(stat -c %a "$CA_HOME/audit.jsonl")" = 600 ]
 }
 
+@test "the audit log cannot be moved or switched off from the environment" {
+  CA_AUDIT_FILE="$BATS_TEST_TMPDIR/elsewhere.jsonl" "$CA" cert add c1 --node app-01 --service nginx --type server --san c1.test -q
+  CA_AUDIT_FILE=/dev/null "$CA" cert add c2 --node app-01 --service nginx --type server --san c2.test -q
+  [ ! -e "$BATS_TEST_TMPDIR/elsewhere.jsonl" ]
+  run --separate-stderr "$CA" audit --verb "cert add" --json
+  [ "$(jq -r '[.[] | select(.args | index("c1") or index("c2"))] | length' <<< "$output")" = 2 ]
+}
+
 @test "renew is audited with its outcome; quiet timer ticks are not" {
   renewed
   "$CA" renew --due -q
