@@ -1,5 +1,53 @@
 # Changelog
 
+## 2.3.0: a ledger of every signature, and a revocation list built from it
+
+Flags and exit codes are as they were, and `--json` only gains keys: `ca cert revoke --json` has
+`serials_revoked`, `ca doctor --json` has the checks `ledger` and `crl` under PKI, and `ca ledger show --json` and
+the metrics `ca_crl_number`, `ca_crl_next_update_timestamp_seconds` and `ca_crl_entries` are new. Nothing is removed
+or renamed except four environment variables nobody documented (below). Upgrade the control plane and its standby
+together: an older standby cannot refuse a bad ledger, and if it takes over it signs without writing one.
+
+**The ledger**
+- Every signature and every revocation is written to an append only, hash chained ledger
+  (`/var/lib/ca/pki/ledger.jsonl`) before the certificate is written or sent to a node. If the record cannot be
+  written, nothing is issued. A command that opens the ledger checks it against a head file kept next to it: a
+  ledger that does not verify, is shorter than its head, is missing, or was replaced by another chain stops signing
+  and revoking, and `ca doctor` fails with the reason. `ca ledger show` says what it holds, and
+  `sudo ca ledger accept-loss` is the way out (it keeps the damaged file). The format and the rules are in
+  `docs/ledger.md`.
+- `ca cert revoke` revokes every certificate of an id that has not expired, not only the current one
+  (`--serial` for one), and `ca cert rm`, `ca node rm` and `ca route rm` revoke what they remove. They are
+  refused while the ledger has stopped.
+- The ledger travels with the HA sync. A standby keeps no head, a promoted standby makes one, and a host that is
+  enrolled as a standby keeps the ledger it finds there. A standby refuses a ledger that is behind its own, does
+  not verify, or is another chain with no restart marked. `ca ledger salvage` writes, on the primary, what a ledger
+  kept from an earlier role holds and the primary's chain lacks.
+- `ca renew` moves what has expired to `ledger-archive/` when that is worth it, so a sync stays small
+  (`ca ledger compact` does it on request), and nothing is signed once the active file reaches 64 MiB. A restore
+  keeps the host's ledger if it goes further than the backup's, and otherwise the backup's, with a record that
+  names both heads. A backup leaves the head out.
+
+**The revocation list**
+- `ca crl show` and `ca crl build` make a certificate revocation list from the ledger's revocations, signed by
+  the CA that signs now, at `/var/lib/ca/crl/ca.crl`. `ca renew` and `ca cert revoke` keep it current, and
+  `ca doctor` and the metrics watch it. A ledger that cannot be trusted gives no list, never an empty one.
+  Nothing sends the list to the nodes or makes a service check it yet, so a replaced certificate stays valid
+  until it expires, as before.
+
+**Fixes**
+- `ca audit` skips a damaged line and says how many, instead of stopping at it and hiding the rest. A renew that
+  stopped before it started no longer records the counts of the run before it. A takeover by the timer, a
+  standby that fenced itself, and a refused sync are recorded.
+- A certificate's end date is cut to its CA's, with a warning, and a CA that has expired or is not valid yet
+  issues nothing. Every new certificate is checked against the CA before it is written, and a certificate that
+  already ends with its CA is not issued again on every timer tick.
+- `CA_HA_BYPASS`, `CA_HA_BYPASS_SYNC`, `CA_HA_DIR` and `CA_AUDIT_FILE` are gone: the environment can no longer
+  switch the HA guard off or move the role file and the audit log. `CA_PRIV_DROPPED` counts only for the `ca`
+  account.
+- The metrics example no longer points at a node exporter directory on the CA host, which would put an exporter
+  on it. `ca route check` only reads, and no longer writes to the audit log.
+
 ## 2.2.0: the node pins the root, and a released standby cannot sign
 
 Flags and exit codes are as they were, and `--json` only gains keys: `ca ha status --json` has `released` and
