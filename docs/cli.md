@@ -23,6 +23,7 @@ everything that does not need root.
 | `ca metrics` | Prometheus text on demand, or written after every run to `CA_METRICS_FILE` for a job of yours that pushes it out |
 | `ca notify show` / `ca notify test` | Webhook and mail destinations, and a test message |
 | `ca audit` | Who changed what, when, and whether it worked |
+| `ca ledger show` / `sudo ca ledger accept-loss` | The [ledger](ledger.md) of every signature and revocation, and the way out of one that stopped signing |
 | `ca backup` / `ca restore` | Encrypted, portable backup of the whole CA |
 | `ca upgrade` | Show the newest release, ask, then install it (tarball or .deb/.rpm), verified, with a snapshot first. `ca update` does the same |
 | `ca upgrade <version>` / `--rollback` | Install that release instead; `--rollback` undoes a tarball upgrade |
@@ -126,6 +127,7 @@ Stable, for scripts:
 | `/var/lib/ca/pki/`, `/var/lib/ca/keys/` | The CA and the per-node ssh keys (mode 700, owned by `ca`) |
 | `/var/lib/ca/pki/certs/root_ca.crt` | The root certificate: public, give it to anything that must trust your CA |
 | `/var/lib/ca/audit.jsonl` | The audit log |
+| `/var/lib/ca/pki/ledger.jsonl` | The [ledger](ledger.md): every signature and revocation |
 | `/opt/starwalk-ca/` | The software (`get.sh` and `install.sh`), one directory per release |
 | `/usr/lib/starwalk-ca/` | The software (packages) |
 

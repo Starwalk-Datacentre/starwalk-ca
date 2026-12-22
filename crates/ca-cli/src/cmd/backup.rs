@@ -264,7 +264,16 @@ pub(super) fn backup(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     collect(
         &paths.data_dir,
         "",
-        &["issued", "secrets", "backups", "run", "config/ca.conf"],
+        &[
+            "issued",
+            "secrets",
+            "backups",
+            "run",
+            "config/ca.conf",
+            // the ledger's head belongs to the host that wrote it (a restored copy of it would
+            // hide that the ledger was rolled back)
+            "ledger.head",
+        ],
         &mut tree,
         &mut skipped,
     )

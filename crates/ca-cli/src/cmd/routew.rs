@@ -586,6 +586,15 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .filter(|c| get(c, "route").and_then(Value::as_str) == Some(name))
         .map(|c| tostring(get(c, "id").unwrap_or(&Value::Null)))
         .collect();
+    if !p.dry_run && !ids.is_empty() {
+        // removing a route revokes what was issued for its certs that has not expired
+        super::ledger::revoke(ctx, &ids, None, "route rm", None).map_err(|e| {
+            die(
+                exit::FAIL,
+                format!("Nothing was removed: the ledger refused: {e}"),
+            )
+        })?;
+    }
     let routes: Vec<Value> = reg
         .routes()
         .iter()

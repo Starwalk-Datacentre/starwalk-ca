@@ -40,6 +40,8 @@ pub(super) struct Env<'a> {
     pub out: &'a Out,
     pub signer: &'a Signer,
     pub epoch: String,
+    /// what state.json says has been signed and revoked, for the ledger to catch up with
+    pub known: ca_pki::ledger::Known,
     pub local_cert_dir: PathBuf,
     pub remote_cert_dir: String,
     pub ssh: Options,
@@ -397,7 +399,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
     }
     let spec = LeafSpec {
         cn: cn.clone(),
-        sans,
+        sans: sans.clone(),
         eku: eku_v,
         not_before: t,
         not_after,
@@ -447,6 +449,27 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
     let c = env.signer.check_leaf(&der, &want_spki, now()).map_err(|why| {
         let msg = format!("failed to issue {id}: the new certificate was refused and nothing was written: {why}");
         log.err(&msg);
+        1
+    })?;
+    // written down before the certificate is written anywhere or sent: if that fails, nothing is issued
+    let record = json!({
+        "id": id, "serial": c.serial_hex(), "node": node, "service": s(cert, "service"),
+        "profile": profile, "cn": cn, "sans": sans, "issuer": env.signer.fingerprint(),
+        "not_before": Utc::from_unix(c.not_before()).iso(),
+        "not_after": Utc::from_unix(c.not_after()).iso(),
+        "sha256": c.sha256_fingerprint(),
+    });
+    ca_pki::ledger::Writer::open(
+        env.paths,
+        env.out,
+        env.epoch.parse().unwrap_or(0),
+        &env.known,
+    )
+    .and_then(|mut w| w.append("issued", record))
+    .map_err(|e| {
+        log.err(&format!(
+            "failed to issue {id}: the ledger could not record it, so nothing was written: {e}"
+        ));
         1
     })?;
     let mut pem = issue::cert_pem(&der);

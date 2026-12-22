@@ -77,6 +77,7 @@ mod checks {
             CONFIG_DATA_DIR = ("Config", "data_dir");
             CONFIG_LAYOUT = ("Config", "layout");
             PKI_INTERMEDIATE_CERT = ("PKI", "intermediate_cert");
+            PKI_LEDGER = ("PKI", "ledger");
             PKI_PASSPHRASE = ("PKI", "passphrase");
             PKI_ROOT_CERT = ("PKI", "root_cert");
             PKI_ROOT_KEY = ("PKI", "root_key");
@@ -234,6 +235,7 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let released = ha::released(&ctx.paths);
     if config_ok && !released {
         pki(ctx, &conf, &mut c);
+        ledger(ctx, &mut c);
     }
     if registry_ok {
         registry_state(ctx, &mut c);
@@ -582,6 +584,44 @@ fn config(ctx: &Ctx, c: &mut Checks) -> Option<Config> {
 }
 
 // ── PKI ─────────────────────────────────────────────────────────────────────
+
+/// The signature ledger: fit to sign with? A standby holds a replica and writes none.
+fn ledger(ctx: &Ctx, c: &mut Checks) {
+    if ha::blocks_changes(&ha::role(&ctx.paths)) {
+        return;
+    }
+    let i = ca_pki::ledger::inspect(&ctx.paths);
+    match (&i.problem, i.present, i.torn_tail) {
+        (Some(why), _, _) => c.add(
+            checks::PKI_LEDGER,
+            "fail",
+            &format!("the ledger stopped signing: {why}"),
+            "ca ledger show; if the loss is real and accepted: sudo ca ledger accept-loss",
+        ),
+        (None, false, _) => c.add(
+            checks::PKI_LEDGER,
+            "info",
+            "no ledger yet: it starts with the first certificate this CA signs",
+            "",
+        ),
+        (None, true, true) => c.add(
+            checks::PKI_LEDGER,
+            "warn",
+            "the ledger ends in an unfinished line, which was never used; the next write cuts it off",
+            "ca ledger show",
+        ),
+        (None, true, false) => c.add(
+            checks::PKI_LEDGER,
+            "ok",
+            &format!(
+                "ledger holds {} record(s), up to #{}",
+                i.records,
+                i.last.as_ref().map_or(0, |h| h.seq)
+            ),
+            "",
+        ),
+    }
+}
 
 fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
     for (name, check, file) in [

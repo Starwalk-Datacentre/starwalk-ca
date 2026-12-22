@@ -40,6 +40,9 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   in logs. The audit log redacts secret-bearing flags.
 - **Audit.** Every changing command is appended to `/var/lib/ca/audit.jsonl` (mode 600):
   who (the sudo user, the login, or systemd), the arguments, and the result.
+- **Ledger.** Every signature and every revocation is recorded in an append only, hash chained
+  [ledger](ledger.md) before the certificate is used. If it cannot be written, or does not verify
+  against its head, nothing is signed.
 - **Verified software.** Releases ship `SHA256SUMS` signed keylessly with sigstore
   (cosign). `ca upgrade` verifies the signature and the checksum before running anything,
   and refuses a release it cannot verify (no `cosign` on the host) unless you add

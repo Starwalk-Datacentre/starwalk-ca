@@ -45,7 +45,7 @@ pub fn wanted(args: &[String]) -> bool {
     }
     if matches!(
         cmd,
-        "node" | "service" | "cert" | "route" | "pki" | "trust" | "notify" | "profile"
+        "node" | "service" | "cert" | "route" | "pki" | "trust" | "notify" | "profile" | "ledger"
     ) {
         if v1.is_empty() {
             return false;
@@ -205,7 +205,16 @@ pub fn log(paths: &Paths, out: &Out, rc: u8, args: &[String], detail: Option<Val
     let mut verb = cmd.to_owned();
     if matches!(
         cmd,
-        "node" | "service" | "cert" | "route" | "pki" | "trust" | "notify" | "ha" | "profile"
+        "node"
+            | "service"
+            | "cert"
+            | "route"
+            | "pki"
+            | "trust"
+            | "notify"
+            | "ha"
+            | "profile"
+            | "ledger"
     ) {
         verb = format!("{cmd} {}", rest.first().map_or("", String::as_str));
         rest = rest.get(1..).unwrap_or(&[]);

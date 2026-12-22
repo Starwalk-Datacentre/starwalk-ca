@@ -7,6 +7,7 @@ mod doctor;
 mod ha;
 mod init;
 mod inventory;
+pub(crate) mod ledger;
 mod live;
 mod migrate;
 mod nodeops;
@@ -52,6 +53,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "doctor" => doctor::doctor(ctx, p),
         "metrics" => status::metrics(ctx, p),
         "audit" => audit::audit(ctx, p),
+        "ledger show" => ledger::show(ctx, p),
+        "ledger accept-loss" => ledger::accept_loss(ctx, p),
         "pki status" => pki::pki_status(ctx),
         "trust show" => pki::trust_show(ctx, p),
         "trust push" => trust::push(ctx, spec, p),

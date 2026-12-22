@@ -119,7 +119,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 |---|---|
 | `Tools` | `binary` |
 | `Config` | `conf`, `conf_mode`, `data_dir`, `layout` |
-| `PKI` | `root_cert`, `intermediate_cert`, `trust`, `signing`, `signing_key`, `root_key`, `passphrase` |
+| `PKI` | `root_cert`, `intermediate_cert`, `trust`, `signing`, `signing_key`, `root_key`, `passphrase`, `ledger` |
 | `Registry` | `registry`, `schema`, `refs` |
 | `State` | `state`, `last_run`, `tick` |
 | `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |
@@ -158,6 +158,9 @@ These apply to all Rust code. A PR that breaks one is not merged.
   - Every new certificate is checked against the CA before it is written or sent: it carries the
     key that was asked for, the CA's key signed it, it lies inside the CA's dates, and it
     validates against the trust bundle. A certificate that fails is not written.
+  - Every signature is written to the ledger (`docs/ledger.md`) before the certificate is written
+    or sent, and flushed. If the record cannot be written, or the ledger does not verify against
+    its head, nothing is signed.
   - A certificate that already ends when its CA does is not renewed again: a new one would end the
     same day. Rotate the CA (`ca doctor` warns well before).
 - **SSH.**

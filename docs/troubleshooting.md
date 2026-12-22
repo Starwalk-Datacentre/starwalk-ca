@@ -55,6 +55,24 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 | `upstream SSL certificate does not match "…"` (nginx, `502`) | The proxy checks a name that is not in the app's certificate. Set `proxy_ssl_name` to the `app cert name` of `sudo ca route show <route>`: [which names have to match](mtls.md#which-names-have-to-match) |
 | You changed an mTLS route and are not sure the certificates fit | `sudo ca route check [<route>]` reads the issued certificates and says what is missing |
 
+## The ledger has stopped signing
+
+`ca doctor` fails with `the ledger stopped signing: ...` and `ca renew` says `the ledger does not verify`
+(or that it is shorter than its head, or missing). The [ledger](ledger.md) is the record of every
+signature, and nothing is signed or revoked while it cannot be trusted. Look first:
+
+```bash
+ca ledger show
+```
+
+If you know why (a backup was restored over a newer ledger, a disk was replaced) and accept that the
+records written after the last good line are gone from the chain, start a new one. The damaged file is
+kept in `/var/lib/ca/ledger-archive/`, not replaced:
+
+```bash
+sudo ca ledger accept-loss
+```
+
 ## Backups
 
 **Backups made after `ca pki root export --remove` cannot be restored by 1.x** (every release up to

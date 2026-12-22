@@ -94,6 +94,15 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
     }
+    if !p.dry_run && !certs.is_empty() {
+        // removing a node revokes what was issued for its certs that has not expired
+        super::ledger::revoke(ctx, &certs, None, "node rm", None).map_err(|e| {
+            die(
+                exit::FAIL,
+                format!("Nothing was removed: the ledger refused: {e}"),
+            )
+        })?;
+    }
 
     // a route loses the node from its pools, and goes away only if that empties a pool
     let keep_node = |v: &Value| get(v, "node").and_then(Value::as_str) != Some(name);

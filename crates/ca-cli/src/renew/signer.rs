@@ -45,6 +45,11 @@ fn iso(t: i64) -> String {
 }
 
 impl Signer {
+    /// The fingerprint of the signing CA's certificate, as the ledger names an issuer.
+    pub(super) fn fingerprint(&self) -> String {
+        self.cert.sha256_fingerprint()
+    }
+
     /// The end date for a new leaf (see [`leaf_end`]); Err is what to tell the user.
     pub(super) fn leaf_end(&self, now: i64, life: i64) -> Result<(i64, bool), String> {
         leaf_end(now, life, self.cert.not_before(), self.cert.not_after()).map_err(

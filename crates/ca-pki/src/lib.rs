@@ -9,11 +9,13 @@
 //! - `csr`: verifying certificate requests from nodes
 //! - `issue`: certificates with the layout step gives them
 //! - `x509`: reading certificates as `openssl x509` describes them
+//! - `ledger`: the append only record of every signature and revocation
 
 pub mod backup;
 pub mod csr;
 pub mod der;
 pub mod issue;
 pub mod keys;
+pub mod ledger;
 pub mod pem;
 pub mod x509;

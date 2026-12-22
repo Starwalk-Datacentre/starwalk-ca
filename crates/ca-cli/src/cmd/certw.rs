@@ -152,6 +152,15 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
     }
+    if !p.dry_run {
+        // removing a cert revokes what was issued for it that has not expired
+        super::ledger::revoke(ctx, &[id.to_owned()], None, "cert rm", None).map_err(|e| {
+            die(
+                exit::FAIL,
+                format!("Nothing was removed: the ledger refused: {e}"),
+            )
+        })?;
+    }
     let new = without_cert(&reg.doc, id);
     reg.write(&wopts(ctx, p), Some(&lock), new)?;
     if p.dry_run {
@@ -312,6 +321,24 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
 
+    // written down before anything else happens: what follows can fail half way, and a revocation
+    // that was asked for must not be missing from the ledger. Every certificate of the id that has
+    // not expired is revoked, not only the current one (or just --serial)
+    let serial = p.get("SERIAL");
+    let revoked_n = super::ledger::revoke(
+        ctx,
+        &[id.to_owned()],
+        (!serial.is_empty()).then_some(serial),
+        "cert revoke",
+        (!reason.is_empty()).then_some(reason),
+    )
+    .map_err(|e| {
+        die(
+            exit::FAIL,
+            format!("Nothing was revoked: the ledger refused: {e}"),
+        )
+    })?;
+
     let mut rc: i32 = 0;
     let (mut replaced, mut removed) = (false, false);
     let mut new_serial = String::new();
@@ -398,7 +425,7 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ctx,
             &json!({"ok": rc == 0, "id": id, "old_serial": opt(&old_serial),
                     "new_serial": opt(&new_serial), "replaced": replaced, "removed": removed,
-                    "old_valid_until": opt(&old_until)}),
+                    "old_valid_until": opt(&old_until), "serials_revoked": revoked_n}),
         );
     } else if remove {
         if rc == 0 {
