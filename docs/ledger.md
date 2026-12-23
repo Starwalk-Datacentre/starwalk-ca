@@ -15,7 +15,7 @@ exist, and the audit log says who ran which command.
 | `/var/lib/ca/pki/ledger.jsonl` | The ledger. One JSON object per line, mode 640, owned by `ca`. Under `pki/`, so the [HA sync](ha.md) carries it to a standby. |
 | `/var/lib/ca/ledger.head` | The number and hash of the last line this host wrote. Only the host that writes keeps one, and it is not synced. |
 | `/var/lib/ca/pki/ca.id` | The id of this CA, 32 hex characters, made once. It is copied onto the first line of every ledger file. |
-| `/var/lib/ca/ledger-archive/` | What was moved out of the active file (`segment-*`), a damaged ledger (`lost-*`), and the ledger a host had when it became a standby (`replaced-*`). Local to the host, never synced. |
+| `/var/lib/ca/ledger-archive/` | What was moved out of the active file (`segment-*`), a damaged ledger (`lost-*`), and the ledger a host had when it became a standby (`replaced-*`). No file in it is replaced by a later one. Local to the host, never synced. |
 
 ## What is written
 
@@ -97,6 +97,10 @@ number of live certificates. A revocation with no end date for its certificate i
 latest end of the CA certificates the host holds. Compaction has its own audit entry
 (`ledger compact`), never changes what a revocation list would hold, and takes the lock, so it
 never runs between a record and the use of its certificate.
+
+Numbering starts again after `accept-loss`, so a later compaction can come to a name an older
+segment already has. The older one stays, and the new one is `segment-<first>-<last>-2.jsonl`
+(then `-3`).
 
 If the active file reaches 64 MiB, the most one sync can carry, nothing is signed until
 `ca ledger compact` makes it smaller.
