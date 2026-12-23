@@ -293,6 +293,22 @@ later() { echo $(( $(date +%s) + $1 * 86400 )); }
   run "$CA" ledger show; [ "$status" -eq 0 ]
 }
 
+@test "a compaction after accept-loss leaves the segment that already has its name" {
+  "$CA" renew --all -q
+  CA_TEST_NOW="$(later 10)" "$CA" ledger compact --force -q
+  seg="$(ls "$CA_HOME"/ledger-archive/segment-*.jsonl)"
+  sed -i '1s/"event"/"evenT"/' "$L"; "$CA" ledger accept-loss --yes -q
+  # line numbers start again: give the older segment the name the next compaction comes to
+  n="$(rows length)"
+  stem="$CA_HOME/ledger-archive/segment-0000000001-$(printf '%010d' "$n")"
+  mv "$seg" "$stem.jsonl"; before="$(sha256sum < "$stem.jsonl")"
+  CA_TEST_NOW="$(later 10)" run "$CA" ledger compact --force
+  [ "$status" -eq 0 ]; [[ "$output" == *"$(basename "$stem")-2.jsonl"* ]]
+  [ "$(sha256sum < "$stem.jsonl")" = "$before" ]
+  [ "$(rows '.[0].segment')" = "\"$(basename "$stem")-2.jsonl\"" ]
+  [ "$(wc -l < "$stem-2.jsonl")" = "$n" ]
+}
+
 @test "salvage writes what another ledger holds and this one lacks, revocations first" {
   "$CA" renew --all -q; "$CA" renew --all -q
   "$CA" cert revoke app_web --yes -q                                   # revokes both serials it had, signs a new one
