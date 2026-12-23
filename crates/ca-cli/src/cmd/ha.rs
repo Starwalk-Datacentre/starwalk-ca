@@ -330,9 +330,7 @@ pub(super) fn standby_add(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Resu
         boot.close();
         return Err(die(
             exit::FAIL,
-            format!(
-                "Could not run 'ca version' on {host} — is ca installed there (and the bootstrap login a root one)? {remote_ver}"
-            ),
+            version_check_failure(&host, raw.code, &remote_ver),
         ));
     }
     if remote_ver != format!("ca v{VERSION}") {
@@ -442,6 +440,31 @@ pub(super) fn standby_add(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Resu
         ha::stale_minutes(&conf)
     ));
     Ok(exit::OK)
+}
+
+/// What to tell the operator when `ca version` could not be read on the host that is about to
+/// become the standby. ssh's own exit code (255) means the connection or the login failed: the
+/// host never ran anything, so it says nothing about whether ca is installed there. Any other code
+/// is the remote command's own, and keeps the question about ca.
+fn version_check_failure(host: &str, code: i32, said: &str) -> String {
+    if code != ca_ssh::client::EXIT_SSH {
+        return format!(
+            "Could not run 'ca version' on {host} — is ca installed there (and the bootstrap login a root one)? {said}"
+        );
+    }
+    let hint = if said.contains("Connection closed by") {
+        " sshd there may be refusing this address after earlier failed attempts (OpenSSH 9.8 and newer does that for up to 10 minutes). Wait a few minutes, or restart sshd on the standby, then run this again."
+    } else if said.contains("Permission denied") {
+        " Check the bootstrap user and its identity or password."
+    } else {
+        ""
+    };
+    let said = said.trim_end_matches('.');
+    if said.is_empty() {
+        format!("Could not connect or log in to {host}.{hint}")
+    } else {
+        format!("Could not connect or log in to {host}: {said}.{hint}")
+    }
 }
 
 /// The last `n` non-blank lines, space-joined.
@@ -1878,5 +1901,65 @@ fn ca_bin_path(paths: &Paths) -> PathBuf {
         p.to_path_buf()
     } else {
         paths.code_dir.join("ca")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_check_failure;
+
+    const OLD_QUESTION: &str = "Could not run 'ca version' on h — is ca installed there (and the bootstrap login a root one)?";
+
+    #[test]
+    fn a_closed_connection_is_not_a_missing_ca() {
+        let m = version_check_failure("h", 255, "Connection closed by 10.0.0.9 port 22");
+        assert!(
+            m.starts_with(
+                "Could not connect or log in to h: Connection closed by 10.0.0.9 port 22."
+            ),
+            "{m}"
+        );
+        assert!(m.contains("may be refusing this address"), "{m}");
+        assert!(m.contains("restart sshd on the standby"), "{m}");
+        assert!(!m.contains("installed"), "{m}");
+    }
+
+    #[test]
+    fn other_ssh_failures_say_what_ssh_said() {
+        assert_eq!(
+            version_check_failure(
+                "h",
+                255,
+                "ssh: connect to host h port 22: Connection refused"
+            ),
+            "Could not connect or log in to h: ssh: connect to host h port 22: Connection refused."
+        );
+        assert_eq!(
+            version_check_failure("h", 255, "root@h: Permission denied (publickey,password)."),
+            "Could not connect or log in to h: root@h: Permission denied (publickey,password). Check the bootstrap user and its identity or password."
+        );
+        // a host key problem is not hinted at
+        let m = version_check_failure("h", 255, "Host key verification failed.");
+        assert_eq!(
+            m,
+            "Could not connect or log in to h: Host key verification failed."
+        );
+    }
+
+    #[test]
+    fn ssh_that_gives_no_reason_still_gives_a_sentence() {
+        assert_eq!(
+            version_check_failure("h", 255, ""),
+            "Could not connect or log in to h."
+        );
+    }
+
+    #[test]
+    fn a_remote_command_that_failed_keeps_the_question_about_ca() {
+        // not found, not executable, a failure of ca itself, and the command timeout: ssh got in
+        for code in [1, 124, 126, 127] {
+            let m = version_check_failure("h", code, "bash: ca: command not found");
+            assert_eq!(m, format!("{OLD_QUESTION} bash: ca: command not found"));
+        }
     }
 }
