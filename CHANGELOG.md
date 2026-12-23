@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.3.1: downloads that do not hang, and a ledger archive that keeps every file
+
+Fixes only. Commands, flags, exit codes and `--json` are as they were, and the nodes need no upgrade. If you run a
+standby, upgrade it too.
+
+**Fixes**
+- A later ledger compaction no longer deletes an archive file that an earlier chain left. Line numbers start again
+  after `ca ledger accept-loss`, so a compaction could come to a name that was taken. The older file now stays and the
+  new one gets `-2` at the end of its name. A ledger put aside in the same second as another no longer overwrites it
+  either.
+- `get.sh`, `node/get.sh` and `ca upgrade` give each download a connect timeout and retries, so a GitHub address that
+  does not answer no longer stalls an install for a minute or more. `get.sh` also says what failed when it cannot
+  reach GitHub, instead of exiting without a word.
+- The download commands in the README and docs have a connect timeout and retries too, and the command in the release
+  verification guide that fetches the node installer now saves both files.
+- `ca cert revoke` no longer says there is no revocation list. It says the CA keeps one and that nothing sends it to
+  your services yet.
+- `ca ha standby add` says it could not connect or log in when ssh fails, instead of asking whether `ca` is installed
+  on the other host. When the connection was closed before login, it adds that sshd may be refusing the address after
+  earlier failed attempts.
+
 ## 2.3.0: a ledger of every signature, and a revocation list built from it
 
 Flags and exit codes are as they were, and `--json` only gains keys: `ca cert revoke --json` has
