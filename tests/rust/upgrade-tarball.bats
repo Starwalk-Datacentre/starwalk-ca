@@ -111,6 +111,9 @@ other_arch_ca() {
   [[ "$output" == *"Newest release: 9.9.9"* && "$output" == *"Checksum verified"* ]]
   [[ "$output" == *"Upgraded $CUR → 9.9.9 (rollback: sudo ca upgrade --rollback)"* ]]
   grep -q "/releases/download/v9.9.9/starwalk-ca-9.9.9-$ARCH.tar.gz" "$L/curl"
+  # a connection that does not open is dropped and tried again, not waited on for minutes
+  [ -z "$(grep -v -e '--connect-timeout 10' "$L/curl")" ]
+  [ -z "$(grep 'releases/download' "$L/curl" | grep -v -e '--retry 3')" ]
   [ "$(cat "$L/installed")" = "9.9.9 --no-deps" ]
   [ "$(readlink "$P/current")" = releases/9.9.9 ] && [ "$(readlink "$P/previous")" = "releases/$CUR" ]
   ls "$CA_SNAPSHOT_DIR"/pre-upgrade-"$CUR"-to-9.9.9-*.tar

@@ -98,6 +98,12 @@ UI_TOTAL=6   # get.sh: 2 steps, then node/install.sh: 4
 [[ "$EUID" -eq 0 || -n "${CA_GET_NOROOT:-}" ]] || die "Run as root: sudo bash get.sh   (or: curl -fsSL https://getca.starwalk.tech/node | sudo bash)"
 command -v curl >/dev/null || die "curl is required"
 
+# Every curl call: a connection that does not open within 10 s is dropped, a transfer that stalls for a
+# minute is dropped, and each is tried up to 3 more times. GitHub's download host answers on several
+# addresses. Where one of them does not answer, curl waits a minute or more on it before it tries the
+# next, and the install looks stuck (docs/install.md, "If a download hangs").
+CURL_OPTS=(--connect-timeout 10 --retry 3 --retry-delay 2 --speed-limit 1024 --speed-time 60)
+
 if [[ -n "$VERSION" ]]; then
   VERSION="${VERSION#v}"
   [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "Not a version: $VERSION"
@@ -110,13 +116,13 @@ work="$(mktemp -d)"
 trap 'ui_cleanup; rm -rf "$work"' EXIT
 
 step "Downloading the node installer${VERSION:+ (v$VERSION)}"
-curl -fsSL -o "$work/node-install.sh" "$base/node-install.sh" \
+curl -fsSL "${CURL_OPTS[@]}" -o "$work/node-install.sh" "$base/node-install.sh" \
   || die "Could not download node-install.sh from $base — releases before the next one do not carry it"
 stepdone
 
 step "Verifying the node installer"
 if command -v cosign >/dev/null 2>&1; then
-  curl -fsSL -o "$work/node-install.sh.sigstore.json" "$base/node-install.sh.sigstore.json" \
+  curl -fsSL "${CURL_OPTS[@]}" -o "$work/node-install.sh.sigstore.json" "$base/node-install.sh.sigstore.json" \
     || die "Could not download the signature — aborting"
   cosign verify-blob --bundle "$work/node-install.sh.sigstore.json" \
     --certificate-identity-regexp "^https://github.com/$REPO/\\.github/workflows/release\\.yml@refs/tags/v" \
