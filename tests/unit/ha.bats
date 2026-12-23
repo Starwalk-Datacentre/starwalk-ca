@@ -84,6 +84,23 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ "$status" -eq 3 ]; [[ "$output" == *"itself a standby"* ]]
 }
 
+@test "standby add: a refused connection is reported as that, not as a missing ca" {
+  touch "$FAKE/down.standby.test"
+  run enroll_standby
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Could not connect or log in to standby.test: ssh: connect to host standby.test port 22: Connection refused."* ]]
+  [[ "$output" != *"is ca installed there"* ]]
+  [ ! -s "$CA_HOME/ha/role.json" ]
+}
+
+@test "standby add: a standby with no ca is asked about it" {
+  rm -f "$FAKE/stbbin/ca"
+  run enroll_standby
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Could not run 'ca version' on standby.test"* && "$output" == *"is ca installed there"* ]]
+  [ ! -s "$CA_HOME/ha/role.json" ]
+}
+
 # ── syncing ──
 
 @test "every change on the primary reaches the standby at once; unchanged state is only a heartbeat" {
