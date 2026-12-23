@@ -11,7 +11,7 @@ details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each archit
 **Control plane.** Install 2.0 over the existing install. Either run the installer:
 
 ```sh
-curl -fsSL https://getca.starwalk.tech -o get.sh
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
 sudo bash get.sh                  # the latest stable release, 2.3.0
 ```
 
