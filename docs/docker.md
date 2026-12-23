@@ -45,7 +45,7 @@ docker compose cp ca:/opt/starwalk-ca/current/node/install.sh ca-node-install.sh
 | | |
 |---|---|
 | **Image** | `ghcr.io/starwalk-datacentre/starwalk-ca` |
-| **Tags** | `2.3.0` (one release, used in `docker-compose.yml`), `2.3` (newest 2.3.x), `2` and `latest` |
+| **Tags** | `2.3.1` (one release, used in `docker-compose.yml`), `2.3` (newest 2.3.x), `2` and `latest` |
 | **Platforms** | `linux/amd64`, `linux/arm64` |
 | **Contents** | The `ca` binary from the signed release tarball, on Alpine, running as uid 1000 |
 | **Data** | `/data` (mount a volume there) |
@@ -54,8 +54,8 @@ docker compose cp ca:/opt/starwalk-ca/current/node/install.sh ca-node-install.sh
 Without Compose:
 
 ```sh
-docker run --rm -it -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.3.0 init --name "Example CA"
-docker run -d --name starwalk-ca -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.3.0
+docker run --rm -it -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.3.1 init --name "Example CA"
+docker run -d --name starwalk-ca -v ca-data:/data ghcr.io/starwalk-datacentre/starwalk-ca:2.3.1
 docker exec starwalk-ca ca status
 ```
 
@@ -65,7 +65,7 @@ Every image is signed with [cosign](https://docs.sigstore.dev/) and comes with a
 provenance. To check the signature before you run it:
 
 ```sh
-cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.3.0 \
+cosign verify ghcr.io/starwalk-datacentre/starwalk-ca:2.3.1 \
   --certificate-identity-regexp '^https://github\.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/image\.yml@refs/(tags/v.*|heads/main)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
