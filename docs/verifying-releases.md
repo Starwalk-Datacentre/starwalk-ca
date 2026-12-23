@@ -51,7 +51,7 @@ base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
 for f in "starwalk-ca-$v-$arch.tar.gz" "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
          "starwalk-ca-$v-$arch.spdx.json" "starwalk-ca-$v.intoto.jsonl" \
          SHA256SUMS SHA256SUMS.sigstore.json; do
-  curl -fsSLO "$base/$f"
+  curl -fsSLO --connect-timeout 10 --retry 3 "$base/$f"
 done
 ```
 
@@ -89,7 +89,7 @@ cosign verify-blob --bundle "starwalk-ca-$v-$arch.tar.gz.sigstore.json" \
 ```sh
 v=2.3.0
 base="https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v"
-curl -fsSLO "$base/node-install.sh" "$base/node-install.sh.sigstore.json"
+curl -fsSL --connect-timeout 10 --retry 3 -O "$base/node-install.sh" -O "$base/node-install.sh.sigstore.json"
 cosign verify-blob --bundle node-install.sh.sigstore.json \
   --certificate-identity "https://github.com/Starwalk-Datacentre/starwalk-ca/.github/workflows/release.yml@refs/tags/v$v" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \

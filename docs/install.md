@@ -9,7 +9,7 @@ To try it without installing anything on the host, use [Docker](docker.md).
 ## The installer
 
 ```sh
-curl -fsSL https://getca.starwalk.tech -o get.sh
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
 less get.sh                       # read it first
 sudo bash get.sh                  # installs the latest stable release
 sudo ca init --name "My CA"       # create your CA and turn on the renewal timer
@@ -32,7 +32,7 @@ A server needs nothing installed ahead of time, but each one needs its enrollmen
 Run this **on the server**:
 
 ```sh
-curl -fsSL https://getca.starwalk.tech/node | sudo bash
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech/node | sudo bash
 ```
 
 It downloads the `node-install.sh` asset of the latest release, checks its sigstore signature when
@@ -68,8 +68,8 @@ architecture, check it and run it:
 
 ```sh
 v=2.3.0
-curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
-curl -fsSLO "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
+curl -fsSLO --connect-timeout 10 --retry 3 "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/starwalk-ca-$v-$(uname -m).tar.gz"
+curl -fsSLO --connect-timeout 10 --retry 3 "https://github.com/Starwalk-Datacentre/starwalk-ca/releases/download/v$v/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf "starwalk-ca-$v-$(uname -m).tar.gz"
 ./starwalk-ca-$v/ca version

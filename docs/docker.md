@@ -12,7 +12,7 @@ try StarWalk CA. For production, [install it on a host](install.md).
 ## With Compose
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/docker-compose.yml
+curl -fsSLO --connect-timeout 10 --retry 3 https://raw.githubusercontent.com/Starwalk-Datacentre/starwalk-ca/main/docker-compose.yml
 docker compose run --rm ca init --name "My CA"     # create your CA
 docker compose up -d                               # start automatic renewal
 docker compose run --rm ca pki status              # your new root and intermediate

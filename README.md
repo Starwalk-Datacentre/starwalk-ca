@@ -62,7 +62,7 @@ Fedora or Arch). We call it the control plane, because it's the one that runs `c
 your CA.
 
 ```sh
-curl -fsSL https://getca.starwalk.tech -o get.sh
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
 less get.sh                    # have a read first
 sudo bash get.sh
 sudo ca init --name "My CA"
@@ -85,7 +85,7 @@ port 2222 for the few minutes that enrolling takes.
 First, on the node server. This prints a temporary user, a password and the node's host key:
 
 ```sh
-curl -fsSL https://getca.starwalk.tech/node | sudo bash
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech/node | sudo bash
 ```
 
 Then, on the control plane, enroll the node server and ask for a certificate. Compare the host key
