@@ -836,14 +836,41 @@ fn aside_named(paths: &Paths, name: &str) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
-/// Where a ledger is kept when it is put aside: `<data>/ledger-archive/<what>-<UTC time>.jsonl`.
+/// Where a ledger is kept when it is put aside: `<data>/ledger-archive/<what>-<UTC time>.jsonl`. A
+/// time whose name is taken is passed over, so that nothing in the archive is replaced and the
+/// newest file still sorts last.
 fn aside(paths: &Paths, what: &str) -> Result<PathBuf, String> {
+    let mut at = now();
+    loop {
+        let stamp = Utc::from_unix(at).iso().replace([':', '-'], "");
+        let to = aside_named(paths, &format!("{what}-{stamp}.jsonl"))?;
+        if to.symlink_metadata().is_err() {
+            return Ok(to);
+        }
+        at += 1;
+    }
+}
+
+/// The name a compaction keeps the live file under: `segment-<first>-<last>.jsonl`. Line numbers
+/// start again after `accept-loss`, so an older chain's segment can have that name. It stays, and
+/// this one gets `-2`, `-3` and so on. A file that holds nothing the live one does not is what a
+/// compaction that stopped half way left behind, and is made again.
+fn segment_name(paths: &Paths, first: u64, last: u64) -> String {
     let dir = archive_dir(paths);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750));
-    own_like_ca(paths, &dir);
-    let stamp = Utc::from_unix(now()).iso().replace([':', '-'], "");
-    Ok(dir.join(format!("{what}-{stamp}.jsonl")))
+    let stem = format!("segment-{first:010}-{last:010}");
+    let mut name = format!("{stem}.jsonl");
+    let mut n = 1;
+    loop {
+        let at = dir.join(&name);
+        let leftover = |had: Vec<u8>| {
+            std::fs::read(ledger_path(paths)).is_ok_and(|live| live.starts_with(&had))
+        };
+        if at.symlink_metadata().is_err() || std::fs::read(&at).is_ok_and(leftover) {
+            return name;
+        }
+        n += 1;
+        name = format!("{stem}-{n}.jsonl");
+    }
 }
 
 /// What `accept_loss` did.
@@ -1065,7 +1092,7 @@ pub fn compact(
 
     // the new active file
     let ts = Utc::from_unix(now()).iso();
-    let segment = format!("segment-{:010}-{:010}.jsonl", first.seq, last.seq);
+    let segment = segment_name(paths, first.seq, last.seq);
     let mut prev = last.hash.clone();
     let mut seq = last.seq + 1;
     let mut text = String::new();
@@ -1131,6 +1158,7 @@ pub fn compact(
     // the old file is kept as a segment in the archive (a hard link: the same file, nothing copied),
     // and only then does the new one take its place
     let to = aside_named(paths, &segment)?;
+    // nothing is here, or a leftover of this same file (`segment_name`)
     let _ = std::fs::remove_file(&to);
     std::fs::hard_link(&live_path, &to)
         .or_else(|_| std::fs::copy(&live_path, &to).map(|_| ()))
@@ -2137,5 +2165,99 @@ mod tests {
         assert!(!head_path(&p).exists());
         assert!(archive_dir(&p).join(&r.file).exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_later_compaction_leaves_the_segment_that_has_its_name() {
+        let (d, p) = home("segname");
+        let out = Out::default();
+        let old = "2001-01-01T00:00:00Z";
+        let at = 1_900_000_000;
+        let add = |certs: &[(&str, &str)]| {
+            let mut w = open(&p, &out, &Known::default()).expect("open");
+            for (id, serial) in certs {
+                w.append("issued", issued(id, serial, old)).expect("append");
+            }
+        };
+        add(&[("a", "01"), ("b", "02"), ("c", "03")]);
+        let first = compact(&p, 1, at, None, 0).expect("ok").expect("compacted");
+        let older = archive_dir(&p).join(&first.segment);
+        let before = std::fs::read(&older).expect("segment");
+        // the new chain starts at line 1 again, and comes to the same first and last numbers
+        std::fs::write(ledger_path(&p), b"garbage\n").expect("damage");
+        accept_loss(&p, &out, 1, &Known::default(), false).expect("accepted");
+        add(&[("d", "04"), ("e", "05")]);
+        let second = compact(&p, 1, at, None, 0).expect("ok").expect("compacted");
+        assert_eq!(std::fs::read(&older).expect("segment"), before);
+        assert_eq!(first.segment, "segment-0000000001-0000000003.jsonl");
+        assert_eq!(second.segment, "segment-0000000001-0000000003-2.jsonl");
+        let seg = read(&archive_dir(&p).join(&second.segment))
+            .expect("read")
+            .expect("some");
+        assert_eq!(seg.lines.len(), 3);
+        // the checkpoint names the file the lines went to
+        let c = read(&ledger_path(&p)).expect("read").expect("some");
+        assert_eq!(
+            c.lines.first().and_then(|l| str_of(&l.rec, "segment")),
+            Some(second.segment.as_str())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_ledger_put_aside_takes_a_name_nothing_has() {
+        let (d, p) = chain_of("asidename", &[("a", "01", "2099-01-01T00:00:00Z")]);
+        let out = Out::default();
+        // kept files are named to the second: give the next half minute's names to older ones
+        let dir = archive_dir(&p);
+        std::fs::create_dir_all(&dir).expect("archive");
+        let start = now();
+        let older: Vec<PathBuf> = (0..30)
+            .map(|i| {
+                let stamp = Utc::from_unix(start + i).iso().replace([':', '-'], "");
+                dir.join(format!("lost-{stamp}.jsonl"))
+            })
+            .collect();
+        for f in &older {
+            std::fs::write(f, b"an older ledger\n").expect("older");
+        }
+        std::fs::write(ledger_path(&p), b"garbage\n").expect("damage");
+        let done = accept_loss(&p, &out, 1, &Known::default(), false).expect("accepted");
+        for f in &older {
+            assert_eq!(
+                std::fs::read(f).expect("still there"),
+                b"an older ledger\n",
+                "{}",
+                f.display()
+            );
+        }
+        let kept = done.kept_as.expect("kept");
+        assert_eq!(std::fs::read(dir.join(kept)).expect("kept"), b"garbage\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_compaction_that_stopped_half_way_is_finished_under_the_same_name() {
+        let old = "2001-01-01T00:00:00Z";
+        for (name, linked) in [("halflink", true), ("halfcopy", false)] {
+            let (d, p) = chain_of(name, &[("a", "01", old), ("b", "02", old)]);
+            let dir = archive_dir(&p);
+            std::fs::create_dir_all(&dir).expect("archive");
+            let left = dir.join("segment-0000000001-0000000002.jsonl");
+            let text = std::fs::read(ledger_path(&p)).expect("live");
+            // what is left behind: the link made and the new file not yet in place, or a copy cut short
+            if linked {
+                std::fs::hard_link(ledger_path(&p), &left).expect("link");
+            } else {
+                std::fs::write(&left, &text[..text.len() / 2]).expect("part");
+            }
+            let done = compact(&p, 1, 1_900_000_000, None, 0)
+                .expect("ok")
+                .expect("compacted");
+            assert_eq!(done.segment, "segment-0000000001-0000000002.jsonl");
+            assert_eq!(std::fs::read(&left).expect("segment"), text);
+            assert_eq!(std::fs::read_dir(&dir).expect("archive").count(), 1);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }
