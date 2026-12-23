@@ -16,7 +16,7 @@ and on port 2222 for the few minutes that enrolling takes. The examples use a no
 Run this **on the node server**, not on the control plane:
 
 ```sh
-curl -fsSL https://getca.starwalk.tech/node | sudo bash
+curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech/node | sudo bash
 ```
 
 It downloads `node-install.sh` from the latest release, checks its signature when `cosign` is
@@ -24,7 +24,7 @@ installed, and then runs it. To use a particular release, add `-s -- <version>` 
 you'd like to read the script before it runs:
 
 ```sh
-curl -fsSLO https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest/download/node-install.sh
+curl -fsSLO --connect-timeout 10 --retry 3 https://github.com/Starwalk-Datacentre/starwalk-ca/releases/latest/download/node-install.sh
 less node-install.sh
 sudo bash node-install.sh
 ```
