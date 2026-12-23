@@ -79,6 +79,25 @@ tar -xzf "starwalk-ca-$v-$(uname -m).tar.gz"
 To install that same tarball, run `sudo bash ./starwalk-ca-$v/install.sh`. To check the signature
 by hand too, see [verifying releases](verifying-releases.md).
 
+## If a download hangs
+
+GitHub serves release files from several addresses, and on some networks one of them does not
+answer. Many versions of `curl` wait a minute or more on it before they try the next one, so an
+install or an upgrade looks stuck. `get.sh` and `ca upgrade` give each connection 10 seconds, try a
+download up to four times, and drop one that stalls for a minute. If a download still fails, see
+which of the addresses your machine cannot reach:
+
+```sh
+for ip in $(getent ahostsv4 release-assets.githubusercontent.com | awk '{print $1}' | sort -u); do
+  timeout 5 bash -c "exec 3<>/dev/tcp/$ip/443" 2>/dev/null && echo "$ip answers" || echo "$ip does not answer"
+done
+```
+
+If one does not answer, run the installer again: the address a download uses changes from one run
+to the next. If none does, download the tarball on a machine that can reach GitHub and install it
+from there: see [run the binary directly](#run-the-binary-directly) and the row for no internet in
+[other ways to install](#other-ways-to-install).
+
 ## Upgrade
 
 `sudo ca upgrade` finds the newest stable release, shows it and asks before installing it.

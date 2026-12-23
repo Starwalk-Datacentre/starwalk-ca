@@ -201,9 +201,27 @@ fn runs_here(bin: &Path, arch: &str) -> bool {
 
 // ── curl ─────────────────────────────────────────────────────────────────────
 
+/// A connection that does not open within 10 s is dropped. GitHub's download host answers on several
+/// addresses. Where one of them does not answer, curl waits a minute or more on it before it tries
+/// the next, and the download looks stuck.
+const CURL_CONNECT: [&str; 2] = ["--connect-timeout", "10"];
+
+/// For a download as well: tried up to 3 more times, and dropped when it stalls for a minute.
+const CURL_RETRY: [&str; 8] = [
+    "--retry",
+    "3",
+    "--retry-delay",
+    "2",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "60",
+];
+
 /// A probe: stdout captured, stderr silenced, None on a non-zero exit.
 fn curl_capture(args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("curl")
+        .args(CURL_CONNECT)
         .args(args)
         .stderr(std::process::Stdio::null())
         .output()
@@ -221,6 +239,8 @@ fn curl_capture(args: &[&str]) -> Option<String> {
 /// A download (`-o <file>`): stdout/stderr pass through, as a direct `curl` call would.
 fn curl_download(args: &[&str]) -> bool {
     std::process::Command::new("curl")
+        .args(CURL_CONNECT)
+        .args(CURL_RETRY)
         .args(args)
         .status()
         .is_ok_and(|s| s.success())

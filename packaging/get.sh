@@ -106,17 +106,24 @@ command -v sha256sum >/dev/null || die "sha256sum is required"
 
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 API="https://api.github.com/repos/$REPO"
+# Every curl call: a connection that does not open within 10 s is dropped, a transfer that stalls for a
+# minute is dropped, and each is tried up to 3 more times. GitHub's download host answers on several
+# addresses. Where one of them does not answer, curl waits a minute or more on it before it tries the
+# next, and the install looks stuck.
+CURL_OPTS=(--connect-timeout 10 --retry 3 --retry-delay 2 --speed-limit 1024 --speed-time 60)
+HELP="https://github.com/$REPO/blob/main/docs/install.md#if-a-download-hangs"
 # api_get <path> — the API with the token (when there is one)
 api_get() {
-  if [[ -n "$TOKEN" ]]; then curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$API/$1"
-  else curl -fsSL "$API/$1"; fi
+  if [[ -n "$TOKEN" ]]; then curl -fsSL "${CURL_OPTS[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$API/$1"
+  else curl -fsSL "${CURL_OPTS[@]}" "$API/$1"; fi
 }
 
 if [[ -n "$TOKEN" ]]; then command -v jq >/dev/null || die "jq is required with a token (apt install jq / dnf install jq)"; fi
 
 step "Finding the release"
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(api_get releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)"
+  VERSION="$(api_get releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)" \
+    || die "Could not reach api.github.com to find the latest release. If it keeps timing out: $HELP"
   [[ -n "$VERSION" ]] || die "Could not determine the latest release"
 fi
 VERSION="${VERSION#v}"
@@ -146,20 +153,20 @@ fetch() {
   if [[ -n "$TOKEN" ]]; then
     id="$(jq -r --arg n "$1" '.assets[]? | select(.name == $n) | .id' "$work/release.json")"
     [[ -n "$id" ]] || return 1
-    curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" -o "$work/$1" "$API/releases/assets/$id"
+    curl -fsSL "${CURL_OPTS[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" -o "$work/$1" "$API/releases/assets/$id"
   else
-    curl -fsSL -o "$work/$1" "$base/$1"
+    curl -fsSL "${CURL_OPTS[@]}" -o "$work/$1" "$base/$1"
   fi
 }
 
 step "Downloading v$VERSION"
-fetch "$name"      || die "Could not download $name"
-fetch SHA256SUMS   || die "Could not download SHA256SUMS"
+fetch "$name"      || die "Could not download $name. If it keeps timing out: $HELP"
+fetch SHA256SUMS   || die "Could not download SHA256SUMS. If it keeps timing out: $HELP"
 stepdone "$name"
 
 step "Verifying the download"
 if command -v cosign >/dev/null 2>&1; then
-  fetch SHA256SUMS.sigstore.json || die "Could not download the signature"
+  fetch SHA256SUMS.sigstore.json || die "Could not download the signature. If it keeps timing out: $HELP"
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
     --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
