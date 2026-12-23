@@ -43,6 +43,43 @@ CURL
   ! grep -q 'releases/assets' "$BATS_TEST_TMPDIR/curl.log"
 }
 
+@test "every curl call has a connect timeout and retries, so a GitHub address that does not answer cannot hold it for minutes" {
+  run bash "$G"                                         # no version: the API call, then both downloads
+  [ "$status" -eq 0 ]; [[ "$output" == *INSTALLER-RAN* ]]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/curl.log")" -ge 3 ]
+  [ -z "$(grep -v -e '--connect-timeout 10' "$BATS_TEST_TMPDIR/curl.log")" ]
+  [ -z "$(grep -v -e '--retry 3' "$BATS_TEST_TMPDIR/curl.log")" ]
+  [ -z "$(grep -v -e '--speed-time 60' "$BATS_TEST_TMPDIR/curl.log")" ]
+}
+
+@test "GitHub unreachable: get.sh says so and where to look, instead of stopping without a word" {
+  cat > "$BATS_TEST_TMPDIR/bin/curl" <<'CURL'
+#!/bin/bash
+echo "curl: (28) Connection timed out after 10001 milliseconds" >&2
+exit 28
+CURL
+  run bash "$G"                                         # the latest release cannot be found
+  [ "$status" -ne 0 ]; [[ "$output" == *"Could not reach api.github.com to find the latest release"* && "$output" == *"#if-a-download-hangs"* ]]
+  run bash "$G" 2.9.9                                   # the download times out
+  [ "$status" -ne 0 ]; [[ "$output" == *"Could not download $T"* && "$output" == *"#if-a-download-hangs"* && "$output" != *INSTALLER-RAN* ]]
+}
+
+@test "node/get.sh gives its downloads the same limits" {
+  if command -v cosign >/dev/null; then skip "cosign is installed on this machine"; fi
+  cat > "$BATS_TEST_TMPDIR/bin/curl" <<CURL
+#!/bin/bash
+echo "\$*" >> "$BATS_TEST_TMPDIR/curl.log"
+out=""
+while (( \$# )); do case "\$1" in -o) out="\$2"; shift ;; esac; shift; done
+printf '#!/bin/bash\necho NODE-INSTALLER-RAN\n' > "\$out"
+CURL
+  run bash "$REPO_ROOT/node/get.sh"
+  [ "$status" -eq 0 ]; [[ "$output" == *NODE-INSTALLER-RAN* ]]
+  [ -s "$BATS_TEST_TMPDIR/curl.log" ]
+  [ -z "$(grep -v -e '--connect-timeout 10' "$BATS_TEST_TMPDIR/curl.log")" ]
+  [ -z "$(grep -v -e '--retry 3' "$BATS_TEST_TMPDIR/curl.log")" ]
+}
+
 @test "private repository: with a token the assets come through the API; the latest release is found too" {
   command -v jq >/dev/null
   export NEED_TOKEN=1
