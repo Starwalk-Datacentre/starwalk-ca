@@ -12,7 +12,9 @@ setup() {
   printf '#!/bin/bash\necho INSTALLER-RAN\n' > "$R/starwalk-ca-2.9.9/install.sh"
   tar -czf "$R/$T" -C "$R" starwalk-ca-2.9.9
   (cd "$R" && sha256sum "$T" > SHA256SUMS)
-  # the API: release JSON with asset ids; assets only when asked as octet-stream with the token
+  # the API: release JSON with asset ids; assets only when asked as octet-stream with the token.
+  # github.com: releases/latest ends at the newest release's page (REDIRECT: somewhere else, or
+  # "fail"). API_LIMIT: the API refuses callers without a token, as it does after 60 calls an hour.
   cat > "$R/release.json" <<'J'
 {"tag_name":"v2.9.9","assets":[{"name":"TARBALL","id":11},{"name":"SHA256SUMS","id":12}]}
 J
@@ -24,7 +26,10 @@ out=""; url=""; auth=""; acc=""
 while (( \$# )); do case "\$1" in -o) out="\$2"; shift ;; -H) case "\$2" in Authorization*) auth=1 ;; Accept:*octet*) acc=1 ;; esac; shift ;; -*) ;; *) url="\$1" ;; esac; shift; done
 put() { if [[ -n "\$out" ]]; then cp "\$1" "\$out"; else cat "\$1"; fi; }
 case "\$url" in
-  */releases/latest|*/releases/tags/v2.9.9) [[ -n "\$auth" || -z "\${NEED_TOKEN:-}" ]] || exit 22; put "$R/release.json" ;;
+  https://github.com/*/releases/latest)
+    [[ -z "\${NEED_TOKEN:-}" && "\${REDIRECT:-}" != fail ]] || exit 22
+    printf '%s' "\${REDIRECT:-https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.9.9}" ;;
+  */releases/latest|*/releases/tags/v2.9.9) [[ -n "\$auth" || -z "\${NEED_TOKEN:-}\${API_LIMIT:-}" ]] || exit 22; put "$R/release.json" ;;
   */releases/assets/11) [[ -n "\$auth" && -n "\$acc" ]] || exit 22; put "$R/$T" ;;
   */releases/assets/12) [[ -n "\$auth" && -n "\$acc" ]] || exit 22; put "$R/SHA256SUMS" ;;
   */download/v2.9.9/$T) [[ -z "\${NEED_TOKEN:-}" ]] || exit 22; put "$R/$T" ;;
@@ -44,12 +49,40 @@ CURL
 }
 
 @test "every curl call has a connect timeout and retries, so a GitHub address that does not answer cannot hold it for minutes" {
-  run bash "$G"                                         # no version: the API call, then both downloads
+  run bash "$G"                                         # no version: the release page, then both downloads
   [ "$status" -eq 0 ]; [[ "$output" == *INSTALLER-RAN* ]]
   [ "$(wc -l < "$BATS_TEST_TMPDIR/curl.log")" -ge 3 ]
   [ -z "$(grep -v -e '--connect-timeout 10' "$BATS_TEST_TMPDIR/curl.log")" ]
   [ -z "$(grep -v -e '--retry 3' "$BATS_TEST_TMPDIR/curl.log")" ]
   [ -z "$(grep -v -e '--speed-time 60' "$BATS_TEST_TMPDIR/curl.log")" ]
+}
+
+@test "the latest release is read from the release page, so a used up API limit does not stop the install" {
+  API_LIMIT=1 run bash "$G"
+  [ "$status" -eq 0 ]; [[ "$output" == *"Finding the release  v2.9.9 for $A"* && "$output" == *INSTALLER-RAN* ]]
+  [ -z "$(grep 'api\.github\.com' "$BATS_TEST_TMPDIR/curl.log")" ]
+}
+
+@test "when the release page does not give the latest release, the API is asked" {
+  REDIRECT=fail run bash "$G"                           # github.com does not answer
+  [ "$status" -eq 0 ]; [[ "$output" == *"v2.9.9 for $A"* && "$output" == *INSTALLER-RAN* ]]
+  grep -q 'api\.github\.com/.*/releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+  rm "$BATS_TEST_TMPDIR/curl.log"
+  REDIRECT=https://github.com/o/r/releases run bash "$G"   # ends at the list of releases, not at one
+  [ "$status" -eq 0 ]; [[ "$output" == *INSTALLER-RAN* ]]
+  grep -q 'api\.github\.com/.*/releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "neither the release page nor the API gives it: get.sh says how to name the version, and downloads nothing" {
+  REDIRECT=fail API_LIMIT=1 run bash "$G"
+  [ "$status" -ne 0 ]; [[ "$output" == *"Name it yourself (sudo bash get.sh X.Y.Z)"* && "$output" != *INSTALLER-RAN* ]]
+  [ -z "$(grep '/download/' "$BATS_TEST_TMPDIR/curl.log")" ]
+}
+
+@test "a release page whose tag is not a version is refused before any download" {
+  REDIRECT=https://github.com/o/r/releases/tag/nightly run bash "$G"
+  [ "$status" -ne 0 ]; [[ "$output" == *"Not a version: nightly"* && "$output" != *INSTALLER-RAN* ]]
+  [ -z "$(grep '/download/' "$BATS_TEST_TMPDIR/curl.log")" ]
 }
 
 @test "GitHub unreachable: get.sh says so and where to look, instead of stopping without a word" {
@@ -59,7 +92,7 @@ echo "curl: (28) Connection timed out after 10001 milliseconds" >&2
 exit 28
 CURL
   run bash "$G"                                         # the latest release cannot be found
-  [ "$status" -ne 0 ]; [[ "$output" == *"Could not reach api.github.com to find the latest release"* && "$output" == *"#if-a-download-hangs"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"Could not find the latest release on GitHub"* && "$output" == *"#if-a-download-hangs"* ]]
   run bash "$G" 2.9.9                                   # the download times out
   [ "$status" -ne 0 ]; [[ "$output" == *"Could not download $T"* && "$output" == *"#if-a-download-hangs"* && "$output" != *INSTALLER-RAN* ]]
 }
@@ -90,6 +123,7 @@ CURL
   [[ "$output" != *secret-token* ]]
   GH_TOKEN=secret-token run bash "$G" v2.9.9
   [ "$status" -eq 0 ]
+  [ -z "$(grep 'https://github\.com/.*/releases/latest' "$BATS_TEST_TMPDIR/curl.log")" ]   # with a token, only the API
 }
 
 @test "a tampered tarball is refused before anything runs" {
