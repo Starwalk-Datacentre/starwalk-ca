@@ -120,11 +120,26 @@ api_get() {
 
 if [[ -n "$TOKEN" ]]; then command -v jq >/dev/null || die "jq is required with a token (apt install jq / dnf install jq)"; fi
 
+# latest_tag — the tag of the newest release that is not a pre-release. github.com answers
+# releases/latest with a redirect to that release's page. That is not the API, which without a token
+# allows 60 calls an hour for one address, shared by every machine behind the same NAT. The same
+# order as `ca upgrade` (crates/ca-cli/src/cmd/upgrade.rs, latest): the redirect, then the API. With
+# a token only the API is asked: a private repository has no release page to read without it.
+latest_tag() {
+  local url
+  if [[ -z "$TOKEN" ]]; then
+    url="$(curl -fsSIL "${CURL_OPTS[@]}" -o /dev/null -w '%{url_effective}' \
+      "https://github.com/$REPO/releases/latest" 2>/dev/null)" || url=""
+    if [[ "$url" == */releases/tag/* ]]; then echo "${url##*/releases/tag/}"; return; fi
+  fi
+  api_get releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1
+}
+
 step "Finding the release"
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(api_get releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)" \
-    || die "Could not reach api.github.com to find the latest release. If it keeps timing out: $HELP"
-  [[ -n "$VERSION" ]] || die "Could not determine the latest release"
+  VERSION="$(latest_tag)" || VERSION=""
+  [[ -n "$VERSION" ]] \
+    || die "Could not find the latest release on GitHub. Name it yourself (sudo bash get.sh X.Y.Z). If it keeps timing out: $HELP"
 fi
 VERSION="${VERSION#v}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "Not a version: $VERSION"
