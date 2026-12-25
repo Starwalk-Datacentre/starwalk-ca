@@ -67,3 +67,10 @@ path = "fuzz_targets/pki_csr.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pki_sshsig"
+path = "fuzz_targets/pki_sshsig.rs"
+test = false
+doc = false
+bench = false

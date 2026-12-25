@@ -1,3 +1,5 @@
 tests export-ignore
 .github export-ignore
 .gitattributes export-ignore
+# signature cases are compared byte for byte
+tests/fixtures/sshsig/** -text -whitespace

@@ -1,0 +1,31 @@
+format = starwalk-report
+version = 1
+node = app-1
+epoch = 1797599000
+seq = 1520
+time = 1797603600
+rseq = 2
+rdigest = sha256:c19e878ee70c9099e43c0492513c4e75966d8848eeccad82cc229798e4dec59f
+agent_version = 0.1.0
+policy_version = 7
+policy_digest = sha256:4db191be57316c276f719367f74cf28c9583b94d8a511495f411277f2e5932ab
+policy_source = bundle
+state = ok
+clock_synced = yes
+cert_expires = 1800195000
+uptime = 1209600
+os = Debian GNU/Linux 13 (trixie)
+kernel = 6.12.48-amd64
+arch = x86_64
+runtime = Podman 5.4.0, rootless
+cpu_percent = 22
+memory_percent = 63
+disk_percent = 38
+
+[app shop]
+environment = production
+generation = 42
+image = registry.example.com/shop@sha256:3f9a41c21e7b05d4aa6e90b2c7d8e1f45a6b7c8d9e0f1a2b3c4d5e6f708192a3
+state = running
+since = 1797603527
+restarts = 0
