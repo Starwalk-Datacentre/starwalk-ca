@@ -145,6 +145,7 @@ pub(crate) enum Why {
     Issuer,
     Damaged,
     Forced,
+    Restored,
 }
 
 impl Why {
@@ -156,6 +157,7 @@ impl Why {
             Self::Issuer => "another CA signs now",
             Self::Damaged => "the list was unreadable",
             Self::Forced => "asked for",
+            Self::Restored => "the CA was restored",
         }
     }
 }
@@ -193,6 +195,18 @@ pub(crate) struct Built {
     pub why: Why,
 }
 
+impl Built {
+    fn line(&self) -> String {
+        format!(
+            "CRL {} made ({}): {} revoked, valid until {}",
+            self.number,
+            self.why.words(),
+            self.entries,
+            Utc::from_unix(self.next_update).iso()
+        )
+    }
+}
+
 fn write_file(file: &Path, data: &[u8]) -> Result<(), Fail> {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
@@ -219,13 +233,6 @@ pub(crate) fn refresh(
     force: bool,
 ) -> Result<Option<Built>, Fail> {
     let at = clock(now());
-    let st = State::load(&ctx.paths).doc;
-    let untrusted = |e: String| {
-        die(
-            exit::PRECOND,
-            format!("the ledger cannot be trusted, so no list is made: {e} (ca ledger show)"),
-        )
-    };
     let why = if force {
         Some(Why::Forced)
     } else {
@@ -242,6 +249,21 @@ pub(crate) fn refresh(
             &owned
         }
     };
+    let built = issue(ctx, conf, signer, why, at)?;
+    super::ha_push_after_change(ctx);
+    Ok(Some(built))
+}
+
+fn untrusted(e: String) -> Fail {
+    die(
+        exit::PRECOND,
+        format!("the ledger cannot be trusted, so no list is made: {e} (ca ledger show)"),
+    )
+}
+
+/// Sign a list of what the ledger says is revoked, write it and record its number in state.
+fn issue(ctx: &Ctx, conf: &Config, signer: &Signer, why: Why, at: i64) -> Result<Built, Fail> {
+    let st = State::load(&ctx.paths).doc;
     let (want, _) = entries(conf, &ctx.paths, at).map_err(untrusted)?;
     let file = path(ctx);
     let before = Crl::load(&file).and_then(|c| c.number()).unwrap_or(0);
@@ -277,31 +299,100 @@ pub(crate) fn refresh(
             o.insert("crl".into(), record);
         }
     });
-    super::ha_push_after_change(ctx);
-    Ok(Some(Built {
+    Ok(Built {
         number,
         entries: want.len(),
         next_update: at + valid,
         why,
-    }))
+    })
 }
 
 /// What `ca renew` and `ca cert revoke` do: keep the list current, say so when it was made, and
 /// never fail the caller: a list that cannot be made is a warning, not a failed renewal.
 pub(crate) fn keep_current(ctx: &Ctx, conf: &Config, signer: Option<&Signer>) {
     match refresh(ctx, conf, signer, false) {
-        Ok(Some(b)) => ctx.out.ok(&format!(
-            "CRL {} made ({}): {} revoked, valid until {}",
-            b.number,
-            b.why.words(),
-            b.entries,
-            Utc::from_unix(b.next_update).iso()
-        )),
+        Ok(Some(b)) => ctx.out.ok(&b.line()),
         Ok(None) => {}
         Err(f) => ctx
             .out
             .warn(&format!("CRL not made: {}", f.msg.trim_end_matches('.'))),
     }
+}
+
+/// What `ca restore` does with the list, once the ledger is settled. The list and the registry it
+/// unpacked are the backup's, while the ledger may hold revocations made since (the host's own goes
+/// on when it goes further). So the list is made anew from the ledger, with a number that is at
+/// least the time, and the certificates the registry shows as current that are revoked are named.
+/// Nothing is sent to another host, and nothing here fails the restore.
+pub(super) fn after_restore(ctx: &Ctx, conf: &Config) {
+    // a standby makes no list and issues nothing
+    if ca_core::ha::blocks_changes(&ca_core::ha::role(&ctx.paths)) {
+        return;
+    }
+    let at = clock(now());
+    match entries(conf, &ctx.paths, at) {
+        Err(e) => ctx.out.warn(&format!("CRL not made: {e} (ca ledger show)")),
+        // nothing revoked and no list ever made: there is none to set right
+        Ok((want, _)) if want.is_empty() && !path(ctx).exists() => {}
+        Ok(_) => match signer::setup(&ctx.paths, conf, &ctx.out)
+            .and_then(|s| issue(ctx, conf, &s, Why::Restored, at))
+        {
+            Ok(b) => ctx.out.ok(&b.line()),
+            Err(f) => ctx.out.warn(&format!(
+                "CRL not made: {} (make it with: sudo ca crl build)",
+                f.msg.trim_end_matches('.')
+            )),
+        },
+    }
+    let stale = revoked_but_current(ctx, at);
+    for (id, node, serial) in &stale {
+        ctx.out.warn(&format!(
+            "{id} on {node}: serial {serial} is revoked, and the restored registry shows it as current"
+        ));
+    }
+    if !stale.is_empty() {
+        ctx.out
+            .say("    Give each a new certificate: sudo ca renew --cert <id>");
+        ctx.out.say(
+            "    If you removed one after the backup, remove it again: ca cert rm, ca route rm or ca node rm",
+        );
+    }
+}
+
+/// The certificates whose current serial in state.json is revoked in the ledger, as (id, node,
+/// serial). One that has ended by itself is left out.
+fn revoked_but_current(ctx: &Ctx, at: i64) -> Vec<(String, String, String)> {
+    let key = |serial: &str| serial_from_hex(serial).map(|s| hex_of(&s));
+    let revoked: BTreeSet<String> = ledger::revocations(&ctx.paths)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.not_after
+                .as_deref()
+                .and_then(parse_iso)
+                .is_none_or(|t| t > at)
+        })
+        .filter_map(|r| key(&r.serial))
+        .collect();
+    let st = State::load(&ctx.paths).doc;
+    let current = |id: &str| {
+        get(&st, "certs")
+            .and_then(|c| get(c, id))
+            .and_then(|c| get(c, "serial"))
+            .and_then(Value::as_str)
+    };
+    ca_core::registry::require(&ctx.paths)
+        .map(|r| r.all_certs())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let id = ca_core::json::get_or(c, "id", "");
+            let serial = current(&id)?.to_owned();
+            revoked
+                .contains(&key(&serial)?)
+                .then(|| (id, ca_core::json::get_or(c, "node", ""), serial))
+        })
+        .collect()
 }
 
 /// Does `ca renew` have a reason to set up the signer for the list alone?

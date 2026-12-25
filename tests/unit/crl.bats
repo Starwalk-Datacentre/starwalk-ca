@@ -224,3 +224,64 @@ serial_of() { openssl x509 -in "$1" -noout -serial | cut -d= -f2; }
   [ "$(jq -r '[.[] | select(.verb == "crl show" or .verb == "route check")] | length' <<< "$output")" = 0 ]
   [ "$(jq -r '[.[] | select(.verb == "crl build")] | length' <<< "$output")" = 1 ]
 }
+
+# the intermediate key moves into the data directory, as ca init keeps it, so that a backup can open it
+backupable() {
+  cp "$PKI/int.key" "$CA_HOME/keys/int.key"
+  sed -i "s#^CA_INTERMEDIATE_KEY=.*#CA_INTERMEDIATE_KEY=\"$CA_HOME/keys/int.key\"#" "$CA_HOME/config/ca.conf"
+  BPASS="$BATS_TEST_TMPDIR/bpass"; printf 'backup passphrase 123\n' > "$BPASS"; ARCHIVE="$BATS_TEST_TMPDIR/out.cabackup"
+}
+take_backup() { "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASS"; }
+restore_over() { "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASS" --force --yes; }
+
+@test "a restore of a backup made before a revocation makes the list again and names the certificate" {
+  backupable; take_backup
+  revoke_app
+  before="$(shownr .number)"; old="$(serial_of "$BATS_TEST_TMPDIR/old.crt")"
+  run restore_over
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made (the CA was restored): 1 revoked"* ]]
+  [[ "$output" == *"app_web on app-01: serial"*"is revoked, and the restored registry shows it as current"* ]]
+  [[ "$output" != *"outreach_web.test on"* ]]
+  [[ "$output" == *"sudo ca renew --cert <id>"* ]]
+  [ "$(shownr .number)" -ge "$before" ]
+  run openssl verify -crl_check -CAfile "$BATS_TEST_TMPDIR/bundle.pem" -CRLfile "$CRL" "$BATS_TEST_TMPDIR/old.crt"
+  [ "$status" -ne 0 ]; [[ "$output" == *"certificate revoked"* ]]
+  [ "$(checks crl)" != warn ]
+  # what it says to run gives the certificate a serial that is not revoked
+  run "$CA" renew --cert app_web; [ "$status" -eq 0 ]
+  [[ "$(openssl crl -in "$CRL" -noout -text)" != *"$(serial_of "$CERT")"* ]]
+  ARCHIVE="$BATS_TEST_TMPDIR/again.cabackup"; take_backup
+  run restore_over
+  [ "$status" -eq 0 ]; [[ "$output" != *"is revoked, and"* ]]
+}
+
+@test "a restore of a backup made before a route was removed names both of its certificates" {
+  backupable; take_backup
+  "$CA" route rm web --yes -q
+  run restore_over
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made (the CA was restored): 2 revoked"* ]]
+  [[ "$output" == *"app_web on app-01: serial"* && "$output" == *"outreach_web.test on outreach-01: serial"* ]]
+  [[ "$output" == *"remove it again: ca cert rm, ca route rm or ca node rm"* ]]
+}
+
+@test "a restore on a new host makes the list again from the backup's ledger, and names nothing that was replaced" {
+  backupable
+  revoke_app
+  take_backup
+  rm -rf "$CA_HOME"
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASS" --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made (the CA was restored): 1 revoked"* ]]
+  [[ "$output" != *"is revoked, and"* ]]
+  [[ "$(openssl crl -in "$CRL" -noout -text)" == *"Serial Number: $(serial_of "$BATS_TEST_TMPDIR/old.crt")"* ]]
+}
+
+@test "a restore of a CA that has revoked nothing makes no list and says nothing of one" {
+  backupable; take_backup
+  run restore_over
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"CRL"* && "$output" != *"is revoked"* ]]
+  [ ! -e "$CRL" ]
+}

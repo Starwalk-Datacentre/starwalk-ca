@@ -140,6 +140,11 @@ which `--force` moves aside with the rest of the data directory:
   held that the backup's does not is written as `seeded` records (`source: salvage`).
 - On a host that had no ledger, the record says so: `previous_head` is `null`.
 
+The revocation list and the registry in a backup are only as new as the backup. So once the ledger
+is settled, `ca restore` makes the list again from the ledger and names each certificate that the
+restored registry shows as current although the ledger has it as revoked. Give each a new
+certificate (`ca renew --cert <id>`), or remove it again if you removed it after the backup.
+
 ## The revocation list
 
 `ca crl show` and `ca crl build` work with the certificate revocation list the CA makes at
@@ -159,7 +164,7 @@ which `--force` moves aside with the rest of the data directory:
   both the file and the record of its number were lost still outranks the ones before it.
 - A list is valid for the longest certificate lifetime among the profiles in use plus a week (14 days
   with only the default profile). It is made again when a revocation is added or removed, when it is
-  past half its life, when it is damaged, and when another CA signs.
+  past half its life, when it is damaged, when another CA signs, and when the CA is restored.
 
 `ca crl show` and `ca route check` only read, and are not in the audit log; `ca crl build` is.
 
