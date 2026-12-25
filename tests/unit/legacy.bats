@@ -49,7 +49,7 @@ setup() {
   run "$CA" renew --all
   [ "$status" -eq 2 ]; [[ "$output" == *"reload failed (previous certs restored)"* ]]
   cmp "$RDIR/app.test.crt" "$BATS_TEST_TMPDIR/before.crt"
-  [ "$(state -c '.certs["app.test"] | [.failures, (.last_error | test("reload failed"))]')" = '[1,true]' ]
+  [ "$(state -c '.certs["app.test"] | [.failures, (.last_error | test("reload failed")), .failed_step]')" = '[1,true,"reload"]' ]
 }
 
 @test "a legacy service without a reload command fails before anything is issued" {

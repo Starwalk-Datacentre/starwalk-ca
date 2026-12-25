@@ -8,7 +8,7 @@
 //! otherwise each job's log is printed when it ends.
 
 use ca_core::render::Mark;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -79,6 +79,7 @@ pub(super) struct Log<'a> {
     out: &'a Out,
     buf: Option<RefCell<String>>,
     errlog: RefCell<String>,
+    step: Cell<&'static str>,
 }
 
 impl<'a> Log<'a> {
@@ -87,7 +88,15 @@ impl<'a> Log<'a> {
             out,
             buf: buffered.then(|| RefCell::new(String::new())),
             errlog: RefCell::new(String::new()),
+            step: Cell::new("settings"),
         }
+    }
+
+    /// What the job does from here on. If it fails, this word goes into state.json as `failed_step`
+    /// (the words are listed in docs/architecture.md). Always one of ours, never text from a node:
+    /// unlike `last_error`, it can be shown to someone who may not see what a node says.
+    fn at(&self, step: &'static str) {
+        self.step.set(step);
     }
 
     pub(super) fn into_text(self) -> String {
@@ -270,9 +279,9 @@ impl JobOut {
     }
 
     /// `_renew_fail`: the result, and the failure in state.json.
-    fn fail(&mut self, env: &Env, cert: &Value, rc: i32, err: &str) {
+    fn fail(&mut self, env: &Env, cert: &Value, rc: i32, err: &str, step: &'static str) {
         self.result(cert, false, rc, err, None);
-        cert_fail(env, &s(cert, "id"), err);
+        cert_fail(env, &s(cert, "id"), err, step);
     }
 
     /// `_renew_halted_groups`: {group: node that failed first}
@@ -290,7 +299,7 @@ impl JobOut {
 }
 
 /// `state_cert_fail`
-pub(super) fn cert_fail(env: &Env, id: &str, err: &str) {
+pub(super) fn cert_fail(env: &Env, id: &str, err: &str, step: &'static str) {
     let (id, err, ts) = (id.to_owned(), err.to_owned(), Utc::from_unix(now()).iso());
     state_write(env.paths, env.out, false, move |doc| {
         let cur = cert_entry(doc, &id);
@@ -301,6 +310,7 @@ pub(super) fn cert_fail(env: &Env, id: &str, err: &str) {
         let mut m = cur.as_object().cloned().unwrap_or_default();
         m.insert("last_attempt".into(), Value::from(ts));
         m.insert("last_error".into(), Value::from(err));
+        m.insert("failed_step".into(), Value::from(step));
         m.insert("failures".into(), Value::from(failures));
         set_cert_entry(doc, &id, Value::Object(m));
     });
@@ -318,6 +328,7 @@ fn cert_ok(env: &Env, id: &str, facts: &Value) {
         m.insert("last_attempt".into(), Value::from(ts.clone()));
         m.insert("last_success".into(), Value::from(ts));
         m.insert("last_error".into(), Value::Null);
+        m.insert("failed_step".into(), Value::Null);
         m.insert("failures".into(), Value::from(0));
         set_cert_entry(doc, &id, Value::Object(m));
     });
@@ -356,6 +367,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
         s(cert, "cn"),
         s(cert, "profile"),
     );
+    log.at("settings");
     let Ok(prof) = tpl.profile(&profile) else {
         log.err(&format!("{id}: profile '{profile}' is unusable"));
         return Err(1);
@@ -388,6 +400,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
     let cert_file = env.local_cert_dir.join(format!("{id}.crt"));
     let key_file = env.local_cert_dir.join(format!("{id}.key"));
     let t = now();
+    log.at("sign");
     let (not_after, cut) = env.signer.leaf_end(t, life).map_err(|e| {
         log.err(&format!("failed to issue {id}: {e}"));
         1
@@ -413,6 +426,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
     let want_spki: Vec<u8>;
     let der = if agent {
         // the key is made on the node; only the CSR comes here, only the cert goes back
+        log.at("request");
         let reply = agent_call(log, link, &["csr", &id, &key_type, &cn], b"")?;
         let Some(pem) = ca_proto::csr_pem(&reply) else {
             log.err(&format!("{id}: no CSR in the agent's reply"));
@@ -427,6 +441,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
                 1
             })?;
         want_spki = csr.spki.clone();
+        log.at("sign");
         issue::issue_leaf(&env.signer.issuer, &csr.spki, csr.key_type, &spec).map_err(|e| {
             log.err(&format!("failed to sign {id}: {e}"));
             1
@@ -461,6 +476,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
         "not_after": Utc::from_unix(c.not_after()).iso(),
         "sha256": c.sha256_fingerprint(),
     });
+    log.at("record");
     ca_pki::ledger::Writer::open(
         env.paths,
         env.out,
@@ -474,6 +490,7 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
         ));
         1
     })?;
+    log.at("send");
     let mut pem = issue::cert_pem(&der);
     if mode == "intermediate" {
         // the intermediate-signed leaf travels with its intermediate
@@ -595,10 +612,12 @@ fn stage_retry(
 
 /// `_renew_node_prepare`: reachable? (agent: hello, then the trust bundle)
 fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
+    log.at("settings");
     if env.node(&link.name).is_none() {
         log.err(&format!("Node '{}' not found in registry", link.name));
         return Err(1);
     }
+    log.at("connect");
     if env.is_agent(&link.name) {
         // the tries (and what each said) are kept; the cause is told once, by the caller
         let quiet = Log::new(env.out, true);
@@ -606,6 +625,7 @@ fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
             agent_call(&quiet, link, &["hello"], b"")
         })
         .and_then(|hello| {
+            log.at("trust");
             retry(env, &quiet, None, || {
                 agent_call(&quiet, link, &["trust"], &env.signer.chain_pem).map(drop)
             })?;
@@ -715,6 +735,7 @@ fn batch(
     let ids: Vec<String> = b.certs.iter().map(|c| s(c, "id")).collect();
     log.info(&format!("{node} / {service}  ({})", ids.join(", ")));
 
+    log.at("settings");
     let svc = match crate::cmd::service_json(env.reg, tpl, node, service) {
         Ok(v) => v,
         Err(e) => {
@@ -753,7 +774,7 @@ fn batch(
                 } else {
                     e
                 };
-                res.fail(env, cert, rc, &e);
+                res.fail(env, cert, rc, &e, log.step.get());
                 log.say(&format!(
                     "    [skip]    {} not staged — the rest of the batch continues",
                     s(cert, "id")
@@ -767,6 +788,7 @@ fn batch(
     let staged_ids: Vec<String> = staged.iter().map(|(c, _)| s(c, "id")).collect();
 
     // ── activate: install → validate → reload → health, rollback on failure ──
+    log.at("activate");
     let (out, arc) = if agent {
         let template = jq_raw(&svc, "template");
         let mut words: Vec<&str> = vec!["activate", service, &template];
@@ -874,9 +896,24 @@ fn batch(
     };
     log.err(&format!("{node}/{service}: {detail}"));
     for (cert, _) in &staged {
-        res.fail(env, cert, if arc != 0 { arc } else { 1 }, &detail);
+        res.fail(
+            env,
+            cert,
+            if arc != 0 { arc } else { 1 },
+            &detail,
+            activation_step(result),
+        );
     }
     Ok(())
+}
+
+/// The step of the activation that failed, by a name of ours: what the node says is not kept.
+fn activation_step(result: Option<&str>) -> &'static str {
+    let said = result.and_then(|r| r.strip_prefix("RESULT|fail|"));
+    ["install", "validate", "reload", "health"]
+        .into_iter()
+        .find(|s| said == Some(s))
+        .unwrap_or("activate")
 }
 
 // ── One job ─────────────────────────────────────────────────────────────────
@@ -890,7 +927,7 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
         let null = Value::Null;
         let link = Link::node(node, env.node(node).unwrap_or(&null), &env.ssh, &env.epoch);
         let mut prepared = false;
-        let (mut prep_rc, mut prep_err) = (0, String::new());
+        let (mut prep_rc, mut prep_err, mut prep_step) = (0, String::new(), "connect");
         for b in &np.batches {
             // `_renew_drop_halted`
             let halted = res.halted_groups();
@@ -928,6 +965,7 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
                 log.say(&format!("── {node} ──"));
                 if let Err(rc) = prepare(env, log, &link) {
                     prep_rc = rc;
+                    prep_step = log.step.get();
                     let e = log.last_err();
                     prep_err = if e.is_empty() {
                         format!("node preparation failed (exit {rc})")
@@ -953,7 +991,7 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
             }
             if prep_rc != 0 {
                 for c in &b.certs {
-                    res.fail(env, c, prep_rc, &prep_err);
+                    res.fail(env, c, prep_rc, &prep_err, prep_step);
                 }
                 continue;
             }
@@ -974,7 +1012,7 @@ pub(super) fn job(env: &Env, log: &Log, job: &Job) -> JobOut {
                 } else {
                     e
                 };
-                res.fail(env, c, if rc != 0 { rc } else { 1 }, &e);
+                res.fail(env, c, if rc != 0 { rc } else { 1 }, &e, log.step.get());
             }
             if rc != 0 {
                 log.say("");
@@ -1047,4 +1085,23 @@ pub(super) fn run(env: &Env, plan: &[Job], parallel: usize) -> Vec<(usize, Optio
     }
     done.sort_by_key(|(id, _)| id.to_string());
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::activation_step;
+
+    #[test]
+    fn a_step_is_recorded_only_by_a_name_of_ours() {
+        for (said, kept) in [
+            (Some("RESULT|fail|reload"), "reload"),
+            (Some("RESULT|fail|install"), "install"),
+            (Some("RESULT|fail|reload failed: password=x"), "activate"),
+            (Some("RESULT|fail|"), "activate"),
+            (Some("RESULT|ok|-"), "activate"),
+            (None, "activate"),
+        ] {
+            assert_eq!(activation_step(said), kept, "{said:?}");
+        }
+    }
 }

@@ -53,6 +53,7 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
   run "$CA" renew --cert c1
   [ "$status" -ne 0 ]
   [[ "$(state -r '.certs.c1.last_error')" == *"'evil.example.com' is not allowed by profile 'strict'"* ]]
+  [ "$(state -r '.certs.c1.failed_step')" = settings ]
   [ "$(state -r '.certs.c1.serial // "none"')" = none ]
 }
 

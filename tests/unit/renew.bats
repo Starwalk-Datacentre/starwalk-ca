@@ -112,10 +112,29 @@ enddate() { openssl x509 -enddate -noout -in "$1" | cut -d= -f2; }
   run "$CA" renew --all
   [ "$status" -eq 1 ]
   [[ "$output" == *"1 renewed, 1 failed"* && "$output" == *"Connection refused"* ]]
-  [ "$(state -c '.certs["outreach_web.test"] | [.failures, (.last_error | length > 0)]')" = '[1,true]' ]
+  [ "$(state -c '.certs["outreach_web.test"] | [.failures, (.last_error | length > 0), .failed_step]')" = '[1,true,"connect"]' ]
+  [ "$("$CA" status --json | jq -c '[.certs[] | .failed_step]')" = '["connect",null]' ]
   [ "$(state -r '.certs.app_web.failures')" = 0 ]
   [ -f "$FAKE/nodes/10.0.0.2/etc/certs/app_web.crt" ]
   [ ! -e "$FAKE/nodes/10.0.0.1/etc/certs/outreach_web.test.crt" ]
+}
+
+@test "the step a renewal failed at is recorded by name, and forgotten once it works" {
+  "$CA" renew --all -q
+  step() { state -r '.certs.app_web.failed_step'; }
+  [ "$(step)" = null ]
+  local s t="$FAKE/nodes/10.0.0.2/etc/ca-agent/services/nginx.conf"; cp "$t" "$BATS_TEST_TMPDIR/keep"
+  for s in validate reload health; do
+    sed "s/^$s *=.*/$s = false/" "$BATS_TEST_TMPDIR/keep" > "$t"; grep -q "^$s = false" "$t"
+    run "$CA" renew --cert app_web; echo "$output"; [ "$status" -ne 0 ]
+    [ "$(step)" = "$s" ]
+  done
+  cp "$BATS_TEST_TMPDIR/keep" "$t"
+  "$CA" renew --cert app_web -q
+  [ "$(state -c '.certs.app_web | [.failures, .last_error, .failed_step]')" = '[0,null,null]' ]
+  # a 2.3 standby that took over clears last_error only: then nothing is shown to have failed
+  jq '.certs.app_web.failed_step = "reload"' "$CA_HOME/config/state.json" > "$BATS_TEST_TMPDIR/st"; cat "$BATS_TEST_TMPDIR/st" > "$CA_HOME/config/state.json"
+  [ "$("$CA" status --json | jq -r '.certs[] | select(.id == "app_web").failed_step')" = null ]
 }
 
 @test "a node that does not answer is told once, with what to run when it is back" {
