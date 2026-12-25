@@ -284,6 +284,68 @@ fn latest(repo: &str) -> Option<String> {
     valid_version(&tag).then_some(tag)
 }
 
+/// How far the `cosign` on this host can be trusted with the signature. Before 2.6.5, and from
+/// 3.0.0 to 3.1.2, it can be fooled by a swapped signature file, whoever it is told to expect
+/// (GHSA-fx35-mq7g-6g98). `get.sh` and `node/get.sh` have the same rule (`cosign_ready`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cosign {
+    /// Has the fix.
+    Fixed,
+    /// 2.4 to 2.6.4: safe when told to read only the newer signature format.
+    NewFormatOnly,
+    /// Not trusted with the check.
+    Unsafe,
+}
+
+/// What `cosign version` and `cosign verify-blob --help` say about it. 2.4 to 2.6.4 are known by
+/// having `--new-bundle-format` switched off, not by their number: the packages of Debian and Ubuntu
+/// give their version as `devel`. From 3.0 on the option is switched on and does not help.
+fn cosign_kind(version: &str, help: &str) -> Cosign {
+    let mut parts = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .splitn(3, '.')
+        .map(|p| {
+            let digits = p.bytes().take_while(u8::is_ascii_digit).count();
+            p.get(..digits).and_then(|d| d.parse::<u32>().ok())
+        });
+    let mut next = || parts.next().flatten();
+    if let (Some(major), Some(minor), Some(patch)) = (next(), next(), next()) {
+        let v = (major, minor, patch);
+        if v >= (3, 1, 3) || (major == 2 && v >= (2, 6, 5)) {
+            return Cosign::Fixed;
+        }
+        if major == 3 {
+            return Cosign::Unsafe;
+        }
+    }
+    if help.contains("--new-bundle-format=false") {
+        Cosign::NewFormatOnly
+    } else {
+        Cosign::Unsafe
+    }
+}
+
+/// What a `cosign` command prints (stdout, then stderr), or nothing when it cannot run.
+fn cosign_says(args: &[&str]) -> String {
+    std::process::Command::new("cosign")
+        .args(args)
+        .output()
+        .map(|o| {
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            text
+        })
+        .unwrap_or_default()
+}
+
+/// The version `cosign version` gives, without its `v`; empty when it gives none.
+fn cosign_version(said: &str) -> &str {
+    said.lines()
+        .find_map(|l| l.trim_start().strip_prefix("GitVersion:"))
+        .map_or("", |v| v.trim().trim_start_matches('v'))
+}
+
 /// `_upgrade_fetch_sums <version> <dir>`: the release's SHA256SUMS into
 /// `dir`, its sigstore signature checked with `cosign`. Without cosign the release cannot be
 /// verified and is refused: the checksum list comes from the same place as the release, so it
@@ -304,6 +366,22 @@ fn fetch_sums(ctx: &Ctx, p: &Parsed, repo: &str, version: &str, dir: &Path) -> R
         ));
     }
     if ca_core::secret::have("cosign") {
+        let said = cosign_says(&["version"]);
+        let version = cosign_version(&said);
+        let kind = cosign_kind(version, &cosign_says(&["verify-blob", "--help"]));
+        if kind == Cosign::Unsafe {
+            let which = if version.starts_with(|c: char| c.is_ascii_digit()) {
+                format!("({version})")
+            } else {
+                "gives no version number, and some versions".to_owned()
+            };
+            return Err(die(
+                exit::PRECOND,
+                format!(
+                    "The cosign on this host {which} can be fooled by a swapped signature file (GHSA-fx35-mq7g-6g98), so this release cannot be verified. Install cosign 3.1.3 or later, or 2.6.5 or later, and run this again"
+                ),
+            ));
+        }
         let sig_path = dir.join("SHA256SUMS.sigstore.json");
         if !curl_download(&[
             "-fsSL",
@@ -315,6 +393,7 @@ fn fetch_sums(ctx: &Ctx, p: &Parsed, repo: &str, version: &str, dir: &Path) -> R
         }
         let ok = std::process::Command::new("cosign")
             .arg("verify-blob")
+            .args((kind == Cosign::NewFormatOnly).then_some("--new-bundle-format"))
             .arg("--bundle")
             .arg(&sig_path)
             .arg("--certificate-identity-regexp")
@@ -1312,7 +1391,53 @@ fn update_with_force(
 
 #[cfg(test)]
 mod tests {
-    use super::{package_asset_matches, runs_here, supported};
+    use super::{Cosign, cosign_kind, cosign_version, package_asset_matches, runs_here, supported};
+
+    #[test]
+    fn a_cosign_that_can_be_fooled_is_not_trusted_with_the_signature() {
+        // as `cosign verify-blob --help` writes the option: 2.4 to 2.6, 3.0, and the rest
+        let off = "    --new-bundle-format=false:\n\toutput bundle in new format";
+        let on = "    --new-bundle-format=true:\n\toutput bundle in new format";
+        let none = "    --trusted-root='':\n\tRequires --new-bundle-format to be set.";
+        for v in [
+            "2.6.5",
+            "v2.6.5",
+            "2.6.6",
+            "2.6.10",
+            "2.7.0",
+            "2.10.0",
+            "3.1.3",
+            "v3.1.3",
+            "3.1.10",
+            "3.2.0",
+            "3.10.0",
+            "4.0.0",
+            "10.0.0",
+            "3.1.6-1",
+            "v3.1.3+dirty",
+        ] {
+            assert_eq!(cosign_kind(v, none), Cosign::Fixed, "{v}");
+        }
+        for v in ["v2.4.0", "2.5.3", "2.6.4", "2.6.0", "devel", "", "unknown"] {
+            assert_eq!(cosign_kind(v, off), Cosign::NewFormatOnly, "{v}");
+        }
+        for v in ["3.0.0", "v3.0.6", "3.1.0", "3.1.2", "v3.1.2-1", "3.1.2+x"] {
+            // whatever its help says
+            assert_eq!(cosign_kind(v, off), Cosign::Unsafe, "{v}");
+        }
+        for v in ["devel", "", "2.3.0", "1.13.6", "2.6.4", "3", "3.x.9"] {
+            assert_eq!(cosign_kind(v, on), Cosign::Unsafe, "{v}");
+            assert_eq!(cosign_kind(v, none), Cosign::Unsafe, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_version_is_read_from_what_cosign_prints() {
+        let said = "  ____\ncosign: A tool\n\nGitVersion:    v3.1.6\nGitCommit:     252f10a\n";
+        assert_eq!(cosign_version(said), "3.1.6");
+        assert_eq!(cosign_version("GitVersion:    devel\n"), "devel");
+        assert_eq!(cosign_version("no version here"), "");
+    }
 
     #[test]
     fn package_asset_is_the_one_for_this_architecture() {

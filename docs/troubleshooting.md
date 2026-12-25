@@ -11,6 +11,7 @@ sudo ca doctor
 | You see | Do this |
 |---|---|
 | `cosign is not installed, so this release cannot be verified` | Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and run `ca upgrade` again. `--allow-unsigned` installs on the checksum alone, which says nothing about who built the release |
+| `The cosign on this host … can be fooled by a swapped signature file` | Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.3 or later, or 2.6.5 or later, and run it again. [Why](verifying-releases.md#the-cosign-version) |
 | `Clock is not NTP-synchronised` | Turn on chrony or systemd-timesyncd. Short-lived certificates need the right time |
 | `Run ca as root` | Put `sudo` in front |
 

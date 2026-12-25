@@ -62,6 +62,9 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 
+Use cosign 3.1.3 or later, or 2.6.5 or later in version 2: older ones
+[can be fooled](docs/verifying-releases.md#the-cosign-version) by a swapped signature file.
+
 `packaging/get.sh` and `ca upgrade` do both before running anything.
 
 Releases up to 1.1.2 were signed while the repository was called `CA-Control-Plane`: use that name

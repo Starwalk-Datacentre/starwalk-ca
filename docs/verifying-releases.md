@@ -36,11 +36,29 @@ starts with 2.0.2.
 
 ## Tools
 
-- [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4 or later, for
-  signatures
+- [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.3 or later, or 2.6.5
+  or later in version 2, for signatures. See [why the version matters](#the-cosign-version)
 - A recent [GitHub CLI](https://cli.github.com), for provenance and SBOM attestations
   (`gh attestation verify` asks GitHub for the attestation, so sign in to any GitHub account
   with `gh auth login`, or pass the bundle from the release with `--bundle`)
+
+### The cosign version
+
+Before 2.6.5, and from 3.0.0 to 3.1.2, `cosign verify-blob` and `cosign verify-blob-attestation` can be
+fooled: someone who can replace a file and the signature file next to it can sign with a key of their
+own, and cosign still reports the identity you asked for as verified
+([GHSA-fx35-mq7g-6g98](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)).
+`cosign version` shows which one you have. Some packages give their version as `devel`: the one of
+Debian 13 is 2.5.0, and Ubuntu 26.04 has 2.6.2.
+
+`get.sh`, `node/get.sh` and `ca upgrade` look at the version themselves. They use a fixed one as it is,
+tell 2.4 to 2.6.4 to read only the newer signature format (`--new-bundle-format`), which cannot be used
+that way, and stop with any other. The first of them, 2.4.0, cannot read our signatures at all, so it
+stops there. The `ca upgrade` of 2.3.1 and earlier does not look: update cosign
+before you upgrade from one of those releases.
+
+Every release from 2.0.1 on is signed in the newer format. 2.0.0 is not, so its signature needs a fixed
+cosign.
 
 ## Download
 

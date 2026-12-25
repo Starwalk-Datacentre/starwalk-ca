@@ -120,11 +120,36 @@ curl -fsSL "${CURL_OPTS[@]}" -o "$work/node-install.sh" "$base/node-install.sh" 
   || die "Could not download node-install.sh from $base — releases before the next one do not carry it"
 stepdone
 
+# cosign_ready: may this cosign check the signature? Before 2.6.5, and from 3.0.0 to 3.1.2, cosign can be
+# fooled by a swapped signature file, whoever it is told to expect (GHSA-fx35-mq7g-6g98). Versions 2.4 to
+# 2.6.4 are safe when told to read only the newer signature format, so COSIGN_FORM is then that option.
+# They are known by having it, switched off: the packages of Debian and Ubuntu give their version as
+# "devel". From 3.0 on it is switched on and does not help. Anything else is not trusted with the check,
+# and COSIGN_WHY says why.
+COSIGN_FORM="" COSIGN_WHY=""
+cosign_ready() {
+  local version help
+  version="$(cosign version 2>/dev/null | awk '$1 == "GitVersion:" { print $2 }')" || true
+  version="${version#v}"
+  if [[ "$version" == [0-9]* ]]; then COSIGN_WHY="The cosign on this host ($version)"
+  else COSIGN_WHY="The cosign on this host gives no version number, and some versions"; fi
+  COSIGN_WHY+=" can be fooled by a swapped signature file (GHSA-fx35-mq7g-6g98). Install 3.1.3 or later, or 2.6.5 or later (https://docs.sigstore.dev/cosign/system_config/installation/), and run again"
+  case "$version" in
+    2.6.[5-9]* | 2.6.[1-9][0-9]* | 2.[7-9]* | 2.[1-9][0-9]*) return 0 ;;
+    3.1.[3-9]* | 3.1.[1-9][0-9]* | 3.[2-9]* | 3.[1-9][0-9]* | [4-9].* | [1-9][0-9]*.*) return 0 ;;
+    3.*) return 1 ;;
+  esac
+  help="$(cosign verify-blob --help 2>&1)" || true
+  [[ "$help" == *"--new-bundle-format=false"* ]] || return 1
+  COSIGN_FORM="--new-bundle-format"
+}
+
 step "Verifying the node installer"
 if command -v cosign >/dev/null 2>&1; then
+  cosign_ready || die "$COSIGN_WHY"
   curl -fsSL "${CURL_OPTS[@]}" -o "$work/node-install.sh.sigstore.json" "$base/node-install.sh.sigstore.json" \
     || die "Could not download the signature — aborting"
-  cosign verify-blob --bundle "$work/node-install.sh.sigstore.json" \
+  cosign verify-blob ${COSIGN_FORM:+"$COSIGN_FORM"} --bundle "$work/node-install.sh.sigstore.json" \
     --certificate-identity-regexp "^https://github.com/$REPO/\\.github/workflows/release\\.yml@refs/tags/v" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$work/node-install.sh" >/dev/null 2>&1 || die "The node installer's signature does not verify — aborting"
