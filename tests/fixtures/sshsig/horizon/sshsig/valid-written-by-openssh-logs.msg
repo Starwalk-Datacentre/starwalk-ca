@@ -1,0 +1,10 @@
+format = starwalk-logs
+version = 1
+node = app-1
+id = 3q8d5n1w7r2t4y6b9c0e2f4g6h
+app = shop
+time = 1797603620
+lines = 3
+bytes = 127
+truncated = no
+body = sha256:b1fd50814be345fc49ab17880002a4d116ac07043ebe47ee90f140b06b670a0f
