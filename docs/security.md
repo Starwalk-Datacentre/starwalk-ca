@@ -47,7 +47,8 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   (cosign). `ca upgrade` verifies the signature and the checksum before running anything,
   and refuses a release it cannot verify (no `cosign` on the host) unless you add
   `--allow-unsigned`. `get.sh` verifies the checksum, and the signature when cosign is
-  installed (`CA_REQUIRE_SIGNATURE=1` makes it insist on it).
+  installed (`CA_REQUIRE_SIGNATURE=1` makes it insist on it). Both stop at a `cosign` that
+  [can be fooled](verifying-releases.md#the-cosign-version) by a swapped signature file.
   Each tarball also has its own signature, SLSA build provenance and an SBOM; see
   [verifying releases](verifying-releases.md). The 2.0 installer downloads nothing else: `ca` is one static binary.
 

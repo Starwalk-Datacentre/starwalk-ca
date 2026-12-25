@@ -42,6 +42,39 @@ CURL
   unset GITHUB_TOKEN GH_TOKEN   # never from the environment this bats run itself has
 }
 
+# fake_cosign <version> [false|true]: a cosign that calls itself that, says yes to every signature and
+# records what it was asked. The second argument is what its help gives for --new-bundle-format; without
+# it the help only mentions the option, as 2.3 and 3.1 do.
+fake_cosign() {
+  cat > "$BATS_TEST_TMPDIR/bin/cosign" <<COSIGN
+#!/bin/bash
+case "\$*" in
+  version) printf 'cosign: A tool\n\nGitVersion:    %s\nGitCommit:     0\n' '$1' ;;
+  "verify-blob --help")
+    [[ -z '${2:-}' ]] || printf '    --new-bundle-format=%s:\n\toutput bundle in new format\n' '${2:-}'
+    printf "    --trusted-root='':\n\tRequires --new-bundle-format to be set.\n" ;;
+  *) echo "\$*" >> "$BATS_TEST_TMPDIR/cosign.log" ;;
+esac
+COSIGN
+  chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
+}
+
+# signed_release: the release of the setup with a signature file, and a node installer with one
+signed_release() {
+  cat > "$BATS_TEST_TMPDIR/bin/curl" <<CURL
+#!/bin/bash
+out=""; url=""
+while (( \$# )); do case "\$1" in -o) out="\$2"; shift ;; -H|--connect-timeout|--retry|--retry-delay|--speed-limit|--speed-time) shift ;; -*) ;; *) url="\$1" ;; esac; shift; done
+case "\$url" in
+  */download/v2.9.9/*.sigstore.json) echo '{}' > "\$out" ;;
+  */download/v2.9.9/$T) cp "$R/$T" "\$out" ;;
+  */download/v2.9.9/SHA256SUMS) cp "$R/SHA256SUMS" "\$out" ;;
+  */download/v2.9.9/node-install.sh) printf '#!/bin/bash\necho INSTALLER-RAN\n' > "\$out" ;;
+  *) exit 22 ;;
+esac
+CURL
+}
+
 @test "public repository: plain downloads, checksum verified, installer runs" {
   run bash "$G" 2.9.9
   [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum only"* && "$output" == *INSTALLER-RAN* ]]
@@ -150,8 +183,7 @@ case "\$url" in
   *) exit 22 ;;
 esac
 CURL
-  printf '#!/bin/bash\necho "$*" >> "%s/cosign.log"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cosign"
-  chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
+  fake_cosign v3.1.6
   run bash "$G" 2.9.9
   [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum and sigstore signature"* && "$output" == *INSTALLER-RAN* ]]
   grep -qF '^https://github.com/Starwalk-Datacentre/starwalk-ca/\.github/workflows/release\.yml@refs/tags/v' "$BATS_TEST_TMPDIR/cosign.log"
@@ -184,9 +216,56 @@ case "\$url" in
   *) exit 22 ;;
 esac
 CURL
-  printf '#!/bin/bash\necho "$*" >> "%s/cosign.log"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cosign"
-  chmod +x "$BATS_TEST_TMPDIR/bin/cosign"
+  fake_cosign v3.1.6
   CA_REQUIRE_SIGNATURE=1 run bash "$G" 2.9.9
   [ "$status" -eq 0 ]; [[ "$output" == *"Verifying the download  checksum and sigstore signature"* && "$output" == *INSTALLER-RAN* ]]
   grep -q 'verify-blob' "$BATS_TEST_TMPDIR/cosign.log"
+}
+
+@test "a cosign that a swapped signature file can fool is refused, by get.sh and by node/get.sh" {
+  signed_release
+  local g v
+  for g in "$G" "$REPO_ROOT/node/get.sh"; do
+    # with the option switched off in its help too: 3.0.0 to 3.1.2 fall back to the old format anyway
+    for v in v2.3.0: v1.13.6: v3.0.0:true v3.0.6:true v3.1.0: v3.1.2: v3.1.2:false 3.1.2-1: devel: devel:true; do
+      rm -f "$BATS_TEST_TMPDIR/cosign.log"
+      fake_cosign "${v%%:*}" "${v#*:}"
+      CA_GET_NOROOT=1 run bash "$g" 2.9.9
+      echo "$g $v: $output"
+      [ "$status" -ne 0 ]; [[ "$output" == *"can be fooled by a swapped signature file"* && "$output" != *INSTALLER-RAN* ]]
+      [[ "$output" == *"Install 3.1.3 or later"* ]]
+      # a package that calls itself devel may have the fix: it is not told that it can be fooled
+      case "$v" in
+        devel*) [[ "$output" == *"gives no version number, and some versions can be fooled"* ]] ;;
+        *) v="${v%%:*}"; [[ "$output" == *"The cosign on this host (${v#v}) can be fooled"* ]] ;;
+      esac
+      [ ! -e "$BATS_TEST_TMPDIR/cosign.log" ]                        # it was not asked
+    done
+    printf '#!/bin/bash\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/cosign"   # one that does not even start
+    CA_GET_NOROOT=1 run bash "$g" 2.9.9
+    [ "$status" -ne 0 ]; [[ "$output" == *"gives no version number, and some versions can be fooled"* && "$output" != *INSTALLER-RAN* ]]
+  done
+}
+
+@test "cosign 2.4 to 2.6.4 reads only the newer signature format; a fixed one is asked as before" {
+  signed_release
+  local g v
+  for g in "$G" "$REPO_ROOT/node/get.sh"; do
+    for v in v2.4.0 2.5.3 v2.6.4 devel; do                            # devel: Debian's 2.5.0, Ubuntu's 2.6.2
+      rm -f "$BATS_TEST_TMPDIR/cosign.log"
+      fake_cosign "$v" false
+      CA_GET_NOROOT=1 run bash "$g" 2.9.9
+      echo "$g $v: $output"
+      [ "$status" -eq 0 ]; [[ "$output" == *INSTALLER-RAN* ]]
+      grep -q '^verify-blob --new-bundle-format --bundle ' "$BATS_TEST_TMPDIR/cosign.log"
+    done
+    for v in v2.6.5 2.6.6 v2.6.10 v3.1.3 3.1.6-1 v3.1.10 v3.2.0 v4.0.0 v10.1.0; do
+      rm -f "$BATS_TEST_TMPDIR/cosign.log"
+      fake_cosign "$v"
+      CA_GET_NOROOT=1 run bash "$g" 2.9.9
+      echo "$g $v: $output"
+      [ "$status" -eq 0 ]; [[ "$output" == *INSTALLER-RAN* ]]
+      grep -q '^verify-blob --bundle ' "$BATS_TEST_TMPDIR/cosign.log"
+    done
+  done
 }
