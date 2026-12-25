@@ -170,11 +170,12 @@ host, you need a new root, and each node needs its pin replaced by hand, as the
 
 ## Short-lived certificates instead of revocation
 
-The CA makes a revocation list and the nodes get it (see [the ledger](ledger.md#the-revocation-list)),
-but the route snippets do not make a service check it yet, and there is no OCSP. The defaults keep certs short (7 days, `mtls-short` 24 hours)
-so a stolen service key stops working soon, and `ca cert revoke <id>` replaces one at once
-with a new key and records the old serial. The old certificate itself stays valid until it
-expires. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an
+The defaults keep certs short (7 days, `mtls-short` 24 hours) so a stolen service key stops working
+soon, and `ca cert revoke <id>` replaces one at once with a new key and records the old serial. The
+old certificate itself stays valid until it expires, except where a service checks the CA's
+[revocation list](ledger.md#the-revocation-list): the two ends of an mTLS route on nginx or HAProxy can
+([`--check-revocation`](mtls.md#refusing-a-revoked-certificate)). It is off unless you ask for it,
+because a service that checks refuses every client when its list has ended. There is no OCSP. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an
 intermediate is compromised, create a new one, push the new bundle with
 `ca trust push --all`, and `ca renew --all`.
 

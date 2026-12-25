@@ -54,6 +54,8 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 | `400 No required SSL certificate was sent` (nginx) | The app wants a client certificate. Check the proxy has its half of `sudo ca route snippet <route>` |
 | `403` from the app on an mTLS route | The client's certificate is not the one the route expects. Compare with `sudo ca route show <route>` |
 | `upstream SSL certificate does not match "…"` (nginx, `502`) | The proxy checks a name that is not in the app's certificate. Set `proxy_ssl_name` to the `app cert name` of `sudo ca route show <route>`: [which names have to match](mtls.md#which-names-have-to-match) |
+| `400 The SSL certificate error`, and `client SSL certificate verify error: (23:certificate revoked)` in the app's log | The client uses a certificate that was revoked. `sudo ca renew --cert <id>` gives it a new one |
+| The same with `(12:CRL has expired)` or `(3:unable to get certificate CRL)`, for every client | The node's revocation list has ended, or the list of one CA is missing. `sudo ca doctor` says which, then `sudo ca trust push --node <node>`: [refusing a revoked certificate](mtls.md#refusing-a-revoked-certificate) |
 | You changed an mTLS route and are not sure the certificates fit | `sudo ca route check [<route>]` reads the issued certificates and says what is missing |
 
 ## The ledger has stopped signing

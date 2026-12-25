@@ -76,6 +76,50 @@ These are the lines nginx writes to its error log, and what each one means.
 After you change a configuration, run `sudo nginx -t` and reload. If the test fails, nginx keeps
 running the old configuration, so an error in the log can be from before your change.
 
+## Refusing a revoked certificate
+
+`ca cert revoke` replaces a certificate at once, but whoever holds the old one and its key can go on
+using it until it expires. A route can refuse it instead: both ends then check the CA's revocation
+list, `/etc/certs/ca.crl` on each node.
+
+```sh
+sudo ca route set web --check-revocation   # or give the flag to `ca route add`
+sudo ca renew --route web                  # brings the list to both ends
+sudo ca route snippet web                  # the config, now with the line that checks
+```
+
+Keep that order: nginx and HAProxy do not start with a list that is not there. The line is `ssl_crl`
+on the app's side and `proxy_ssl_crl` on the proxy's, or `crl-file` in HAProxy. The other services
+have no route snippet, so there is no flag for them.
+
+From then on `ca` keeps the list on those nodes current. When you revoke something, the nodes of
+every route that checks get the new list right away and the service is reloaded. A node that cannot be
+reached accepts the old certificate until it can: `ca cert revoke` names it, and every run of the
+timer tries again.
+
+**A list that has ended refuses everyone.** That is how nginx and HAProxy work, not a setting. A list
+lasts a week longer than your longest certificates (14 days with the default profile) and is replaced
+at half its life, so it ends only when the control plane has not reached the node for a week or more.
+`ca doctor` warns three days before.
+
+**With an intermediate, the root needs a list too**, because both programs want one for every CA in
+the chain. While the root key is on the control plane, `ca` makes it by itself. `ca pki root export
+--remove` makes one last list, valid for a year. `ca doctor` warns 60 days before it ends, and then
+you make the next one with the exported key:
+
+```sh
+sudo ca crl build --root-key /mnt/usb/root_ca_key.enc
+```
+
+**Changing the signing CA** (`ca pki use-intermediate`, or `--revert`) first sends the new CA's list to
+every node that checks, and changes nothing if one of them does not get it. A certificate that the
+previous CA signed is not refused if you revoke it after the change, unless that CA is the root and its
+key is on the control plane.
+
+To stop checking, run `sudo ca route set web --no-check-revocation` and put the new config on both
+ends. Until you do, the nodes go on getting the list, so that it does not end under a config that
+still names it.
+
 ## Why a route?
 
 A route is what `ca` calls the pair: one certificate for the proxy to show to the app, and one for

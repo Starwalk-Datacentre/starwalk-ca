@@ -10,13 +10,22 @@
 //! not know). It is made when a revocation is not on it yet, when it is past half its life, when it
 //! is damaged, and when another CA signs now. The list sits at `<data dir>/crl/ca.crl`; a renewal and
 //! `ca trust push` send it to the nodes whose agent takes one (`Sending`).
+//!
+//! A service that checks revocation wants a list from every CA in a chain, and refuses every client
+//! when one is missing or has ended. So with an intermediate the root has a list too, which it signs
+//! while its key is on this host and once more, for a year, when the key leaves (`pki root export`),
+//! and a CA that stops signing leaves a list for the certificates it issued (`switch`). Those lists
+//! sit in `<data dir>/pki/crl`, which a standby and a backup hold, since they may be impossible to
+//! make again. The nodes of routes that check revocation (`readers`) get a new list at once.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ca_core::conf::Config;
-use ca_core::json::{Value, get, json};
+use ca_core::json::{Value, get, json, truthy};
+use ca_core::registry::{Registry, route_apps, route_outreach};
 use ca_core::state::State;
+use ca_core::store::Lock;
 use ca_core::templates::Templates;
 use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, exit};
@@ -34,6 +43,12 @@ use crate::spec::Parsed;
 /// host that stops renewing loses its certificates before its services start rejecting everyone for
 /// an expired list. Never less than the default profile's lifetime plus that week (14 days).
 const GRACE: i64 = 7 * 86_400;
+
+/// The root's list while an intermediate signs: its key may be offline, so it lasts a year.
+const ROOT_LIFE: i64 = 365 * 86_400;
+
+/// When `ca doctor` starts to say that the root's list ends.
+const ROOT_SOON: i64 = 60 * 86_400;
 
 /// How long a list made now is valid: the longest lifetime among the profiles the certificates use,
 /// plus a week.
@@ -95,8 +110,18 @@ fn entries(
     paths: &ca_core::paths::Paths,
     at: i64,
 ) -> Result<(Vec<RevokedSpec>, usize), String> {
+    entries_of(signing_cert(conf).as_ref(), conf, paths, at)
+}
+
+/// The same for the list of the CA with this certificate.
+fn entries_of(
+    ca: Option<&Cert>,
+    conf: &Config,
+    paths: &ca_core::paths::Paths,
+    at: i64,
+) -> Result<(Vec<RevokedSpec>, usize), String> {
     let all = ledger::revocations(paths)?;
-    let me = signing_cert(conf).map(|c| c.sha256_fingerprint());
+    let me = ca.map(Cert::sha256_fingerprint);
     let ca_ends = ["CA_CERT", "CA_INTERMEDIATE_CERT"]
         .iter()
         .filter_map(|k| Cert::load(Path::new(conf.get(k))))
@@ -136,10 +161,108 @@ fn signing_cert(conf: &Config) -> Option<Cert> {
     Cert::load(Path::new(file))
 }
 
+/// Does an intermediate sign now?
+fn by_intermediate(conf: &Config) -> bool {
+    !conf.get("CA_INTERMEDIATE_CERT").is_empty()
+}
+
+fn root_cert(conf: &Config) -> Option<Cert> {
+    Cert::load(Path::new(conf.get("CA_CERT")))
+}
+
+/// The configuration under which the root signs, with this key file or its own.
+fn as_root(conf: &Config, key: &str) -> Config {
+    let mut c = conf.clone();
+    c.set("CA_INTERMEDIATE_CERT", "");
+    c.set("CA_INTERMEDIATE_KEY", "");
+    if !key.is_empty() {
+        c.set("CA_KEY_ENC", key);
+    }
+    c
+}
+
+/// Where the lists are that this host may not be able to make again.
+fn kept_dir(ctx: &Ctx) -> PathBuf {
+    ctx.paths.data_dir.join("pki").join("crl")
+}
+
+fn root_file(ctx: &Ctx) -> PathBuf {
+    kept_dir(ctx).join("root.crl")
+}
+
+/// The root's own list for the time an intermediate signs, if it is there and holds at `at`.
+fn root_list(ctx: &Ctx, conf: &Config, at: i64) -> Option<(Crl, Cert)> {
+    let root = root_cert(conf)?;
+    let list = Crl::load(&root_file(ctx))?;
+    (list.signed_by(&root) && list.next_update().is_some_and(|t| t > at)).then_some((list, root))
+}
+
+/// The lists that CAs left when they stopped signing, the one that ends last first. Each file holds
+/// the list and the certificate of its CA.
+fn left_lists(ctx: &Ctx, at: i64) -> Vec<(Crl, Cert)> {
+    let mut out: Vec<(Crl, Cert)> = std::fs::read_dir(kept_dir(ctx))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name() != "root.crl")
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|b| {
+            let text = String::from_utf8_lossy(&b).into_owned();
+            Some((Crl::first_pem(&text)?, Cert::first_pem(&text)?))
+        })
+        .filter(|(l, c)| l.signed_by(c) && l.next_update().is_some_and(|t| t > at))
+        .collect();
+    out.sort_by_key(|(l, _)| std::cmp::Reverse(l.next_update()));
+    out
+}
+
+/// The services that read the list, by node: those of the routes that check revocation, and those of
+/// routes that did when the node was last sent one. A service whose configuration still names the
+/// list refuses every client once it ends, so a node goes on getting it after its route is changed.
+fn readers(reg: &Registry, state: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in reg
+        .routes()
+        .iter()
+        .filter(|r| truthy(get(r, "check_revocation")))
+    {
+        for m in route_outreach(r).iter().chain(&route_apps(r)) {
+            out.entry(ca_core::json::get_or(m, "node", ""))
+                .or_default()
+                .insert(ca_core::json::get_or(r, "service", "nginx"));
+        }
+    }
+    let known = get(state, "nodes").and_then(Value::as_object);
+    for (node, facts) in known.into_iter().flatten() {
+        let services = get(facts, "crl")
+            .and_then(|c| get(c, "services"))
+            .and_then(Value::as_array);
+        for s in services.into_iter().flatten().filter_map(Value::as_str) {
+            if super::service::exists(reg, node, s) {
+                out.entry(node.clone()).or_default().insert(s.to_owned());
+            }
+        }
+    }
+    out.retain(|n, _| reg.node(n).is_some());
+    out
+}
+
+fn readers_now(ctx: &Ctx) -> BTreeMap<String, BTreeSet<String>> {
+    ca_core::registry::require(&ctx.paths)
+        .map(|reg| readers(&reg, &State::load(&ctx.paths).doc))
+        .unwrap_or_default()
+}
+
+/// Does a service on this node read the list?
+pub(crate) fn read_on(ctx: &Ctx, node: &str) -> bool {
+    readers_now(ctx).contains_key(node)
+}
+
 /// Why a list has to be made now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Why {
     First,
+    Read,
     Entries,
     Aging,
     Issuer,
@@ -152,6 +275,7 @@ impl Why {
     fn words(self) -> &'static str {
         match self {
             Self::First => "a certificate was revoked",
+            Self::Read => "a route checks revocation",
             Self::Entries => "the revocations changed",
             Self::Aging => "the list is past half its life",
             Self::Issuer => "another CA signs now",
@@ -167,24 +291,52 @@ fn due(ctx: &Ctx, conf: &Config, at: i64) -> Result<Option<Why>, String> {
     let (want, _) = entries(conf, &ctx.paths, at)?;
     let file = path(ctx);
     if !file.exists() {
-        return Ok((!want.is_empty()).then_some(Why::First));
+        return Ok(if !want.is_empty() {
+            Some(Why::First)
+        } else {
+            // a service that reads the list cannot start without one, even an empty one
+            (!readers_now(ctx).is_empty()).then_some(Why::Read)
+        });
     }
     let Some(have) = Crl::load(&file) else {
         return Ok(Some(Why::Damaged));
     };
-    let listed: BTreeSet<String> = have.revoked().into_iter().map(|(s, _)| s).collect();
-    let needed: BTreeSet<String> = want.iter().map(|e| hex_of(&e.serial)).collect();
-    if listed != needed {
-        return Ok(Some(Why::Entries));
-    }
-    let (made, next) = (have.this_update(), have.next_update().unwrap_or(0));
-    if at >= made + (next - made) / 2 {
-        return Ok(Some(Why::Aging));
+    if let Some(why) = outdated(&have, &want, at) {
+        return Ok(Some(why));
     }
     if signing_cert(conf).is_some_and(|c| !have.signed_by(&c)) {
         return Ok(Some(Why::Issuer));
     }
     Ok(None)
+}
+
+/// A list that does not hold what it should, or is past half its life.
+fn outdated(have: &Crl, want: &[RevokedSpec], at: i64) -> Option<Why> {
+    let listed: BTreeSet<String> = have.revoked().into_iter().map(|(s, _)| s).collect();
+    let needed: BTreeSet<String> = want.iter().map(|e| hex_of(&e.serial)).collect();
+    if listed != needed {
+        return Some(Why::Entries);
+    }
+    let (made, next) = (have.this_update(), have.next_update().unwrap_or(0));
+    (at >= made + (next - made) / 2).then_some(Why::Aging)
+}
+
+/// Does the root's own list need making, and can it be? Only where a service reads the lists, an
+/// intermediate signs, and the root key is on this host.
+fn root_due(ctx: &Ctx, conf: &Config, at: i64) -> Option<Why> {
+    let key = conf.get("CA_KEY_ENC");
+    if !by_intermediate(conf) || key.is_empty() || !Path::new(key).is_file() {
+        return None;
+    }
+    let root = root_cert(conf)?;
+    if readers_now(ctx).is_empty() {
+        return None;
+    }
+    let (want, _) = entries_of(Some(&root), conf, &ctx.paths, at).ok()?;
+    match root_list(ctx, conf, at) {
+        None => Some(Why::Read),
+        Some((have, _)) => outdated(&have, &want, at),
+    }
 }
 
 /// A list that was just made.
@@ -261,19 +413,75 @@ fn untrusted(e: String) -> Fail {
     )
 }
 
+/// The number for the next list: never less than the last one plus one, and never less than the time:
+/// a list whose file and record were both lost still outranks every list made before it. One count
+/// for the lists of every CA here, since a CA's list may move from one file to another.
+fn next_number(ctx: &Ctx, at: i64) -> u64 {
+    let recorded = get(&State::load(&ctx.paths).doc, "crl")
+        .and_then(|c| get(c, "number"))
+        .and_then(Value::as_u64);
+    let kept = left_lists(ctx, 0).into_iter().map(|(l, _)| l);
+    let last = [Crl::load(&path(ctx)), Crl::load(&root_file(ctx))]
+        .into_iter()
+        .flatten()
+        .chain(kept)
+        .filter_map(|l| l.number())
+        .chain(recorded)
+        .max()
+        .unwrap_or(0);
+    (last + 1).max(u64::try_from(at).unwrap_or(0))
+}
+
+/// Make a list that is kept in `<data dir>/pki/crl`: the root's, or the one a CA leaves behind. The
+/// signer is the one `conf` sets up.
+fn issue_kept(
+    ctx: &Ctx,
+    conf: &Config,
+    file: &Path,
+    valid: i64,
+    why: Why,
+    at: i64,
+) -> Result<Built, Fail> {
+    let signer = signer::setup(&ctx.paths, conf, &ctx.out)?;
+    let maker = signing_cert(conf);
+    let (revoked, _) = entries_of(maker.as_ref(), conf, &ctx.paths, at).map_err(untrusted)?;
+    let spec = CrlSpec {
+        number: next_number(ctx, at),
+        this_update: at,
+        next_update: at + valid,
+        revoked,
+    };
+    let der = issue_crl(&signer.issuer, &spec)
+        .map_err(|e| die(exit::PRECOND, format!("Could not make the CRL: {e}")))?;
+    let text = crl_pem(&der) + &ca_pki::issue::cert_pem(&signer.issuer.cert_der);
+    write_file(file, text.as_bytes())?;
+    Ok(Built {
+        number: spec.number,
+        entries: spec.revoked.len(),
+        next_update: spec.next_update,
+        why,
+    })
+}
+
+/// Make the root's own list, valid for a year.
+fn issue_root(ctx: &Ctx, conf: &Config, key: &str, why: Why, at: i64) -> Result<Built, Fail> {
+    let b = issue_kept(
+        ctx,
+        &as_root(conf, key),
+        &root_file(ctx),
+        ROOT_LIFE,
+        why,
+        at,
+    )?;
+    ctx.out.ok(&format!("The root's own {}", b.line()));
+    Ok(b)
+}
+
 /// Sign a list of what the ledger says is revoked, write it and record its number in state.
 fn issue(ctx: &Ctx, conf: &Config, signer: &Signer, why: Why, at: i64) -> Result<Built, Fail> {
-    let st = State::load(&ctx.paths).doc;
     let (want, _) = entries(conf, &ctx.paths, at).map_err(untrusted)?;
     let file = path(ctx);
-    let before = Crl::load(&file).and_then(|c| c.number()).unwrap_or(0);
-    let recorded = get(&st, "crl")
-        .and_then(|c| get(c, "number"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    // never less than the last one plus one, and never less than the time: a list whose file and
-    // record were both lost still outranks every list made before it
-    let number = (before.max(recorded) + 1).max(u64::try_from(at).unwrap_or(0));
+    let number = next_number(ctx, at);
     let valid = validity(ctx);
     let spec = CrlSpec {
         number,
@@ -316,6 +524,16 @@ pub(crate) fn keep_current(ctx: &Ctx, conf: &Config, signer: Option<&Signer>) {
         Err(f) => ctx
             .out
             .warn(&format!("CRL not made: {}", f.msg.trim_end_matches('.'))),
+    }
+    let at = clock(now());
+    if let Some(why) = root_due(ctx, conf, at) {
+        match issue_root(ctx, conf, "", why, at) {
+            Ok(_) => super::ha_push_after_change(ctx),
+            Err(f) => ctx.out.warn(&format!(
+                "The root's own CRL was not made: {}",
+                f.msg.trim_end_matches('.')
+            )),
+        }
     }
 }
 
@@ -398,30 +616,268 @@ fn revoked_but_current(ctx: &Ctx, at: i64) -> Vec<(String, String, String)> {
 /// Does `ca renew` have a reason to set up the signer for the list alone?
 pub(crate) fn needs_signer(ctx: &Ctx, conf: &Config) -> bool {
     // with a ledger that cannot be trusted nothing can be made, so there is no reason for a signer
-    due(ctx, conf, clock(now())).is_ok_and(|w| w.is_some())
+    let at = clock(now());
+    due(ctx, conf, at).is_ok_and(|w| w.is_some()) || root_due(ctx, conf, at).is_some()
 }
 
-/// The list as a node is sent it: with the certificate of the CA that signed it, which the node's
-/// trust bundle need not hold.
+/// The lists as a node is sent them: with the certificates of the CAs that signed them, which the
+/// node's trust bundle need not hold.
 pub(crate) struct Sending {
-    /// as the agent's `hello` gives it
+    /// as the agent's `hello` gives it: the number of each list
     pub number: String,
     pub payload: Vec<u8>,
 }
 
-/// What to send the nodes now. None: there is no list, or none that a node would take.
+/// As many lists as a node takes.
+const MAX_LISTS: usize = 4;
+
+/// What to send the nodes now: the list of the CA that signs, with an intermediate the root's, and
+/// those of CAs that signed before. None: there is no list, or none that a node would take, or a
+/// service reads the lists and would refuse every client, since the root's is missing.
 pub(crate) fn sending(ctx: &Ctx, conf: &Config) -> Option<Sending> {
+    let at = clock(now());
     let list = Crl::load(&path(ctx))?;
     let maker = signing_cert(conf).filter(|c| list.signed_by(c))?;
-    if list.next_update().is_none_or(|t| t <= clock(now())) {
+    if list.next_update().is_none_or(|t| t <= at) {
         return None;
     }
-    let mut payload = list.to_pem();
-    payload.push_str(&ca_pki::issue::cert_pem(maker.der()));
+    let mut lists = vec![(list, maker)];
+    if by_intermediate(conf) {
+        match root_list(ctx, conf, at) {
+            Some(root) => lists.push(root),
+            None if !readers_now(ctx).is_empty() => return None,
+            None => {}
+        }
+    }
+    for (l, c) in left_lists(ctx, at) {
+        if lists.len() < MAX_LISTS && !lists.iter().any(|(_, m)| m.spki_der() == c.spki_der()) {
+            lists.push((l, c));
+        }
+    }
+    let numbers: Option<Vec<String>> = lists
+        .iter()
+        .map(|(l, _)| l.number().map(|n| n.to_string()))
+        .collect();
+    let mut payload: String = lists.iter().map(|(l, _)| l.to_pem()).collect();
+    payload.extend(lists.iter().map(|(_, c)| ca_pki::issue::cert_pem(c.der())));
     Some(Sending {
-        number: list.number()?.to_string(),
+        number: numbers?.join(","),
         payload: payload.into_bytes(),
     })
+}
+
+/// After `ca trust push` gave a node the lists and reloaded these services. A node none of whose
+/// services read them is not noted: that would make it one that does.
+pub(super) fn pushed(ctx: &Ctx, node: &str, number: &str, reloaded: &BTreeSet<String>) {
+    if let Some(services) = readers_now(ctx).get(node).filter(|s| s.is_subset(reloaded)) {
+        record(ctx, node, number, services);
+    }
+}
+
+/// Note in state.json which lists a node has, and which of its services read them.
+fn record(ctx: &Ctx, node: &str, number: &str, services: &BTreeSet<String>) {
+    let (node, rec) = (
+        node.to_owned(),
+        json!({"number": number, "services": services.iter().collect::<Vec<_>>()}),
+    );
+    state_write(&ctx.paths, &ctx.out, false, move |doc| {
+        let nodes = doc.as_object_mut().map(|o| {
+            o.entry("nodes")
+                .or_insert_with(|| Value::Object(ca_core::json::Map::new()))
+        });
+        if let Some(nodes) = nodes.and_then(Value::as_object_mut)
+            && let Some(facts) = nodes
+                .entry(node)
+                .or_insert_with(|| Value::Object(ca_core::json::Map::new()))
+                .as_object_mut()
+        {
+            facts.insert("crl".into(), rec);
+        }
+    });
+}
+
+/// Send the lists to every node with a service that reads them and that lacks the current ones, and
+/// reload those services. A node that cannot be reached is tried again by every `ca renew`. Returns
+/// the nodes that did not get them. The caller holds the renew lock.
+pub(crate) fn deliver(ctx: &Ctx, conf: &Config) -> Vec<String> {
+    let Ok(reg) = ca_core::registry::require(&ctx.paths) else {
+        return Vec::new();
+    };
+    let st = State::load(&ctx.paths).doc;
+    let readers = readers(&reg, &st);
+    if readers.is_empty() {
+        return Vec::new();
+    }
+    let Some(list) = sending(ctx, conf) else {
+        ctx.out.warn(
+            "There is no complete revocation list to send, and routes check revocation: ca doctor says what is missing",
+        );
+        return readers.into_keys().collect();
+    };
+    let mut failed = Vec::new();
+    for (node, services) in readers {
+        let has = get(&st, "nodes")
+            .and_then(|n| get(n, &node))
+            .and_then(|n| get(n, "crl"));
+        let current = has.and_then(|c| get(c, "number")).and_then(Value::as_str)
+            == Some(list.number.as_str());
+        let told = |s: &String| {
+            has.and_then(|c| get(c, "services"))
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)))
+        };
+        if current && services.iter().all(told) {
+            continue;
+        }
+        match super::trust::send_list(ctx, &reg, &node, &services, &list) {
+            Ok(()) => {
+                record(ctx, &node, &list.number, &services);
+                let names: Vec<&str> = services.iter().map(String::as_str).collect();
+                ctx.out.ok(&format!(
+                    "{node} has the revocation list, number {} (reloaded: {})",
+                    list.number,
+                    names.join(", ")
+                ));
+            }
+            Err(why) => {
+                ctx.out.warn(&format!(
+                    "{node} did not get the revocation list, and accepts what was revoked since its last one: {why}. Every ca renew tries again"
+                ));
+                failed.push(node);
+            }
+        }
+    }
+    failed
+}
+
+/// The same from a command that does not hold the renew lock.
+pub(crate) fn deliver_now(ctx: &Ctx, conf: &Config) -> Vec<String> {
+    if readers_now(ctx).is_empty() {
+        return Vec::new();
+    }
+    match Lock::acquire(&ctx.paths.renew_lock, std::time::Duration::from_secs(30)) {
+        Ok(_held) => deliver(ctx, conf),
+        Err(_) => {
+            ctx.out.warn(
+                "Another 'ca renew' is running, so the revocation list was not sent now: the next one sends it",
+            );
+            readers_now(ctx).into_keys().collect()
+        }
+    }
+}
+
+/// May a route of this service check revocation? Err says what is in the way.
+pub(super) fn can_check(
+    ctx: &Ctx,
+    conf: &Config,
+    tpl: &Templates,
+    service: &str,
+) -> Result<(), Fail> {
+    let no = |m: String| Err(die(exit::PRECOND, m));
+    for role in ["outreach", "app"] {
+        let text = tpl.find("snippets", &format!("{service}/{role}"));
+        if !text.is_some_and(|f| f.text.contains("{{#check_revocation}}")) {
+            return no(format!(
+                "The snippet '{service}/{role}' has no {{{{#check_revocation}}}} part, so its config would not check revocation (the shipped nginx and haproxy snippets have one)"
+            ));
+        }
+    }
+    let mut signers = vec![signing_cert(conf)];
+    if by_intermediate(conf) {
+        signers.push(root_cert(conf));
+    }
+    for c in signers {
+        let Some(c) = c else {
+            return no("The certificate of the CA cannot be read (ca doctor)".into());
+        };
+        if !c.may_sign_lists() {
+            return no(format!(
+                "The certificate of '{}' does not allow it to sign a revocation list (its key usage has no cRLSign), so a service that checks one would refuse every client",
+                c.subject()
+            ));
+        }
+    }
+    let key = conf.get("CA_KEY_ENC");
+    let root_key = !key.is_empty() && Path::new(key).is_file();
+    if by_intermediate(conf) && !root_key && root_list(ctx, conf, clock(now())).is_none() {
+        return no(ROOT_MISSING.into());
+    }
+    Ok(())
+}
+
+const ROOT_MISSING: &str = "With an intermediate, a service that checks revocation also needs a list from the root, and the root key is not on this host. Make it once a year with the exported key: sudo ca crl build --root-key <file>";
+
+/// Before another CA signs (`new` instead of `old`): the services that check revocation refuse a
+/// certificate of a CA they have no list of. So the CA that stops leaves a list that outlives its
+/// certificates, the new one makes its first, and both are on every node that reads them before
+/// anything is signed. Err: a node did not get them, and nothing may be switched.
+pub(super) fn switch(ctx: &Ctx, old: &Config, new: &Config) -> Result<(), Fail> {
+    let same = signing_cert(old).map(|c| c.sha256_fingerprint())
+        == signing_cert(new).map(|c| c.sha256_fingerprint());
+    if same || readers_now(ctx).is_empty() {
+        return Ok(());
+    }
+    can_sign(new)?;
+    let at = clock(now());
+    if by_intermediate(old) {
+        let name = signing_cert(old)
+            .map(|c| c.sha256_fingerprint().replace(':', "").to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = kept_dir(ctx).join(format!("{}.crl", name.get(..16).unwrap_or(&name)));
+        issue_kept(ctx, old, &file, validity(ctx), Why::Issuer, at)?;
+    } else {
+        issue_root(ctx, old, "", Why::Issuer, at)?;
+    }
+    if let Some(why) = root_due(ctx, new, at) {
+        issue_root(ctx, new, "", why, at)?;
+    }
+    if by_intermediate(new) && root_list(ctx, new, at).is_none() {
+        return Err(die(exit::PRECOND, ROOT_MISSING));
+    }
+    let signer = signer::setup(&ctx.paths, new, &ctx.out)?;
+    let b = issue(ctx, new, &signer, Why::Issuer, at)?;
+    ctx.out.ok(&b.line());
+    let failed = deliver_now(ctx, new);
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(die(
+        exit::FAIL,
+        format!(
+            "Nothing was switched: {} check(s) revocation and did not get the new CA's list, so new certificates would be refused there. Try again once each can be reached",
+            failed.join(", ")
+        ),
+    ))
+}
+
+fn can_sign(conf: &Config) -> Result<(), Fail> {
+    let c = signing_cert(conf);
+    if c.as_ref().is_some_and(Cert::may_sign_lists) {
+        return Ok(());
+    }
+    Err(die(
+        exit::PRECOND,
+        "Routes check revocation, and the certificate of the CA that would sign does not allow it to sign a revocation list (its key usage has no cRLSign)",
+    ))
+}
+
+/// Before the root key leaves this host: its list for the year to come. Without a reader it is made
+/// as well, since this is the moment the key is here, but then a failure is only worth a warning.
+pub(super) fn before_root_leaves(ctx: &Ctx, conf: &Config) -> Result<(), Fail> {
+    if !root_cert(conf).is_some_and(|c| c.may_sign_lists()) {
+        return Ok(());
+    }
+    match issue_root(ctx, conf, "", Why::Forced, clock(now())) {
+        Ok(_) => Ok(()),
+        Err(f) if readers_now(ctx).is_empty() => {
+            ctx.out.warn(&format!(
+                "The root's own CRL was not made: {}",
+                f.msg.trim_end_matches('.')
+            ));
+            Ok(())
+        }
+        Err(f) => Err(f),
+    }
 }
 
 impl Sending {
@@ -440,9 +896,28 @@ pub(crate) fn takes(hello: &Value) -> bool {
 }
 
 /// What `ca doctor` says of the list on a node that answered `hello` with these facts: the level, the
-/// message and what to do. An old list on a node is as it should be until its next renewal; one that
-/// has ended makes every service that reads it refuse every client.
-pub(crate) fn on_node(node: &str, hello: &Value, list: &Sending) -> (&'static str, String, String) {
+/// message and what to do. An old list on a node is as it should be until its next renewal, unless a
+/// route there checks revocation (`reads`); one that has ended makes every service that reads it
+/// refuse every client.
+pub(crate) fn on_node(
+    node: &str,
+    hello: &Value,
+    list: &Sending,
+    reads: bool,
+) -> (&'static str, String, String) {
+    let (level, message, hint) = has_list(node, hello, list);
+    match level {
+        "info" if reads => (
+            "warn",
+            format!("{message}, and a route there checks revocation"),
+            hint,
+        ),
+        "warn" if reads => ("fail", message, hint),
+        _ => (level, message, hint),
+    }
+}
+
+fn has_list(node: &str, hello: &Value, list: &Sending) -> (&'static str, String, String) {
     const SOON: i64 = 3 * 86_400;
     let push = format!("sudo ca trust push --node {node}");
     if !takes(hello) {
@@ -530,9 +1005,16 @@ pub(crate) fn health(ctx: &Ctx, conf: &Config, at: i64) -> Option<Health> {
         }
     };
     if !file.exists() {
-        return (wanted > 0).then(|| Health {
+        let message = if wanted > 0 {
+            format!("{wanted} revoked certificate(s) are not on a list yet")
+        } else if readers_now(ctx).is_empty() {
+            return None;
+        } else {
+            "a route checks revocation, and there is no list yet".to_owned()
+        };
+        return Some(Health {
             level: "warn",
-            message: format!("{wanted} revoked certificate(s) are not on a list yet"),
+            message,
             hint: "sudo ca crl build (ca renew does it on its next run)".into(),
             number: 0,
             next_update: 0,
@@ -598,6 +1080,57 @@ pub(crate) fn health(ctx: &Ctx, conf: &Config, at: i64) -> Option<Health> {
         number,
         next_update: next,
         entries: listed,
+    })
+}
+
+/// The state of the root's own list, which a service needs beside the intermediate's. None: the root
+/// signs itself, or no list was made and no service reads one.
+pub(crate) fn root_health(ctx: &Ctx, conf: &Config, at: i64) -> Option<Health> {
+    let at = clock(at);
+    if !by_intermediate(conf) {
+        return None;
+    }
+    let read = !readers_now(ctx).is_empty();
+    let list =
+        Crl::load(&root_file(ctx)).filter(|l| root_cert(conf).is_some_and(|c| l.signed_by(&c)));
+    if list.is_none() && !read {
+        return None;
+    }
+    let next = list.as_ref().and_then(Crl::next_update).unwrap_or(0);
+    let when = Utc::from_unix(next).iso();
+    let key = conf.get("CA_KEY_ENC");
+    let hint = if !key.is_empty() && Path::new(key).is_file() {
+        "sudo ca renew --due makes it"
+    } else {
+        "sudo ca crl build --root-key <the key file you exported>"
+    };
+    let refused = "every service that checks revocation refuses every client";
+    let (level, message) = if list.is_none() {
+        (
+            "fail",
+            format!("there is no revocation list of the root, so {refused}"),
+        )
+    } else if next <= at && read {
+        (
+            "fail",
+            format!("the root's own CRL ended on {when}, so {refused}"),
+        )
+    } else if next <= at + ROOT_SOON {
+        ("warn", format!("the root's own CRL ends on {when}"))
+    } else {
+        ("ok", format!("the root's own CRL is valid until {when}"))
+    };
+    Some(Health {
+        level,
+        message,
+        hint: if level == "ok" {
+            String::new()
+        } else {
+            hint.to_owned()
+        },
+        number: list.as_ref().and_then(Crl::number).unwrap_or(0),
+        next_update: next,
+        entries: list.map_or(0, |l| l.revoked().len()),
     })
 }
 
@@ -674,13 +1207,23 @@ pub(super) fn show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
 /// `ca crl build`
 pub(super) fn build(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
-    let _ = p;
     ca_core::registry::require(&ctx.paths)?;
     let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
+    let root_key = p.get("ROOT_KEY");
+    if !root_key.is_empty() {
+        if !by_intermediate(&conf) {
+            return Err(die(
+                exit::PRECOND,
+                "The root signs here, so its list is the one 'ca crl build' makes: leave out --root-key",
+            ));
+        }
+        issue_root(ctx, &conf, root_key, Why::Forced, clock(now()))?;
+    }
     let built = refresh(ctx, &conf, None, true)?;
     let Some(b) = built else {
         return Ok(exit::OK);
     };
+    deliver_now(ctx, &conf);
     if ctx.out.json {
         print_json(
             ctx,

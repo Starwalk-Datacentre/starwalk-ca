@@ -1,5 +1,10 @@
 # ── app HAProxy ({{app_node}}) — route {{route}} ──
 frontend {{route}}_mtls
+{{#check_revocation}}
+    bind :{{app_port}} ssl crt {{cert_dir}}/{{app_cert_file}}.pem ca-file {{cert_dir}}/{{ca_file}} crl-file {{cert_dir}}/{{crl_file}} verify required
+{{/check_revocation}}
+{{^check_revocation}}
     bind :{{app_port}} ssl crt {{cert_dir}}/{{app_cert_file}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required
+{{/check_revocation}}
     http-request deny unless { ssl_c_s_dn(CN) -m str {{domain}} }
     # default_backend <your app>

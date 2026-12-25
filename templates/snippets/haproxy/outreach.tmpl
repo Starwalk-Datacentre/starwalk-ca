@@ -2,5 +2,10 @@
 backend {{route}}_app
     # sni and verifyhost must be a name inside the app certificate. `ca cert show {{app_cert_file}}` lists the names.
 {{#app}}
+{{#check_revocation}}
+    server {{node}} {{ip}}:{{app_port}} check ssl crt {{cert_dir}}/{{outreach_cert}}.pem ca-file {{cert_dir}}/{{ca_file}} crl-file {{cert_dir}}/{{crl_file}} verify required sni str({{app_cert}}) verifyhost {{app_cert}}
+{{/check_revocation}}
+{{^check_revocation}}
     server {{node}} {{ip}}:{{app_port}} check ssl crt {{cert_dir}}/{{outreach_cert}}.pem ca-file {{cert_dir}}/{{ca_file}} verify required sni str({{app_cert}}) verifyhost {{app_cert}}
+{{/check_revocation}}
 {{/app}}

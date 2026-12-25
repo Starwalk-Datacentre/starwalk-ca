@@ -278,6 +278,10 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ));
             return Ok(exit::OK);
         }
+        let mut next = conf.clone();
+        next.set("CA_INTERMEDIATE_CERT", "");
+        next.set("CA_INTERMEDIATE_KEY", "");
+        super::crl::switch(ctx, &conf, &next)?;
         conf::conf_unset(&ctx.paths.conf, "CA_INTERMEDIATE_CERT")?;
         conf::conf_unset(&ctx.paths.conf, "CA_INTERMEDIATE_KEY")?;
         o.ok("Signing with the root key again (certs issued meanwhile stay valid)");
@@ -385,6 +389,10 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("Aborted.");
         return Ok(exit::OK);
     }
+    let mut next = conf.clone();
+    next.set("CA_INTERMEDIATE_CERT", &cert);
+    next.set("CA_INTERMEDIATE_KEY", &key);
+    super::crl::switch(ctx, &conf, &next)?;
     conf::conf_set(&ctx.paths.conf, "CA_INTERMEDIATE_CERT", &cert)?;
     conf::conf_set(&ctx.paths.conf, "CA_INTERMEDIATE_KEY", &key)?;
     let o = &ctx.out;
@@ -527,6 +535,7 @@ pub(super) fn root_export(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Resu
         ctx.out.say(&format!("Kept. The copy at {output} stays."));
         return Ok(exit::OK);
     }
+    super::crl::before_root_leaves(ctx, &conf)?;
     shred(Path::new(&key_enc));
     conf::conf_unset(&ctx.paths.conf, "CA_KEY_ENC")?;
     ctx.out

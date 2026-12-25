@@ -239,11 +239,13 @@ pub(crate) fn compact_if_due(ctx: &Ctx, conf: &Config) {
     }
 }
 
-/// After revocations were written: make the revocation list current now, not at the next run.
-/// Never fails the caller (a list that cannot be made is a warning).
+/// After revocations were written: make the revocation list current now, not at the next run, and
+/// send it to the nodes with a service that reads it. Never fails the caller (a list that cannot be
+/// made or sent is a warning).
 pub(crate) fn refresh_list(ctx: &Ctx) {
     if let Ok(conf) = Config::load(&ctx.paths, &|_| {}) {
         super::crl_keep_current(ctx, &conf, None);
+        super::crl::deliver_now(ctx, &conf);
     }
 }
 

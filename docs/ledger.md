@@ -177,6 +177,16 @@ not signed by a CA under its trust bundle, is not valid now, or is older
 ([the agent protocol](agent-protocol.md#the-revocation-list)). `ca doctor` says which nodes have an
 older list, and which have an agent that does not take one yet.
 
+The nodes of routes that [check revocation](mtls.md#refusing-a-revoked-certificate) do not wait: they
+get each new list at once, and the services that read it are reloaded. Their file can hold several
+lists, one for each CA:
+
+- the one of the CA that signs now
+- with an intermediate, the root's own (`/var/lib/ca/pki/crl/root.crl`), valid for a year, since its
+  key may be offline. It is made only where a route checks revocation, and when the root key leaves
+  the control plane
+- the last one of an intermediate that stopped signing, until the certificates it issued have expired
+
 ## On a first start, and after an upgrade
 
 A control plane that has no ledger and no head starts one with its first signature, and writes a

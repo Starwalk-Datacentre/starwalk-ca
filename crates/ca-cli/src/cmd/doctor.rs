@@ -77,6 +77,7 @@ mod checks {
             CONFIG_DATA_DIR = ("Config", "data_dir");
             CONFIG_LAYOUT = ("Config", "layout");
             PKI_CRL = ("PKI", "crl");
+            PKI_ROOT_CRL = ("PKI", "root_crl");
             PKI_INTERMEDIATE_CERT = ("PKI", "intermediate_cert");
             PKI_LEDGER = ("PKI", "ledger");
             PKI_PASSPHRASE = ("PKI", "passphrase");
@@ -845,6 +846,9 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
     if let Some(h) = super::crl_health(ctx, conf, now()) {
         c.add(checks::PKI_CRL, h.level, &h.message, &h.hint);
     }
+    if let Some(h) = super::crl_root_health(ctx, conf, now()) {
+        c.add(checks::PKI_ROOT_CRL, h.level, &h.message, &h.hint);
+    }
 }
 
 // ── Registry and state ──────────────────────────────────────────────────────
@@ -1339,7 +1343,8 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
         }
         // the revocation list on the node, once the CA has one
         if let Some(crl) = &crl {
-            let (level, message, hint) = super::crl_on_node(&n, &hello, crl);
+            let (level, message, hint) =
+                super::crl_on_node(&n, &hello, crl, super::crl_read_on(ctx, &n));
             c.add_node(&n, checks::NODE_CRL, level, &message, &hint);
         }
         // who controls the files sshd reads to let this CA in: root, once the agent installer sealed them
