@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.4.0: a route can refuse a revoked certificate
+
+Until now a certificate you replaced with `ca cert revoke` was accepted until it expired. An mTLS route on nginx or
+HAProxy can now refuse it at once. It is off until you ask for it. Flags and exit codes are as they were, and
+`--json` only gains keys.
+
+**Upgrading.** Upgrade the control plane and its standby together. The nodes work on with the agent they have. Only a
+node that should get the revocation list needs the 2.4 agent: [how to update it](docs/migration.md#from-23-to-24).
+
+**Before you go back to 2.3**, turn the check off on every route and put the new config on both ends. An older `ca`
+sends no list to the nodes, and a service refuses everyone once its list has ended. An older standby that takes over
+does not send it either.
+
+**Refusing a revoked certificate** ([how to turn it on](docs/mtls.md#refusing-a-revoked-certificate))
+- `ca route set <name> --check-revocation`, or the same flag on `ca route add`. Both ends of the route then check the
+  CA's revocation list. `--no-check-revocation` turns it off.
+- `ca cert revoke` brings the new list to every node with such a route at once, and names the nodes it could not
+  reach. The timer tries those again.
+- The services then depend on a list that is current. It lasts 14 days with the default profile and is replaced at
+  half that time. `ca doctor` warns three days before one ends on a node.
+- With an intermediate, the root has a list of its own, valid for a year, because nginx and HAProxy want one for every
+  CA in the chain. If the root key is offline, `ca crl build --root-key <file>` makes the next one, and `ca doctor`
+  says when it is due.
+
+**The list on the nodes**
+- Every node with a 2.4 agent gets the list as `/etc/certs/ca.crl`, with each renewal and with `ca trust push`. No
+  service reads it unless its config names it.
+- The agent checks what it is sent, and keeps the list it has if the new one is not signed by a CA it trusts, is not
+  valid now, or is older. The checks `<node>.crl` and `root_crl` of `ca doctor` say how each stands.
+
+**Also new**
+- `ca status --json` says at which step a renewal failed: `failed_step`, one word such as `connect` or `reload`
+  ([the list](docs/architecture.md)).
+- `ca cert revoke --json` has `nodes_without_list`, and there is a metric for the end of the root's list,
+  `ca_crl_root_next_update_timestamp_seconds`.
+
+**Fixes**
+- `ca trust push` reloads every service on a node, not only the first. On a node with two services it used to fail
+  with "this agent predates trust push".
+
 ## 2.3.2: a cosign that can be fooled is refused, and restore brings the revocation list up to date
 
 Fixes only. Commands, flags, exit codes and `--json` are as they were, and the nodes need no upgrade. If you run a

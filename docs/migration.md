@@ -1,5 +1,26 @@
 # Migrating between releases
 
+## From 2.3 to 2.4
+
+Upgrade the control plane, and its standby at the same time. Nothing has to happen on the nodes: with the
+2.3 agent they are renewed as before.
+
+Only a node that should get the [revocation list](mtls.md#refusing-a-revoked-certificate) needs the 2.4 agent. A
+node does not accept a new agent from the control plane unless its owner allows it (`allow_self_update = yes`), so
+update it by hand:
+
+```sh
+sudo ca node bundle > agent.sh       # on the control plane
+sudo bash agent.sh                   # on the node, after copying agent.sh there
+sudo ca node upgrade <node>          # on the control plane, records the new version
+```
+
+Where the node allows it, the last command alone is enough. `sudo ca doctor` names the nodes that still have an
+older agent.
+
+**Going back to 2.3.** First [stop checking](mtls.md#refusing-a-revoked-certificate) on every route that checks
+revocation, and put the new config on both ends. The 2.4 agents can stay.
+
 ## From 1.2 to 2.0 (the Rust rewrite)
 
 2.0 replaces the Bash `ca` with one static binary. Your CA does not change: configuration and data
@@ -12,14 +33,14 @@ details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each archit
 
 ```sh
 curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
-sudo bash get.sh                  # the latest stable release, 2.3.2
+sudo bash get.sh                  # the latest stable release, 2.4.0
 ```
 
 or download the tarball for your architecture with `SHA256SUMS` from the
-[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.3.2) and run:
+[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.4.0) and run:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-2.3.2-$(uname -m).tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-2.4.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
 `sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks
