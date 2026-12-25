@@ -39,7 +39,7 @@ make_pki() {
   PKI="$BATS_TEST_TMPDIR/pki"; mkdir -p "$PKI"
   echo 'correct horse battery staple' > "$PKI/pass"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$PKI/root.key" -out "$PKI/root.crt" \
-    -subj "/CN=Test Root" -days 3650 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign >/dev/null 2>&1
+    -subj "/CN=Test Root" -days 3650 -addext basicConstraints=critical,CA:TRUE -addext "keyUsage=${ROOT_USAGE:-keyCertSign}" >/dev/null 2>&1
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -pass "file:$PKI/pass" -out "$PKI/int.key" 2>/dev/null
   openssl req -new -key "$PKI/int.key" -passin "file:$PKI/pass" -subj "/CN=Test Intermediate" -out "$PKI/int.csr" 2>/dev/null
   printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$PKI/int.ext"

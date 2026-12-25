@@ -499,6 +499,47 @@ nginx -t -q && nginx -s reload'
   [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
 }
 
+@test "a route that checks revocation: a revoked client is refused at once, and its new certificate works" {
+  run cpca route set inst --check-revocation; echo "$output"; [ "$status" -eq 0 ]
+  run cpca renew --route inst; echo "$output"; [ "$status" -eq 0 ]
+  run cpca route snippet inst --install; echo "$output"; [ "$status" -eq 0 ]
+  [[ "$output" == *"inst.server.conf (updated)"* && "$output" == *"inst.proxy.conf (updated)"* ]]
+  on node2 'grep -q "ssl_crl .*/etc/certs/ca.crl;" /etc/nginx/ca/inst.server.conf'
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  # someone copied the proxy's certificate and key
+  on node1 'mkdir -p /root/stolen && cp /etc/certs/outreach_inst.lab.test.* /root/stolen/'
+  stolen() { on node1 'curl -sk --max-time 5 --cert /root/stolen/outreach_inst.lab.test.crt --key /root/stolen/outreach_inst.lab.test.key https://172.30.0.12:9556/'; }
+  [ "$(stolen)" = "inst ok" ]
+  run cpca cert revoke outreach_inst.lab.test --yes; echo "$output"; [ "$status" -eq 0 ]
+  [[ "$output" == *"node2 has the revocation list, number "* ]]
+  sleep 1
+  [[ "$(stolen)" == *"The SSL certificate error"* ]]
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  # and the other way: the proxy refuses the app's old certificate, so an app put back on it is a 502
+  on node2 'cp -p /etc/certs/app_inst.crt /root/old.crt; cp -p /etc/certs/app_inst.key /root/old.key'
+  run cpca cert revoke app_inst --yes; [ "$status" -eq 0 ]; [[ "$output" == *"node1 has the revocation list, number "* ]]
+  sleep 1
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  on node2 'cp -p /etc/certs/app_inst.crt /root/new.crt; cp -p /etc/certs/app_inst.key /root/new.key; cat /root/old.crt > /etc/certs/app_inst.crt; cat /root/old.key > /etc/certs/app_inst.key; nginx -s reload'
+  sleep 1
+  [ "$(on cp 'curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://172.30.0.11:8097/')" = 502 ]
+  on node2 'cat /root/new.crt > /etc/certs/app_inst.crt; cat /root/new.key > /etc/certs/app_inst.key; nginx -s reload'
+  sleep 1
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  # another CA signs, and then the first one again: no client is refused before, between or after
+  local to
+  for to in --revert --yes; do
+    run cpca pki use-intermediate $to; echo "$output"; [ "$status" -eq 0 ]
+    [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+    cpca renew --cert app_inst -q; sleep 1
+    [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+    cpca renew --route inst -q; sleep 1
+    [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  done
+  [ "$(on node2 'grep -c "BEGIN X509 CRL" /etc/certs/ca.crl')" = 2 ]
+  [ "$(cpca doctor --json | jq -r '[.checks[] | select(.id == "node1.crl" or .id == "node2.crl" or .id == "root_crl") | .status] | join(" ")')" = "ok ok ok" ]
+}
+
 # ── What a 1.2.2 user has ───────────────────────────────────────────────────
 # tests/fixtures/ca-1.2.2: a CA and a backup written by the real 1.2.2 (Bash ca and step), restored on a
 # bare control plane running this release; and what 2.x writes, opened with plain openssl as 1.2.x does.
@@ -613,6 +654,11 @@ nginx -t -q && nginx -s reload'
   after="$(serial_via_outreach)"
   [ -n "$after" ]; [ "$before" != "$after" ]
   [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok client=CN=web.lab.test"* ]]
+
+  # a route that checks revocation goes on working, and what the old primary revoked stays refused
+  [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
+  [[ "$(on node1 'curl -sk --max-time 5 --cert /root/stolen/outreach_inst.lab.test.crt --key /root/stolen/outreach_inst.lab.test.key https://172.30.0.12:9556/')" == *"The SSL certificate error"* ]]
+  [ "$(dc exec -T cp2 ca doctor --json 2>/dev/null | jq -r '[.checks[] | select(.id == "node1.crl" or .id == "node2.crl" or .id == "root_crl") | .status] | join(" ")')" = "ok ok ok" ]
 }
 
 @test "tui: the dashboard prints as plain text from the control plane" {

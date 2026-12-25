@@ -220,7 +220,7 @@ between a proxy and its apps, there's a [guide for that](docs/mtls.md).
 |---|---|
 | Linux servers you manage over SSH | Publicly trusted certificates for websites (HTTPS): use Let's Encrypt |
 | A homelab or a small team that wants little to maintain | Kubernetes: cert-manager does this well |
-| Internal TLS, or mTLS between a proxy and its apps | You need ACME or OCSP, which we don't support, or your services to check a revocation list (the nodes get one, but the route snippets do not use it yet) |
+| Internal TLS, or mTLS between a proxy and its apps | You need ACME or OCSP, which we don't support |
 
 It has templates for nginx, HAProxy, Caddy, Envoy, Apache and PostgreSQL, and you can
 [write your own](docs/templates.md) for anything else that reloads with a command.
@@ -229,7 +229,7 @@ It has templates for nginx, HAProxy, Caddy, Envoy, Apache and PostgreSQL, and yo
 
 - It's new. We run it on our own infrastructure and every release passes the full CI suite, but not many people have used it yet, so please try it in a lab first.
 - Nobody outside the project has audited the code yet. If you find something, please tell us privately through the [security policy](SECURITY.md).
-- A replaced certificate stays valid until it expires. The CA makes a revocation list and the nodes get it, but the route snippets do not make a service check it yet, and there is no OCSP. That's why lifetimes are short.
+- A replaced certificate stays valid until it expires. An mTLS route on nginx or HAProxy can check the CA's revocation list and refuse it at once ([`--check-revocation`](docs/mtls.md#refusing-a-revoked-certificate)); other services don't, and there is no OCSP. That's why lifetimes are short.
 - There's no ACME. The control plane pushes certificates, so it has to be able to reach your node servers over SSH.
 - There's no HSM or TPM support. The CA keys are files on the control plane, encrypted with your passphrase.
 - It's Linux only. CI tests Debian, Rocky and Arch nodes, and the node installer also accepts Ubuntu, RHEL, Alma, CentOS, Fedora, Amazon Linux and Alpine.

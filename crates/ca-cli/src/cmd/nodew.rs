@@ -152,6 +152,13 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ctx.out.say("[dry-run] nothing removed");
         return Ok(exit::OK);
     }
+    // a node of that name that is added later has not been sent the revocation list
+    let gone = name.to_owned();
+    crate::notifier::state_write(&ctx.paths, &ctx.out, false, move |st| {
+        if let Some(n) = st.get_mut("nodes").and_then(|n| n.get_mut(&gone)) {
+            n.as_object_mut().map(|o| o.shift_remove("crl"));
+        }
+    });
     if revoked_n > 0 {
         super::ledger::refresh_list(ctx);
     }

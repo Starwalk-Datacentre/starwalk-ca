@@ -153,7 +153,7 @@ Placeholders are `{{name}}`:
 | `{{app_cert_file}}`, `{{app_ip}}` | The app member's cert id and address |
 | `{{app_cert}}` | The name every app cert is issued for: what the proxy verifies (`proxy_ssl_name`) |
 | `{{app_target}}`, `{{app_port}}` | Where the outreach proxies to: `<ip>:<port>` for one app member, the upstream name for a pool |
-| `{{cert_dir}}`, `{{ca_file}}` | The cert directory on the node and the trust bundle's file name |
+| `{{cert_dir}}`, `{{ca_file}}`, `{{crl_file}}` | The cert directory on the node, and the file names of the trust bundle and of the revocation list |
 
 Blocks, each on a line of its own:
 
@@ -162,12 +162,16 @@ Blocks, each on a line of its own:
 | `{{#app}} … {{/app}}` | Once per app member; inside: `{{node}}`, `{{ip}}`, `{{cert}}` |
 | `{{#outreach}} … {{/outreach}}` | Once per outreach member; inside: `{{node}}`, `{{cert}}` |
 | `{{#pool}} … {{/pool}}` | Only when the route has more than one app member (e.g. an `upstream` block) |
+| `{{#check_revocation}} … {{/check_revocation}}` | Only when the route [checks revocation](mtls.md#refusing-a-revoked-certificate) |
+| `{{^check_revocation}} … {{/check_revocation}}` | Only when it does not |
 
 Every placeholder must have a value, and values may not contain whitespace, quotes,
 `;`, `{` or `}`, so registry data cannot inject configuration into what you paste.
 
 To support another proxy, add `/etc/ca/templates/snippets/<service>/outreach.tmpl` and
-`app.tmpl`; routes whose `--service` is that name will use them.
+`app.tmpl`; routes whose `--service` is that name will use them. `--check-revocation` needs both to
+have a `{{#check_revocation}}` part. An override you copied before that part existed has none:
+`ca route snippet` warns that its config does not check.
 
 ### Installing ca's part on the nodes (`--install`)
 

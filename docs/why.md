@@ -95,9 +95,9 @@ It's better to know this now than to find out later.
 - **It's young.** We run it ourselves, but not many other people have yet, and nobody outside the
   project has audited the code. The README lists the [known limits](../README.md#known-limits) in
   full.
-- **A replaced certificate stays valid until it expires.** The CA makes a revocation list and the nodes
-  get it, but the route snippets do not make a service check it yet. That is why certificates are
-  short-lived.
+- **A replaced certificate stays valid until it expires.** A route between a proxy
+  and an app can check the CA's revocation list and refuse it at once (`--check-revocation`). Other
+  services accept it until it expires. That is why certificates are short-lived.
 
 ## Is it for you?
 

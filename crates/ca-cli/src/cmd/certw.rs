@@ -315,7 +315,7 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ));
     }
     if !old_serial.is_empty() {
-        o.say("    note:        the CA puts the old serial on its revocation list (ca crl show), which each node gets with its next renewal (all of them now: ca trust push --all). A service that does not check the list accepts the old certificate until it expires, and so anyone holding its key can use it there until then");
+        o.say("    note:        the CA puts the old serial on its revocation list (ca crl show), which goes now to the nodes of routes that check it (ca route set), and to each other node with its next renewal (all of them now: ca trust push --all). A service that does not check the list accepts the old certificate until it expires, and so anyone holding its key can use it there until then");
     }
     o.say("");
     if p.dry_run {
@@ -420,10 +420,13 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
 
     // a revocation is only worth something once it is on the list: make it now, not at the next run
+    // (and on the nodes whose services read it: the one the certificate was for has its new one now)
+    let mut without_list = Vec::new();
     if (revoked_n > 0 || !old_serial.is_empty())
         && let Ok(conf) = ca_core::conf::Config::load(&ctx.paths, &|w| ctx.out.warn(w))
     {
         super::crl_keep_current(ctx, &conf, None);
+        without_list = super::crl::deliver_now(ctx, &conf);
     }
     let opt = |s: &str| {
         if s.is_empty() {
@@ -437,7 +440,8 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ctx,
             &json!({"ok": rc == 0, "id": id, "old_serial": opt(&old_serial),
                     "new_serial": opt(&new_serial), "replaced": replaced, "removed": removed,
-                    "old_valid_until": opt(&old_until), "serials_revoked": revoked_n}),
+                    "old_valid_until": opt(&old_until), "serials_revoked": revoked_n,
+                    "nodes_without_list": without_list}),
         );
     } else if remove {
         if rc == 0 {

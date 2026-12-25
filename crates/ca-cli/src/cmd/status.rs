@@ -749,6 +749,13 @@ fn render_metrics(
             vec![(String::new(), h.entries.to_string())],
         );
     }
+    if let Some(h) = super::crl_root_health(ctx, conf, now()).filter(|h| h.next_update > 0) {
+        metric(
+            "ca_crl_root_next_update_timestamp_seconds",
+            "When the root's own CRL has to be replaced",
+            vec![(String::new(), h.next_update.to_string())],
+        );
+    }
     out
 }
 

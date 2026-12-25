@@ -184,7 +184,7 @@ __FLAGCASE__
   fi
   case "$noun $verb" in
     "node show"|"node rm"|"node pin"|"node upgrade") mapfile -t COMPREPLY < <(compgen -W "$(_ca_names node)" -- "$cur") ;;
-    "route show"|"route rm"|"route snippet"|"route check") mapfile -t COMPREPLY < <(compgen -W "$(_ca_names route)" -- "$cur") ;;
+    "route show"|"route set"|"route rm"|"route snippet"|"route check") mapfile -t COMPREPLY < <(compgen -W "$(_ca_names route)" -- "$cur") ;;
     "route member")
       if [[ -z "$p2" ]]; then mapfile -t COMPREPLY < <(compgen -W "add rm" -- "$cur")
       else mapfile -t COMPREPLY < <(compgen -W "$(_ca_names route)" -- "$cur"); fi ;;
@@ -322,8 +322,8 @@ pub(crate) fn zsh() -> String {
         // the name the verb works on
         let positional = match c.path {
             "node show" | "node rm" | "node pin" | "node upgrade" => "'1:node:{_ca_names node}'",
-            "route show" | "route rm" | "route snippet" | "route check" | "route member add"
-            | "route member rm" => "'1:route:{_ca_names route}'",
+            "route show" | "route set" | "route rm" | "route snippet" | "route check"
+            | "route member add" | "route member rm" => "'1:route:{_ca_names route}'",
             "cert show" | "cert rm" | "cert enable" | "cert disable" => "'1:cert:{_ca_names cert}'",
             "profile show" | "profile set" | "profile rm" | "profile reset" | "profile apply" => {
                 "'1:profile:{_ca_names profile}'"
@@ -554,8 +554,8 @@ pub(crate) fn fish() -> String {
         let words = c.path.split(' ').count();
         let positional = match c.path {
             "node show" | "node rm" | "node pin" | "node upgrade" => Some("(__ca_names node)"),
-            "route show" | "route rm" | "route snippet" | "route check" | "route member add"
-            | "route member rm" => Some("(__ca_names route)"),
+            "route show" | "route set" | "route rm" | "route snippet" | "route check"
+            | "route member add" | "route member rm" => Some("(__ca_names route)"),
             "cert show" | "cert rm" | "cert enable" | "cert disable" => Some("(__ca_names cert)"),
             "profile show" | "profile set" | "profile rm" | "profile reset" | "profile apply" => {
                 Some("(__ca_names profile)")

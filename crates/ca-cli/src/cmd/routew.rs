@@ -75,6 +75,11 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     let tpl = templates(ctx);
     let prof = profile_arg(&tpl, profile)?;
+    let check = flag(p, "CHECK_REVOCATION");
+    if check {
+        let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
+        super::crl::can_check(ctx, &conf, &tpl, service)?;
+    }
 
     let (mut reg, lock) = require_locked(ctx)?;
     if reg.route(name).is_some() {
@@ -242,6 +247,9 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if !group.is_empty() {
         route = with(&route, "group", json!(group));
     }
+    if check {
+        route = with(&route, "check_revocation", json!(true));
+    }
     let mut routes = match get(&reg.doc, "routes") {
         Some(v) if json::truthy(Some(v)) => v.as_array().cloned().unwrap_or_default(),
         _ => Vec::new(),
@@ -304,6 +312,9 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     o.data(&t);
     o.say(&format!("  Service:   {service}   Profile: {profile}"));
+    if check {
+        o.say("  Revocation: both ends refuse a certificate the CA has revoked");
+    }
     let n_out = get(&r, "outreach_members")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
@@ -313,6 +324,56 @@ pub(super) fn add(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     o.say("");
     o.say(&format!("  Issue now:       ca renew --route {name}"));
     o.say(&format!("  Config to paste: ca route snippet {name}"));
+    Ok(exit::OK)
+}
+
+/// `ca route set`: turn the revocation check of a route on or off. Only the registry changes here.
+/// The nodes have to hold the list before their configuration names it, so what to do next is said.
+pub(super) fn set(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
+    let name = p.get("NAME");
+    let (on, off) = (flag(p, "CHECK_REVOCATION"), flag(p, "NO_CHECK_REVOCATION"));
+    if on == off {
+        return Err(usage(
+            ctx,
+            spec,
+            "Give one of --check-revocation and --no-check-revocation",
+        ));
+    }
+    let (mut reg, lock) = require_locked(ctx)?;
+    let Some(r) = reg.route(name).cloned() else {
+        return Err(die(exit::PRECOND, reg.not_found(Kind::Route, name)));
+    };
+    if on {
+        let conf = Config::load(&ctx.paths, &|w| ctx.out.warn(w))?;
+        let service = json::get_or(&r, "service", "nginx");
+        super::crl::can_check(ctx, &conf, &templates(ctx), &service)?;
+    }
+    if json::truthy(get(&r, "check_revocation")) != on {
+        let new = with_route(&reg, name, |r| with(&r, "check_revocation", json!(on)));
+        reg.write(&wopts(ctx, p), Some(&lock), new)?;
+    }
+    if p.dry_run {
+        return Ok(exit::OK);
+    }
+    if ctx.out.json {
+        print_json(
+            ctx,
+            &json!({"ok": true, "route": name, "check_revocation": on}),
+        );
+        return Ok(exit::OK);
+    }
+    let o = &ctx.out;
+    if on {
+        o.ok(&format!("Route '{name}' checks revocation"));
+        o.say(&format!(
+            "  1. Bring the list to both ends:  ca renew --route {name}"
+        ));
+        o.say(&format!("  2. Then the new config:          ca route snippet {name}   (--install writes ca's part)"));
+    } else {
+        o.ok(&format!("Route '{name}' does not check revocation"));
+        o.say(&format!("  Put the new config on both ends: ca route snippet {name}   (--install writes ca's part)"));
+        o.say("  Until then its nodes go on getting the list: a service that names a list which has ended refuses every client");
+    }
     Ok(exit::OK)
 }
 
@@ -623,6 +684,17 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     Ok(exit::OK)
 }
 
+/// A template of your own from before the revocation check says nothing of it: the route would seem to
+/// check what it does not.
+fn warn_no_check(ctx: &Ctx, f: &ca_core::templates::TplFile, vars: &Value) {
+    if json::truthy(get(vars, "check_revocation")) && !f.text.contains("{{#check_revocation}}") {
+        ctx.out.warn(&format!(
+            "{} has no {{{{#check_revocation}}}} part, so this config does not check revocation",
+            f.path
+        ));
+    }
+}
+
 /// `route_snippet`
 pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
     let (name, role, only) = (p.get("NAME"), p.get("ROLE"), p.get("NODE"));
@@ -694,6 +766,7 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
         "outreach_node": nodes(&outs), "app_node": nodes(&apps),
         "outreach_cert": first(&outs, "cert"), "app_cert_file": first(&apps, "cert"), "app_ip": first(&apps, "ip"),
         "app_count": apps.len(), "outreach_members": outs, "app_members": apps, "app_target": app_target,
+        "check_revocation": json::truthy(get(&route, "check_revocation")), "crl_file": "ca.crl",
     });
     if flag(p, "INSTALL") {
         let pools = [("outreach", &outs), ("app", &apps)];
@@ -726,6 +799,7 @@ pub(super) fn snippet(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u
                 json!({"app_node": g("node"), "app_cert_file": g("cert"), "app_ip": g("ip")})
             };
             let vars = json::merge_values(&base, &extra);
+            warn_no_check(ctx, &f, &vars);
             let rendered =
                 ca_core::templates::render(&f, &vars).map_err(|e| die(exit::PRECOND, e))?;
             // $(...) drops trailing newlines

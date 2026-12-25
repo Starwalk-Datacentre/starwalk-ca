@@ -922,6 +922,14 @@ pub(super) fn route_show(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         .text("app cert name", f("app_cert_name"))
         .text("service", get_or(&route, "service", "nginx"))
         .text("profile", get_or(&route, "profile", "default"))
+        .text(
+            "revocation",
+            if truthy(get(&route, "check_revocation")) {
+                "checked on both ends"
+            } else {
+                "not checked"
+            },
+        )
         .pair("created", view::moment(get(&route, "created_at"), now))
         .pair(
             "last renewed",
