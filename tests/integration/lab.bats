@@ -503,7 +503,7 @@ nginx -t -q && nginx -s reload'
   run cpca route set inst --check-revocation; echo "$output"; [ "$status" -eq 0 ]
   run cpca renew --route inst; echo "$output"; [ "$status" -eq 0 ]
   run cpca route snippet inst --install; echo "$output"; [ "$status" -eq 0 ]
-  [[ "$output" == *"inst.server.conf (updated)"* && "$output" == *"inst.proxy.conf (updated)"* ]]
+  [[ "$output" == *"inst.server.conf (replaced)"* && "$output" == *"inst.proxy.conf (replaced)"* ]]
   on node2 'grep -q "ssl_crl .*/etc/certs/ca.crl;" /etc/nginx/ca/inst.server.conf'
   [ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8097/')" = "inst ok" ]
   # someone copied the proxy's certificate and key
