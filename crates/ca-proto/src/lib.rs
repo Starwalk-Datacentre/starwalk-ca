@@ -21,7 +21,7 @@ pub fn valid_agent_version(v: &str) -> bool {
 
 /// Verbs that read a payload on stdin; the others get none.
 pub fn takes_payload(verb: &str) -> bool {
-    matches!(verb, "stage" | "trust" | "self-update" | "config")
+    matches!(verb, "stage" | "trust" | "crl" | "self-update" | "config")
 }
 
 /// The request line `<epoch> <verb> [args...]`, or the word that is refused
@@ -140,7 +140,7 @@ mod tests {
                 && !valid_agent_version("1 2")
                 && !valid_agent_version("")
         );
-        assert!(takes_payload("trust") && !takes_payload("hello"));
+        assert!(takes_payload("trust") && takes_payload("crl") && !takes_payload("hello"));
     }
 
     #[test]

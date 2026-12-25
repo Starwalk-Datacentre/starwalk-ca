@@ -459,6 +459,22 @@ nginx -t -q && nginx -s reload'
   [ "$(tr a-f A-F <<< "$rec" | sed 's/^0*//')" = "$(sed 's/^0*//' <<< "$before")" ]
 }
 
+@test "the revocation list reaches the nodes: with a renewal at once where the cert was replaced, and with a trust push" {
+  local old number
+  old="$(cpca cert show app_web --json | jq -r '.state.serial // .serial')"; [ -n "$old" ]
+  run cpca cert revoke app_web --reason "lab test" --yes; [ "$status" -eq 0 ]
+  number="$(cpca crl show --json | jq -r .number)"
+  # on the node of the replaced cert: the same list, live, and nothing but the list in the file
+  [ "$(on node2 'openssl crl -in /etc/certs/ca.crl -outform DER | sha256sum')" = "$(on cp 'openssl crl -in /var/lib/ca/crl/ca.crl -outform DER | sha256sum')" ]
+  [[ "$(on node2 'openssl crl -in /etc/certs/ca.crl -noout -text')" == *"Serial Number: $(tr a-f A-F <<< "$old")"* ]]
+  [ "$(on node2 'grep -c BEGIN /etc/certs/ca.crl')" = 1 ]
+  [ "$(on node2 'stat -c %a /etc/certs/ca.crl')" = 644 ]
+  run cpca trust push --node node1; echo "$output"
+  [ "$status" -eq 0 ]; [[ "$output" == *"[staged] the revocation list, number $number"* ]]
+  [ "$(cpca doctor --json | jq -r '[.checks[] | select(.id == "node1.crl" or .id == "node2.crl") | .status] | unique | join(" ")')" = ok ]
+  [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok"* ]]
+}
+
 @test "snippet --install: ca's include files carry real mTLS traffic and stay current" {
   on node1 'sed -i "s/^allow_config .*/allow_config      = yes/" /etc/ca-agent/agent.conf'
   on node2 'sed -i "s/^allow_config .*/allow_config      = yes/" /etc/ca-agent/agent.conf'

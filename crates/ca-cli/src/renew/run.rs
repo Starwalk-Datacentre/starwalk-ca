@@ -42,6 +42,8 @@ pub(super) struct Env<'a> {
     pub epoch: String,
     /// what state.json says has been signed and revoked, for the ledger to catch up with
     pub known: ca_pki::ledger::Known,
+    /// the revocation list for the nodes, when there is one
+    pub crl: Option<crate::cmd::CrlSending>,
     pub local_cert_dir: PathBuf,
     pub remote_cert_dir: String,
     pub ssh: Options,
@@ -601,13 +603,15 @@ fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
         // the tries (and what each said) are kept; the cause is told once, by the caller
         let quiet = Log::new(env.out, true);
         let tried = retry(env, &quiet, None, || {
-            agent_call(&quiet, link, &["hello"], b"").map(drop)
+            agent_call(&quiet, link, &["hello"], b"")
         })
-        .and_then(|()| {
+        .and_then(|hello| {
             retry(env, &quiet, None, || {
                 agent_call(&quiet, link, &["trust"], &env.signer.chain_pem).map(drop)
-            })
-        });
+            })?;
+            Ok(hello)
+        })
+        .map(|hello| send_crl(env, log, link, &hello));
         if tried.is_err() {
             log.note_err(&quiet.last_err());
         } else {
@@ -641,6 +645,28 @@ fn prepare(env: &Env, log: &Log, link: &Link) -> Result<(), i32> {
                 Err(255)
             }
         }
+    }
+}
+
+/// Send the node the revocation list it lacks; it goes live with the certificates of this run. A node
+/// that does not take it keeps the one it has, and its certificates are renewed all the same.
+fn send_crl(env: &Env, log: &Log, link: &Link, hello: &str) {
+    let Some(list) = &env.crl else { return };
+    if !list.wanted(&crate::remote::hello_json(hello)) {
+        return;
+    }
+    let quiet = Log::new(env.out, true);
+    if agent_call(&quiet, link, &["crl"], &list.payload).is_ok() {
+        log.say(&format!(
+            "    [staged]  the revocation list, number {} -> {}",
+            list.number, link.name
+        ));
+    } else {
+        log.warn(&format!(
+            "{}: the revocation list was not taken, the renewal goes on: {}",
+            link.name,
+            quiet.last_err()
+        ));
     }
 }
 

@@ -32,7 +32,7 @@ keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
 | `/etc/ca-agent/services/<service>.conf` | Optional local service templates; they win over the shipped ones |
 | `/var/lib/ca-agent/epoch` | The highest control plane epoch this node has seen |
 | `/var/lib/ca-agent/staging/` | Keys between `csr` and `stage` (mode 700) |
-| `/etc/certs/` | Live certs: `<id>.crt`, `<id>.key` (or `<id>.pem`), `root_ca.crt`, `.prev` copies of the last set |
+| `/etc/certs/` | Live certs: `<id>.crt`, `<id>.key` (or `<id>.pem`), `root_ca.crt`, the revocation list `ca.crl`, `.prev` copies of the last set |
 | `/etc/sudoers.d/ca-agent` | `cert ALL=(root) NOPASSWD: /usr/local/lib/ca-agent/ca-agent-priv`, nothing else |
 | `~cert/`, `~cert/.ssh/`, `~cert/.ssh/authorized_keys` | The control plane's key, with `command="/usr/local/lib/ca-agent/ca-agent",restrict`. Owned by root (modes 0755, 0755, 0644), so code running as the cert user cannot add a key of its own. sshd reads them as the cert user, so they stay readable and enterable |
 
@@ -64,12 +64,13 @@ Line-oriented, `|`-separated fields, then a terminator:
 
 | Verb | stdin | Reply | What it does |
 |---|---|---|---|
-| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|root_pin\|sha256:…` (when the node has a pin), `AGENT\|ssh_files\|root/user`, `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
+| `hello` | | `AGENT\|version\|…`, `AGENT\|epoch\|…`, `AGENT\|time\|<unix>`, `AGENT\|distro\|…`, `AGENT\|openssl\|…`, `AGENT\|cert_dir\|…`, `AGENT\|services\|a,b`, `AGENT\|self_update\|yes/no`, `AGENT\|config\|yes/no`, `AGENT\|root_pin\|sha256:…` (when the node has a pin), `AGENT\|crl_number\|<n>` and `AGENT\|crl_until\|<unix>` (when it has a revocation list; `crl_number\|invalid` when it cannot read it), `AGENT\|ssh_files\|root/user`, `AGENT\|caps\|a,b,c`, `OK` | Facts used for drift, clock skew, version and opt-in checks |
 | `csr <id> <key-type> <cn>` | | the CSR (PEM), `OK` | Generates a new private key **in staging, on the node**, and prints a CSR for it. Key types: `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` |
 | `stage <id>` | the signed cert (+ chain) | `STAGED\|<id>\|<serial>`, `OK` | Checks that the cert matches the staged key **and** chains to the node's trust bundle, then stages `<id>.crt.tmp` / `<id>.key.tmp` in the cert dir |
 | `trust` | a CA bundle (1–16 certs, first must be a CA) | `OK` | Stages `root_ca.crt.tmp`. On a node with a root pin, only a bundle that chains to the pinned root (see "The root pin") |
-| `activate <svc> <tpl> [<id>…]` | | `STEP\|<step>\|ok\|skip\|fail\|<detail>` lines, `RESULT\|ok\|-` or `RESULT\|fail\|<step>` | Installs the staged files (modes from the template), then validate → reload → health. Any failure restores the previous files and reloads again. With no ids, only a staged trust bundle goes live |
-| `rollback <svc> <tpl> <id>…` | | as `activate` | Puts the `.prev` set back and reloads |
+| `crl` | 1–4 revocation lists and the certificates of the CAs that signed them (PEM, at most 256 KiB) | `CRL\|<n>\|<unix end>`, `OK` | Checks the list and stages `ca.crl.tmp` (see "The revocation list") |
+| `activate <svc> <tpl> [<id>…]` | | `STEP\|<step>\|ok\|skip\|fail\|<detail>` lines, `RESULT\|ok\|-` or `RESULT\|fail\|<step>` | Installs the staged files (modes from the template), then validate → reload → health. Any failure restores the previous files and reloads again. With no ids, only a staged trust bundle and revocation list go live |
+| `rollback <svc> <tpl> <id>…` | | as `activate` | Puts the `.prev` set back and reloads. The trust bundle and the revocation list stay as they are |
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
 | `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
@@ -78,7 +79,7 @@ Line-oriented, `|`-separated fields, then a terminator:
 ## Capabilities
 
 `AGENT|caps|` in the `hello` reply lists, separated by commas, what this agent can do: every verb
-it answers (`hello`, `csr`, `stage`, `trust`, `activate`, `rollback`, `remove`, `inventory`,
+it answers (`hello`, `csr`, `stage`, `trust`, `crl`, `activate`, `rollback`, `remove`, `inventory`,
 `config`, `self-update`), and from now on a name for each new behaviour a control plane may rely
 on. A name is a lowercase word, possibly with dashes, and is never reused for something else.
 
@@ -92,6 +93,26 @@ surprising an old control plane.
 verb on in `agent.conf` (`allow_config`, `allow_self_update`, both `no` by default). `ca doctor`
 lists the nodes where either is on, so the posture of a fleet is one command. An agent older than
 the `caps` line does not report `config`, so `ca node upgrade` it to see the whole picture.
+
+## The revocation list
+
+`crl` takes the list of revoked certificates the CA makes ([the ledger](ledger.md#the-revocation-list)),
+in the standard X.509 format, for the services of the node to read from `/etc/certs/ca.crl`. A service
+that reads a bad list refuses every client, so the agent keeps the list it has unless all of this holds:
+
+- the list is signed by a CA certificate that is in the node's trust bundle, or came with the list and
+  chains to it. On a node with a root pin, the bundle has to chain to the pinned root
+- that certificate allows signing a list (`cRLSign`, when it has a `keyUsage`)
+- the list is valid now: not dated in the future, and not past its end
+- its number is not lower than the one of the list of the same CA that is here, staged or live, and the
+  same number is the same list. An older list would let a revoked certificate in again
+
+Several lists can come in one request, one for each CA, because a service may want one for every CA in a
+chain. `crl_number` then has their numbers with commas between them, and `crl_until` the first end. Only
+the lists are written: a certificate in that file would be trusted by the service that reads it.
+
+The list goes live with the next `activate`, like the trust bundle, and a failed one puts the previous
+list back.
 
 ## The root pin
 

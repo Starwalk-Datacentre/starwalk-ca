@@ -40,6 +40,10 @@ seed_pki() {
     printf 'subjectAltName=DNS:web.test,IP:192.0.2.1\nextendedKeyUsage=serverAuth,clientAuth\n' > "$d/leaf.ext"
     openssl x509 -req -in "$d/$k-leaf.csr" -CA "$d/$k-int.crt" -CAkey "$d/$k-int.key" -set_serial 0x1f2e3d -days 3 \
       -extfile "$d/leaf.ext" -out "$d/$k-leaf.crt" 2>/dev/null
+    printf '[ca]\ndefault_ca = d\n[d]\ndatabase = %s\ncrlnumber = %s\ndefault_md = %s\n' "$d/index" "$d/number" \
+      "$([[ $k == ed25519 ]] && echo null || echo sha256)" > "$d/ca.cnf"
+    : > "$d/index"; echo 10 > "$d/number"
+    openssl ca -gencrl -config "$d/ca.cnf" -cert "$d/$k-int.crt" -keyfile "$d/$k-int.key" -crldays 3 -out "$d/$k-int.crl" 2>/dev/null
   done
 }
 
@@ -62,6 +66,11 @@ seed() {   # <target> <dir>
       for k in ec rsa ed25519; do
         cat "$S/pki/$k-root.crt" > "$d/$k-root"
         cat "$S/pki/$k-int.crt" "$S/pki/$k-root.crt" > "$d/$k-int-root"
+      done ;;
+    agent_crl)
+      for k in ec rsa ed25519; do
+        { cat "$S/pki/$k-int.crl" "$S/pki/$k-int.crt"; printf '\0'; cat "$S/pki/$k-root.crt"; printf '\0'; cat "$S/pki/$k-int.crl"; } > "$d/$k-again"
+        { cat "$S/pki/$k-int.crl"; printf '\0'; cat "$S/pki/$k-int.crt" "$S/pki/$k-root.crt"; } > "$d/$k-first"
       done ;;
     pki_csr)
       for k in ec rsa ed25519; do

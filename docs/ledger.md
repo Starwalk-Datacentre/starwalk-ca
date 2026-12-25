@@ -168,6 +168,15 @@ certificate (`ca renew --cert <id>`), or remove it again if you removed it after
 
 `ca crl show` and `ca route check` only read, and are not in the audit log; `ca crl build` is.
 
+### The list on the nodes
+
+The nodes get the list as `/etc/certs/ca.crl`, next to the trust bundle: with their next renewal, or
+at once with `ca trust push`. The renewal that `ca cert revoke` runs brings it to the node whose
+certificate was replaced. A node checks what it is sent and keeps the list it has when the new one is
+not signed by a CA under its trust bundle, is not valid now, or is older
+([the agent protocol](agent-protocol.md#the-revocation-list)). `ca doctor` says which nodes have an
+older list, and which have an agent that does not take one yet.
+
 ## On a first start, and after an upgrade
 
 A control plane that has no ledger and no head starts one with its first signature, and writes a

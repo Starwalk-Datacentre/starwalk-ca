@@ -59,6 +59,15 @@ make_pki() {
   } > "$CA_HOME/config/ca.conf"
 }
 
+# openssl_crl <out> <CA cert> <CA key> <number, in hex digits, an even number of them> <openssl ca option>... — an empty revocation list
+# made by openssl, not by ca (say how long it is valid: -crldays 14)
+openssl_crl() {
+  local d="$BATS_TEST_TMPDIR/openssl-crl" out="$1" crt="$2" key="$3" number="$4"; shift 4
+  mkdir -p "$d"; : > "$d/index"; echo "$number" > "$d/number"
+  printf '[ca]\ndefault_ca = d\n[d]\ndatabase = %s\ncrlnumber = %s\ndefault_md = sha256\n' "$d/index" "$d/number" > "$d/cnf"
+  openssl ca -gencrl -config "$d/cnf" -cert "$crt" -keyfile "$key" -out "$out" "$@" 2>"$d/err" || { cat "$d/err" >&2; return 1; }
+}
+
 # install_test_agent <lib dir> — the agent under test into a relocated node: the Rust ca-agent and
 # ca-agent-priv from CA_AGENT_RUST=<dir> (default: next to CA_BIN, e.g. target/debug)
 install_test_agent() {

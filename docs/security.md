@@ -170,8 +170,8 @@ host, you need a new root, and each node needs its pin replaced by hand, as the
 
 ## Short-lived certificates instead of revocation
 
-The CA makes a revocation list (`ca crl build`, see [the ledger](ledger.md#the-revocation-list)), but nothing sends it to your
-services yet, and there is no OCSP. The defaults keep certs short (7 days, `mtls-short` 24 hours)
+The CA makes a revocation list and the nodes get it (see [the ledger](ledger.md#the-revocation-list)),
+but the route snippets do not make a service check it yet, and there is no OCSP. The defaults keep certs short (7 days, `mtls-short` 24 hours)
 so a stolen service key stops working soon, and `ca cert revoke <id>` replaces one at once
 with a new key and records the old serial. The old certificate itself stays valid until it
 expires. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an

@@ -237,8 +237,8 @@ pub(super) fn set_enabled(ctx: &mut Ctx, p: &Parsed, on: bool) -> Result<u8, Fai
 }
 
 // ── revoke ──────────────────────────────────────────────────────────────────
-// There is no OCSP, and nothing sends the revocation list to a service yet (short lifetimes
-// are the revocation). Revoking replaces the cert at once with a new key made on the node,
+// There is no OCSP, and only a service that checks the revocation list refuses the old cert
+// (short lifetimes are the revocation for the rest). Revoking replaces the cert at once with a new key made on the node,
 // records the old serial (in state.json and in the ledger the list is built from), and with
 // --remove takes a standalone cert off the node and out of the registry altogether.
 
@@ -315,7 +315,7 @@ pub(super) fn revoke(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ));
     }
     if !old_serial.is_empty() {
-        o.say("    note:        the CA puts the old serial on its revocation list (ca crl show), but nothing sends the list to your services yet, so the old certificate stays valid until it expires; anyone holding its key can use it until then");
+        o.say("    note:        the CA puts the old serial on its revocation list (ca crl show), which each node gets with its next renewal (all of them now: ca trust push --all). A service that does not check the list accepts the old certificate until it expires, and so anyone holding its key can use it there until then");
     }
     o.say("");
     if p.dry_run {

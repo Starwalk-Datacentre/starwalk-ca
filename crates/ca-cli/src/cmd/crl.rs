@@ -8,8 +8,8 @@
 //! intermediate while one is in use, else the root) with the key `ca renew` already decrypts for its
 //! run, and holds the revocations of that CA's certificates (and those whose issuer the ledger does
 //! not know). It is made when a revocation is not on it yet, when it is past half its life, when it
-//! is damaged, and when another CA signs now. Nothing here reaches a node: the list sits at
-//! `<data dir>/crl/ca.crl`.
+//! is damaged, and when another CA signs now. The list sits at `<data dir>/crl/ca.crl`; a renewal and
+//! `ca trust push` send it to the nodes whose agent takes one (`Sending`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -399,6 +399,103 @@ fn revoked_but_current(ctx: &Ctx, at: i64) -> Vec<(String, String, String)> {
 pub(crate) fn needs_signer(ctx: &Ctx, conf: &Config) -> bool {
     // with a ledger that cannot be trusted nothing can be made, so there is no reason for a signer
     due(ctx, conf, clock(now())).is_ok_and(|w| w.is_some())
+}
+
+/// The list as a node is sent it: with the certificate of the CA that signed it, which the node's
+/// trust bundle need not hold.
+pub(crate) struct Sending {
+    /// as the agent's `hello` gives it
+    pub number: String,
+    pub payload: Vec<u8>,
+}
+
+/// What to send the nodes now. None: there is no list, or none that a node would take.
+pub(crate) fn sending(ctx: &Ctx, conf: &Config) -> Option<Sending> {
+    let list = Crl::load(&path(ctx))?;
+    let maker = signing_cert(conf).filter(|c| list.signed_by(c))?;
+    if list.next_update().is_none_or(|t| t <= clock(now())) {
+        return None;
+    }
+    let mut payload = list.to_pem();
+    payload.push_str(&ca_pki::issue::cert_pem(maker.der()));
+    Some(Sending {
+        number: list.number()?.to_string(),
+        payload: payload.into_bytes(),
+    })
+}
+
+impl Sending {
+    /// Does a node that answered `hello` with these facts take a list, and lack this one?
+    pub(crate) fn wanted(&self, hello: &Value) -> bool {
+        takes(hello)
+            && get(hello, "crl_number").and_then(Value::as_str) != Some(self.number.as_str())
+    }
+}
+
+/// Does the agent that answered `hello` with these facts take a list?
+pub(crate) fn takes(hello: &Value) -> bool {
+    get(hello, "caps")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.split(',').any(|c| c == "crl"))
+}
+
+/// What `ca doctor` says of the list on a node that answered `hello` with these facts: the level, the
+/// message and what to do. An old list on a node is as it should be until its next renewal; one that
+/// has ended makes every service that reads it refuse every client.
+pub(crate) fn on_node(node: &str, hello: &Value, list: &Sending) -> (&'static str, String, String) {
+    const SOON: i64 = 3 * 86_400;
+    let push = format!("sudo ca trust push --node {node}");
+    if !takes(hello) {
+        return (
+            "info",
+            format!("{node}: its agent does not take the revocation list"),
+            format!("ca node upgrade {node}"),
+        );
+    }
+    let has = get(hello, "crl_number").and_then(Value::as_str);
+    let until = get(hello, "crl_until")
+        .and_then(Value::as_str)
+        .and_then(|t| t.parse::<i64>().ok());
+    let ends = |t: i64| Utc::from_unix(t).iso();
+    let at = clock(now());
+    match (has, until) {
+        (None, _) => (
+            "info",
+            format!("{node} has no revocation list yet"),
+            format!("its next renewal brings it; now: {push}"),
+        ),
+        (Some(_), Some(t)) if t <= at => (
+            "warn",
+            format!(
+                "{node}: its revocation list ended on {}, so a service that reads it refuses every client",
+                ends(t)
+            ),
+            push,
+        ),
+        (Some(_), Some(t)) if t <= at + SOON => (
+            "warn",
+            format!("{node}: its revocation list ends on {}", ends(t)),
+            push,
+        ),
+        (Some(_), Some(_)) if !list.wanted(hello) => (
+            "ok",
+            format!("{node} has the current revocation list"),
+            String::new(),
+        ),
+        (Some(_), Some(t)) => (
+            "info",
+            format!(
+                "{node} has an older revocation list (valid until {})",
+                ends(t)
+            ),
+            format!("its next renewal brings the current one; now: {push}"),
+        ),
+        (Some(_), None) => (
+            "warn",
+            format!("{node}: its revocation list cannot be read"),
+            push,
+        ),
+    }
 }
 
 /// The state of the list for `ca doctor` and the metrics. None: there is no list and none is wanted.

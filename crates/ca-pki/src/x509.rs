@@ -10,7 +10,7 @@ use x509_cert::Certificate;
 use x509_cert::der::asn1::ObjectIdentifier;
 use x509_cert::der::{Decode, Tag, Tagged};
 use x509_cert::ext::pkix::name::GeneralName;
-use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, SubjectAltName};
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName};
 use x509_cert::name::Name;
 
 /// One parsed certificate and its DER bytes.
@@ -142,6 +142,15 @@ impl Cert {
             e.extn_id == ID_BASIC_CONSTRAINTS
                 && BasicConstraints::from_der(e.extn_value.as_bytes()).is_ok_and(|b| b.ca)
         })
+    }
+
+    /// May this CA sign a revocation list: keyUsage says cRLSign, or there is no keyUsage. OpenSSL
+    /// refuses every certificate checked against a list whose signer may not.
+    pub fn may_sign_lists(&self) -> bool {
+        self.extensions()
+            .iter()
+            .find(|e| e.extn_id == ID_KEY_USAGE)
+            .is_none_or(|e| KeyUsage::from_der(e.extn_value.as_bytes()).is_ok_and(|k| k.crl_sign()))
     }
 
     /// The subjectAltName entries as openssl prints them: `DNS:web.example.com`,
@@ -382,6 +391,7 @@ pub(crate) fn secs(d: std::time::Duration) -> i64 {
 }
 
 const ID_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
+const ID_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.15");
 const ID_SAN: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
 const ID_EKU: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
 

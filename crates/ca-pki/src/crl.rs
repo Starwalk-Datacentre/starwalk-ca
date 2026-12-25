@@ -31,7 +31,8 @@ pub struct CrlSpec {
     pub revoked: Vec<RevokedSpec>,
 }
 
-const PEM_LABEL: &str = "X509 CRL";
+/// The label of a CRL's PEM block.
+pub const PEM_LABEL: &str = "X509 CRL";
 
 /// Make a CRL signed by `issuer`. Returns the CRL DER. Entries are written sorted by serial, so
 /// the same entries always make the same bytes (apart from the signature of an ECDSA key).

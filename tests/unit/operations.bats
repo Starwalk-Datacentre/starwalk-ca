@@ -63,9 +63,9 @@ node_file() { cat "$FAKE/nodes/$1$2"; }
   old="$(state -r '.certs.app_web.serial')"
   oldkey="$(node_file 10.0.0.2 /etc/certs/app_web.key | sha256sum)"
   run "$CA" cert revoke app_web --reason "key leaked" --yes
-  [ "$status" -eq 0 ]; [[ "$output" == *"stays valid until it expires"* && "$output" == *"replaced"* ]]
-  # the note says what is true: the CA keeps a revocation list, and nothing sends it on yet
-  [[ "$output" == *"puts the old serial on its revocation list"* && "$output" == *"nothing sends the list to your services yet"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"replaced"* ]]
+  # the note says what is true: the nodes get the revocation list, and only a service that checks it refuses the old one
+  [[ "$output" == *"puts the old serial on its revocation list"* && "$output" == *"does not check the list accepts the old certificate until it expires"* ]]
   [[ "$output" != *"there is no revocation list"* ]]
   new="$(state -r '.certs.app_web.serial')"
   [ "$new" != "$old" ]
