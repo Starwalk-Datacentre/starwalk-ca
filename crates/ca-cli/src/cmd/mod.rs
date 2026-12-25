@@ -90,6 +90,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "cert enable" => certw::set_enabled(ctx, p, true),
         "cert disable" => certw::set_enabled(ctx, p, false),
         "route add" => routew::add(ctx, p),
+        "route set" => routew::set(ctx, spec, p),
         "route rm" => routew::rm(ctx, p),
         "route member add" => routew::member(ctx, spec, p, true),
         "route member rm" => routew::member(ctx, spec, p, false),
@@ -130,8 +131,9 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
 }
 
 pub(crate) use crl::{
-    Sending as CrlSending, health as crl_health, keep_current as crl_keep_current,
-    needs_signer as crl_needs_signer, on_node as crl_on_node, sending as crl_sending,
+    Sending as CrlSending, deliver as crl_deliver, health as crl_health,
+    keep_current as crl_keep_current, needs_signer as crl_needs_signer, on_node as crl_on_node,
+    read_on as crl_read_on, root_health as crl_root_health, sending as crl_sending,
 };
 pub(crate) use service::service_json;
 

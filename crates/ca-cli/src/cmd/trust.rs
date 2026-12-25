@@ -5,6 +5,7 @@
 //! along to a node that lacks the current one, without waiting for its next renewal.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ca_core::conf::Config;
@@ -23,12 +24,16 @@ use crate::spec::{CommandSpec, Parsed};
 /// What one node's push prints, with `err`'s lines kept as `CA_ERRLOG` keeps them.
 struct Log<'a> {
     ctx: &'a Ctx,
+    /// keep the errors and print nothing: the caller has one line for the node
+    quiet: bool,
     errs: RefCell<Vec<String>>,
 }
 
 impl Log<'_> {
     fn err(&self, m: &str) {
-        self.ctx.out.err(m);
+        if !self.quiet {
+            self.ctx.out.err(m);
+        }
         self.errs.borrow_mut().push(m.to_owned());
     }
 
@@ -38,7 +43,7 @@ impl Log<'_> {
         for (is_err, m) in &r.notes {
             if *is_err {
                 self.err(m);
-            } else {
+            } else if !self.quiet {
                 self.ctx.out.warn(m);
             }
         }
@@ -64,9 +69,11 @@ impl Log<'_> {
             match f() {
                 Err(255) if n < tries => {
                     n += 1;
-                    self.ctx.out.warn(&format!(
-                        "ssh trouble (exit 255) — retry {n}/{tries} in {delay}s"
-                    ));
+                    if !self.quiet {
+                        self.ctx.out.warn(&format!(
+                            "ssh trouble (exit 255) — retry {n}/{tries} in {delay}s"
+                        ));
+                    }
                     std::thread::sleep(Duration::from_secs(delay));
                     delay = delay.saturating_mul(3);
                 }
@@ -178,6 +185,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         ctx.out.info(n);
         let log = Log {
             ctx,
+            quiet: false,
             errs: RefCell::new(Vec::new()),
         };
         let Some(entry) = reg.node(n) else { continue };
@@ -228,7 +236,9 @@ fn push_node(
     let out = &log.ctx.out;
     let hello = log.retry(|| log.call(link, &["hello"], b""))?;
     log.retry(|| log.call(link, &["trust"], chain))?;
-    if let Some(list) = list.filter(|l| l.wanted(&remote::hello_json(&hello))) {
+    let facts = remote::hello_json(&hello);
+    let mut has_list = super::crl::takes(&facts);
+    if let Some(list) = list.filter(|l| l.wanted(&facts)) {
         // the bundle is what was asked for: a node that does not take the list still gets it
         let r = agent_raw(link, &["crl"], &list.payload);
         if r.code == 0 {
@@ -237,6 +247,7 @@ fn push_node(
                 list.number
             ));
         } else {
+            has_list = false;
             let why = r.notes.last().map_or("", |(_, m)| m.as_str());
             out.warn(&format!("{node}: the revocation list was not taken: {why}"));
         }
@@ -255,43 +266,102 @@ fn push_node(
         if i > 0 {
             log.retry(|| log.call(link, &["trust"], chain))?;
         }
-        let template = service_json(reg, tpl, node, svc)
-            .ok()
-            .and_then(|j| get(&j, "template").map(tostring))
-            .unwrap_or_else(|| "null".into());
-        // 2>&1: the reply, then agent_call's messages
-        let r = agent_raw(link, &["activate", svc, &template], b"");
-        let mut text = r.stdout.clone();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        for (is_err, m) in &r.notes {
-            text.push_str(&format!("[{}] {m}\n", if *is_err { "✗" } else { "!" }));
-        }
-        for s in ca_proto::steps(&text) {
-            let d = &s.detail;
-            match s.result.as_str() {
-                "ok" if d.is_empty() => out.say(&format!("    [{}] ok", s.step)),
-                "ok" => out.say(&format!("    [{}] ok  {d}", s.step)),
-                "skip" => out.say(&format!("    [{}] skipped: {d}", s.step)),
-                "fail" => out.say(&format!("    [{}] FAILED: {d}", s.step)),
-                _ => {}
-            }
-        }
-        if r.code != 0 || !text.lines().any(|l| l.starts_with("RESULT|ok|-")) {
-            if text.contains("no cert ids") {
-                log.err(&format!(
-                    "{node}/{svc}: this agent predates trust push — update it: ca node upgrade {node}"
-                ));
-            } else {
-                log.err(&format!(
-                    "{node}/{svc}: {}",
-                    super::live::last_nonblank(&text)
-                ));
-            }
-            return Err(1);
-        }
+        activate_shared(log, reg, tpl, link, svc)?;
         out.ok(&format!("{node}/{svc} reloaded with the new trust bundle"));
     }
+    if let Some(list) = list.filter(|_| has_list) {
+        super::crl::pushed(log.ctx, node, &list.number, &services.into_iter().collect());
+    }
     Ok(())
+}
+
+/// Put what is staged for every service of the node live, and reload this one, so it reads it.
+fn activate_shared(
+    log: &Log,
+    reg: &Registry,
+    tpl: &Templates,
+    link: &Link,
+    svc: &str,
+) -> Result<(), i32> {
+    let (node, out) = (&link.name, &log.ctx.out);
+    let template = service_json(reg, tpl, node, svc)
+        .ok()
+        .and_then(|j| get(&j, "template").map(tostring))
+        .unwrap_or_else(|| "null".into());
+    // 2>&1: the reply, then agent_call's messages
+    let r = agent_raw(link, &["activate", svc, &template], b"");
+    let mut text = r.stdout.clone();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for (is_err, m) in &r.notes {
+        text.push_str(&format!("[{}] {m}\n", if *is_err { "✗" } else { "!" }));
+    }
+    for s in ca_proto::steps(&text).iter().filter(|_| !log.quiet) {
+        let d = &s.detail;
+        match s.result.as_str() {
+            "ok" if d.is_empty() => out.say(&format!("    [{}] ok", s.step)),
+            "ok" => out.say(&format!("    [{}] ok  {d}", s.step)),
+            "skip" => out.say(&format!("    [{}] skipped: {d}", s.step)),
+            "fail" => out.say(&format!("    [{}] FAILED: {d}", s.step)),
+            _ => {}
+        }
+    }
+    if r.code == 0 && text.lines().any(|l| l.starts_with("RESULT|ok|-")) {
+        return Ok(());
+    }
+    if text.contains("no cert ids") {
+        log.err(&format!(
+            "{node}/{svc}: this agent predates trust push — update it: ca node upgrade {node}"
+        ));
+    } else {
+        log.err(&format!(
+            "{node}/{svc}: {}",
+            super::live::last_nonblank(&text)
+        ));
+    }
+    Err(1)
+}
+
+/// Send one node the revocation list and reload the services that read it (`crl::deliver`). Err: the
+/// reason, in one line.
+pub(super) fn send_list(
+    ctx: &Ctx,
+    reg: &Registry,
+    node: &str,
+    services: &BTreeSet<String>,
+    list: &super::CrlSending,
+) -> Result<(), String> {
+    let update = format!("ca node upgrade {node}");
+    let Some(entry) = reg.node(node).filter(|n| is_agent(n)) else {
+        return Err(format!("it runs no agent ({update})"));
+    };
+    remote::prepare(&ctx.paths);
+    let log = Log {
+        ctx,
+        quiet: true,
+        errs: RefCell::new(Vec::new()),
+    };
+    let tpl = templates(ctx);
+    let link = Link::node(
+        node,
+        entry,
+        &remote::options(&ctx.paths),
+        &remote::epoch(&reg.doc),
+    );
+    let sent = (|| {
+        let hello = log.retry(|| log.call(&link, &["hello"], b""))?;
+        if !super::crl::takes(&remote::hello_json(&hello)) {
+            log.err(&format!("its agent does not take one ({update})"));
+            return Err(1);
+        }
+        for svc in services {
+            // (an activate uses up what is staged)
+            log.retry(|| log.call(&link, &["crl"], &list.payload))?;
+            activate_shared(&log, reg, &tpl, &link, svc)?;
+        }
+        Ok(())
+    })();
+    link.close();
+    sent.map_err(|_| log.errs.borrow().last().cloned().unwrap_or_default())
 }

@@ -213,6 +213,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
             if crate::cmd::crl_needs_signer(ctx, &conf) {
                 crate::cmd::crl_keep_current(ctx, &conf, None);
             }
+            crate::cmd::crl_deliver(ctx, &conf);
             housekeeping(ctx, &reg, &conf);
             ctx.out.info("Nothing is due for renewal");
             if ctx.out.json {
@@ -310,6 +311,9 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
     }
     drop(env);
     drop(signer);
+    // the services that check revocation read the list now. After the renewals: a certificate that
+    // was replaced because it was revoked is refused only once the new one is in use
+    crate::cmd::crl_deliver(ctx, &conf);
 
     let report = report(&results, &started, skipped);
     let (ok_n, fail_n, halted_n) = (

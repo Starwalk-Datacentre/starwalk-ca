@@ -3,6 +3,9 @@ ssl_certificate         {{cert_dir}}/{{app_cert_file}}.crt;
 ssl_certificate_key     {{cert_dir}}/{{app_cert_file}}.key;
 ssl_client_certificate  {{cert_dir}}/{{ca_file}};
 ssl_verify_client       on;
+{{#check_revocation}}
+ssl_crl                 {{cert_dir}}/{{crl_file}};
+{{/check_revocation}}
 ssl_verify_depth        2;
 ssl_protocols           TLSv1.2 TLSv1.3;
 # only the outreach cert of this route is accepted

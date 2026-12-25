@@ -406,12 +406,14 @@ fn block(
 ) -> Result<(), String> {
     while i < end {
         let line = lines.get(i).copied().unwrap_or("");
-        if let Some(name) = tag(line, '#') {
+        // {{#name}} opens a block, {{^name}} one for when the name does not hold
+        let unless = tag(line, '^').is_some();
+        if let Some(name) = tag(line, '#').or_else(|| tag(line, '^')) {
             let mut depth = 1;
             let mut j = i + 1;
             while j < end {
                 let l = lines.get(j).copied().unwrap_or("");
-                if tag(l, '#') == Some(name) {
+                if tag(l, '#').or_else(|| tag(l, '^')) == Some(name) {
                     depth += 1;
                 }
                 if tag(l, '/') == Some(name) {
@@ -426,7 +428,7 @@ fn block(
                 return Err(format!("{}: {{{{#{name}}}}} is never closed", f.path));
             }
             match name {
-                "app" | "outreach" => {
+                "app" | "outreach" if !unless => {
                     let members = vars
                         .get(format!("{name}_members"))
                         .and_then(Value::as_array)
@@ -436,7 +438,7 @@ fn block(
                         block(f, lines, &crate::json::merge_values(vars, m), i + 1, j, out)?;
                     }
                 }
-                "pool" => {
+                "pool" if !unless => {
                     let count = match vars.get("app_count") {
                         Some(v) if crate::json::truthy(Some(v)) => v.as_f64().unwrap_or(0.0),
                         _ => 1.0,
@@ -445,7 +447,15 @@ fn block(
                         block(f, lines, vars, i + 1, j, out)?;
                     }
                 }
-                _ => return Err(format!("{}: unknown block {{{{#{name}}}}}", f.path)),
+                "check_revocation" => {
+                    if crate::json::truthy(vars.get(name)) != unless {
+                        block(f, lines, vars, i + 1, j, out)?;
+                    }
+                }
+                _ => {
+                    let mark = if unless { '^' } else { '#' };
+                    return Err(format!("{}: unknown block {{{{{mark}{name}}}}}", f.path));
+                }
             }
             i = j + 1;
             continue;
@@ -944,6 +954,39 @@ mod tests {
         )
         .expect_err("nested");
         assert!(e.contains("unsafe"), "{e}");
+    }
+
+    #[test]
+    fn the_revocation_block_and_its_opposite() {
+        let f = file(
+            "{{#app}}\n{{#check_revocation}}\n{{node}} checks\n{{/check_revocation}}\n{{^check_revocation}}\n{{node}} does not\n{{/check_revocation}}\n{{/app}}\nend\n",
+        );
+        let with = |v: Value| {
+            render(
+                &f,
+                &json!({"app_members": [{"node": "n1"}, {"node": "n2"}], "check_revocation": v}),
+            )
+        };
+        assert_eq!(
+            with(json!(true)).as_deref(),
+            Ok("n1 checks\nn2 checks\nend")
+        );
+        assert_eq!(
+            with(json!(false)).as_deref(),
+            Ok("n1 does not\nn2 does not\nend")
+        );
+        assert_eq!(
+            with(Value::Null).as_deref(),
+            Ok("n1 does not\nn2 does not\nend")
+        );
+        // the opposite is for this one name, and a block that is never closed is said to be
+        for (text, why) in [
+            ("{{^pool}}\nx\n{{/pool}}\n", "unknown block {{^pool}}"),
+            ("{{^check_revocation}}\nx\n", "never closed"),
+        ] {
+            let e = render(&file(text), &json!({})).expect_err(text);
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     #[test]
