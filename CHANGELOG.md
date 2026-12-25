@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.3.2: a cosign that can be fooled is refused, and restore brings the revocation list up to date
+
+Fixes only. Commands, flags, exit codes and `--json` are as they were, and the nodes need no upgrade. If you run a
+standby, upgrade it too.
+
+**Before you upgrade from 2.3.1 or earlier:** update `cosign` to 3.1.3 or later, or to 2.6.5 or later in version 2.
+The `ca upgrade` you have now does not look at its version, so an older `cosign` could accept a release that someone
+else signed ([why](docs/verifying-releases.md#the-cosign-version)).
+
+**Fixes**
+- `get.sh`, `node/get.sh` and `ca upgrade` look at the `cosign` on the host before they rely on it. Before 2.6.5, and
+  from 3.0.0 to 3.1.2, a swapped signature file can fool it
+  ([GHSA-fx35-mq7g-6g98](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)). 2.4 to 2.6.4 are
+  now told to read only the newer signature format, which cannot be used that way, and any other affected version is
+  refused, by `ca upgrade` with `--allow-unsigned` too.
+- `ca restore` makes the revocation list again from the ledger. Until now a certificate revoked after the backup was
+  missing from the list until the next renewal run. It also names each certificate that the restored registry shows as
+  current although it is revoked.
+- `get.sh` finds the latest release without the GitHub API, so it no longer stops behind an address that has used up
+  the API's hourly limit.
+
 ## 2.3.1: downloads that do not hang, and a ledger archive that keeps every file
 
 Fixes only. Commands, flags, exit codes and `--json` are as they were, and the nodes need no upgrade. If you run a

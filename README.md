@@ -283,7 +283,7 @@ Please read the [known limits](#known-limits), the [security model](docs/securit
 | [Troubleshooting](docs/troubleshooting.md) | [Verifying releases](docs/verifying-releases.md) |
 | [High availability](docs/ha.md) | [Migrating between releases](docs/migration.md) |
 
-The current stable release is [2.3.1](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.3.1).
+The current stable release is [2.3.2](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.3.2).
 The [security policy](SECURITY.md#supported-versions) says which versions get security fixes, and
 [docs/migration.md](docs/migration.md) covers upgrading from an older one.
 
