@@ -12,14 +12,14 @@ details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each archit
 
 ```sh
 curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
-sudo bash get.sh                  # the latest stable release, 2.3.1
+sudo bash get.sh                  # the latest stable release, 2.3.2
 ```
 
 or download the tarball for your architecture with `SHA256SUMS` from the
-[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.3.1) and run:
+[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.3.2) and run:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-2.3.1-$(uname -m).tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-2.3.2-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
 `sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks
