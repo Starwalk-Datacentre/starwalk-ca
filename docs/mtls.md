@@ -82,6 +82,9 @@ running the old configuration, so an error in the log can be from before your ch
 using it until it expires. A route can refuse it instead: both ends then check the CA's revocation
 list, `/etc/certs/ca.crl` on each node.
 
+Both nodes need the agent of 2.4 or later ([how to update it](migration.md#from-23-to-24)). `ca renew` names a
+node whose agent does not take the list. Update that one before you change its config.
+
 ```sh
 sudo ca route set web --check-revocation   # or give the flag to `ca route add`
 sudo ca renew --route web                  # brings the list to both ends
@@ -119,6 +122,10 @@ key is on the control plane.
 To stop checking, run `sudo ca route set web --no-check-revocation` and put the new config on both
 ends. Until you do, the nodes go on getting the list, so that it does not end under a config that
 still names it.
+
+**Before you go back to a release older than 2.4**, stop checking on every route, both steps. An older `ca` sends
+no list to the nodes, so the one they have ends (within two weeks with the default profile) and these routes then
+refuse everyone. For the same reason, upgrade a standby before you turn the check on.
 
 ## Why a route?
 
