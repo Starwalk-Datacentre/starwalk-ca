@@ -130,7 +130,8 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
 }
 
 pub(crate) use crl::{
-    health as crl_health, keep_current as crl_keep_current, needs_signer as crl_needs_signer,
+    Sending as CrlSending, health as crl_health, keep_current as crl_keep_current,
+    needs_signer as crl_needs_signer, on_node as crl_on_node, sending as crl_sending,
 };
 pub(crate) use service::service_json;
 

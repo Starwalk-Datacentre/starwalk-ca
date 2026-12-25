@@ -12,8 +12,11 @@
 //!                                 the trust bundle, then staged as <id>.crt.tmp/.key.tmp
 //! trust                           stdin: CA bundle, staged as root_ca.crt.tmp (under the root pin, if the
 //!                                 node has one: every certificate must chain to the pinned root)
+//! crl                             stdin: the CA's revocation list, staged as ca.crl.tmp once it is known
+//!                                 to come from a CA under the trust bundle, to be valid, and to be no
+//!                                 older than the one here
 //! activate <svc> <tpl> [<id>...]  install staged files, validate, reload, health; rollback on failure
-//!                                 (without ids: only the staged trust bundle goes live)
+//!                                 (without ids: only the staged trust bundle and list go live)
 //! rollback <svc> <tpl> <id>...    put the previous (.prev) files back and reload
 //! remove <id>                     delete a cert's files
 //! inventory [<svc>...]            certs on disk and service states
@@ -44,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use ca_agent::{
-    Layout, Request, certs_of, check_trust, conf_get, dec_cmp, is_file, pin, stage_cert,
+    Layout, Request, certs_of, check_trust, conf_get, crl, dec_cmp, is_file, pin, stage_cert,
     stage_chains, valid_config_name, valid_id, valid_name,
 };
 use ca_core::exit;
@@ -193,6 +196,7 @@ fn run(lay: &Layout) -> Reply {
         "csr" => csr(lay, &args),
         "stage" => stage(lay, &args),
         "trust" => trust(lay),
+        "crl" => take_crl(lay),
         "activate" | "rollback" => activate(lay, verb, &args),
         "remove" => remove(lay, &args),
         "inventory" => inventory(lay, &args),
@@ -277,6 +281,7 @@ const CAPS: &[&str] = &[
     "csr",
     "stage",
     "trust",
+    "crl",
     "activate",
     "rollback",
     "remove",
@@ -312,6 +317,18 @@ fn hello(lay: &Layout, seen: &str) -> Reply {
         }
         pin::State::Bad(_) => say("AGENT|root_pin|invalid"),
         pin::State::Absent => {}
+    }
+    // the revocation list the services here can read: its number and when it ends, `invalid` when the
+    // file is there and cannot be read, and no line without one
+    let list = lay.cert_dir().join("ca.crl");
+    if is_file(&list) {
+        match crl::facts(&lists_in(&list)) {
+            Some((numbers, until)) => {
+                say(&format!("AGENT|crl_number|{numbers}"));
+                say(&format!("AGENT|crl_until|{until}"));
+            }
+            None => say("AGENT|crl_number|invalid"),
+        }
     }
     // who controls the files sshd reads for this account: `root` once the installer sealed them
     let home = if lay.is_test() {
@@ -430,14 +447,7 @@ fn stage(lay: &Layout, args: &[&str]) -> Reply {
         Err(msg) => return err(msg, 1),
     };
     let cert_dir = lay.cert_dir();
-    let mut trust = cert_dir.join("root_ca.crt.tmp");
-    if !is_file(&trust) {
-        trust = cert_dir.join("root_ca.crt");
-    }
-    if !is_file(&trust) {
-        return err("no trust bundle on this node — send 'trust' first", 1);
-    }
-    let anchors = std::fs::read(&trust).unwrap_or_default();
+    let anchors = trust_bundle(&cert_dir)?;
     if let Err(msg) = stage_chains(&cert, &input, &anchors, ca_core::time::now()) {
         return err(msg, 1);
     }
@@ -449,6 +459,62 @@ fn stage(lay: &Layout, args: &[&str]) -> Reply {
     let _ = std::fs::remove_file(&key_path);
     let _ = std::fs::remove_file(staged(lay, &format!("{id}.crt")));
     say(&format!("STAGED|{id}|{}", cert.serial_hex()));
+    say("OK");
+    Ok(exit::OK)
+}
+
+/// The trust bundle that will be live once what is staged is: the staged one, else the live one.
+fn trust_bundle(cert_dir: &Path) -> Result<Vec<u8>, Fail> {
+    let mut trust = cert_dir.join("root_ca.crt.tmp");
+    if !is_file(&trust) {
+        trust = cert_dir.join("root_ca.crt");
+    }
+    if !is_file(&trust) {
+        return err("no trust bundle on this node — send 'trust' first", 1);
+    }
+    Ok(std::fs::read(&trust).unwrap_or_default())
+}
+
+/// The revocation lists in a file; none when it cannot be read.
+fn lists_in(file: &Path) -> Vec<ca_pki::crl::Crl> {
+    std::fs::read(file)
+        .map(|b| crl::lists_of(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default()
+}
+
+fn take_crl(lay: &Layout) -> Reply {
+    let Some(input) = read_stdin_max(crl::CAP + 1) else {
+        return err("no revocation list on stdin", 1);
+    };
+    if input.len() as u64 > crl::CAP {
+        return err("the revocation list is larger than 256 KiB", 1);
+    }
+    let cert_dir = lay.cert_dir();
+    let bundle = certs_of(&String::from_utf8_lossy(&trust_bundle(&cert_dir)?));
+    // a bundle that was here before the pin, or was put here by hand, vouches for nothing
+    let pinned = match pin::load(lay) {
+        pin::State::Absent => Ok(()),
+        pin::State::Bad(msg) => Err(msg),
+        pin::State::Pins(pins) => pin::check(&pins, &bundle),
+    };
+    let mut have = lists_in(&cert_dir.join("ca.crl"));
+    have.extend(lists_in(&cert_dir.join("ca.crl.tmp")));
+    let checked = pinned.and_then(|()| crl::check(&input, &bundle, &have, ca_core::time::now()));
+    let lists = match checked {
+        Ok(lists) => lists,
+        Err(msg) => {
+            log(&format!("crl refused: {msg}"));
+            return err(msg, 1);
+        }
+    };
+    let Some((numbers, until)) = crl::facts(&lists) else {
+        return err("the revocation list has no number or no end", 1);
+    };
+    let staged_list = cert_dir.join("ca.crl.tmp");
+    if put(&staged_list, crl::file_of(&lists).as_bytes(), 0o644).is_err() {
+        return err(format!("cannot write to {}", cert_dir.display()), 1);
+    }
+    say(&format!("CRL|{numbers}|{until}"));
     say("OK");
     Ok(exit::OK)
 }
@@ -513,7 +579,10 @@ fn activate(lay: &Layout, verb: &str, args: &[&str]) -> Reply {
         .map(|s| (*s).to_owned())
         .collect();
     let cert_dir = lay.cert_dir();
-    if ids.is_empty() && !(verb == "activate" && is_file(&cert_dir.join("root_ca.crt.tmp"))) {
+    let shared = activate::SHARED
+        .iter()
+        .any(|(name, _)| is_file(&cert_dir.join(format!("{name}.tmp"))));
+    if ids.is_empty() && !(verb == "activate" && shared) {
         return err("no cert ids", exit::USAGE);
     }
     if let Some(bad) = ids.iter().find(|id| !valid_id(id)) {

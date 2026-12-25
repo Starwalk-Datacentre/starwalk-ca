@@ -252,6 +252,98 @@ trust_with() { cat "$@" | agent "1 trust"; }
   cmp "$CAD/ca.crt" "$R/etc/certs/root_ca.crt"
 }
 
+# ── the revocation list ──
+
+# crl_pki: a root and an intermediate that may sign lists, and the root as the node's trust bundle
+crl_pki() {
+  local d="$BATS_TEST_TMPDIR/crlpki" n; mkdir -p "$d"
+  for n in root other; do
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$d/$n.key" -out "$d/$n.crt" -subj "/CN=List Root" -days 2 \
+      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign >/dev/null 2>&1
+  done
+  for n in inter:cRLSign, mute:; do
+    printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,%skeyCertSign\n' "${n#*:}" > "$d/ext"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$d/${n%:*}.key" -subj "/CN=List ${n%:*}" -out "$d/${n%:*}.csr" 2>/dev/null
+    openssl x509 -req -in "$d/${n%:*}.csr" -CA "$d/root.crt" -CAkey "$d/root.key" -CAcreateserial -days 2 -extfile "$d/ext" -out "$d/${n%:*}.crt" 2>/dev/null
+  done
+  CP="$d"; LIVE="$R/etc/certs/ca.crl"
+  cp "$d/root.crt" "$R/etc/certs/root_ca.crt"
+}
+# list <ca> <number, hex, an even number of digits> [<openssl ca option>...] — a list of that CA in $CP/<ca>-<number>.crl
+list() { local ca="$1" n="$2"; shift 2; (( $# )) || set -- -crldays 14; openssl_crl "$CP/$ca-$n.crl" "$CP/$ca.crt" "$CP/$ca.key" "$n" "$@"; }
+send() { cat "$@" | agent "1 crl"; }
+stamp() { date -u -d "$1" +%Y%m%d%H%M%SZ; }
+
+@test "a revocation list is staged, goes live with the next activate, and hello gives its number and end" {
+  crl_pki; list inter 10
+  run agent "1 hello"; [[ "$output" != *"AGENT|crl_"* && "$output" == *",crl,"* ]]
+  run send "$CP/inter-10.crl" "$CP/inter.crt"; echo "$output"
+  [ "$status" -eq 0 ]; [[ "$output" == "CRL|16|"*$'\nOK' ]]                       # 10 is hex
+  [ ! -e "$LIVE" ]
+  run agent "1 activate fake generic"; [ "$status" -eq 0 ]; [[ "$output" == *"STEP|install|ok|revocation list"* ]]
+  cmp "$CP/inter-10.crl" "$LIVE"; [ "$(stat -c %a "$LIVE")" = 644 ]                # the list, and not the certificate it came with
+  run agent "1 hello"; [[ "$output" == *$'\nAGENT|crl_number|16\n'* ]]
+  until="$(sed -n 's/^AGENT|crl_until|//p' <<< "$output")"
+  [ "$until" = "$(date -d "$(openssl crl -in "$LIVE" -noout -nextupdate | cut -d= -f2)" +%s)" ]
+  # with certificates, and next to the root's own list
+  list root 05; list inter 11
+  agent "1 trust" < "$CAD/ca.crt" >/dev/null; rm "$R/etc/certs/root_ca.crt.tmp"
+  run send "$CP/inter-11.crl" "$CP/root-05.crl" "$CP/inter.crt"; [ "$status" -eq 0 ]; [[ "$output" == "CRL|17,5|"* ]]
+  run agent "1 activate fake generic"; [ "$status" -eq 0 ]
+  cat "$CP/inter-11.crl" "$CP/root-05.crl" | cmp - "$LIVE"
+  echo junk > "$LIVE"; run agent "1 hello"; [[ "$output" == *$'\nAGENT|crl_number|invalid\n'* ]]
+}
+
+@test "a list the node's services could not use, or an older one, is refused and nothing is staged" {
+  crl_pki; list inter 10; list inter 11; list other 20; list mute 10
+  no() { local why="$1"; shift; run send "$@"; echo "$output"; [ "$status" -eq 1 ]; [[ "$output" == "ERR "*"$why"* ]]; [ ! -e "$LIVE.tmp" ]; }
+  no "not signed by a CA this node knows" "$CP/inter-10.crl"                      # its CA's certificate did not come along
+  no "does not chain to the trust bundle" "$CP/other-20.crl" "$CP/other.crt"      # a CA of the same name
+  no "no cRLSign" "$CP/mute-10.crl" "$CP/mute.crt"
+  no "not a revocation list or a certificate" "$CP/inter-10.crl" "$CP/inter.crt" "$CP/inter.key"
+  no "1-4 revocation lists" "$CP/inter.crt"
+  list inter 12 -crl_lastupdate "$(stamp '1 hour')" -crl_nextupdate "$(stamp '2 days')"
+  no "dated in the future" "$CP/inter-12.crl" "$CP/inter.crt"
+  list inter 12 -crl_lastupdate "$(stamp '-2 days')" -crl_nextupdate "$(stamp '-1 minute')"
+  no "has expired" "$CP/inter-12.crl" "$CP/inter.crt"
+  head -c 300000 /dev/zero | tr '\0' a > "$CP/big"; no "larger than 256 KiB" "$CP/big"
+  run agent "1 crl" < /dev/null; [ "$status" -eq 1 ]; [[ "$output" == *"no revocation list on stdin"* ]]
+  # never back, whether the newer one is live or only staged
+  send "$CP/inter-11.crl" "$CP/inter.crt" >/dev/null
+  run send "$CP/inter-10.crl" "$CP/inter.crt"; [ "$status" -eq 1 ]; [[ "$output" == *"newer revocation list: number 17"* ]]
+  agent "1 activate fake generic" >/dev/null
+  no "newer revocation list: number 17, and was sent number 16" "$CP/inter-10.crl" "$CP/inter.crt"
+  run send "$CP/inter-11.crl" "$CP/inter.crt"; [ "$status" -eq 0 ]                 # the same one again: a repeated push
+}
+
+@test "on a node with a root pin the list has to come from under the pinned root" {
+  crl_pki; list inter 10
+  agent pin "$CP/other.crt" | grep '^sha256:' > "$R/etc/ca-agent/root.pin"
+  run send "$CP/inter-10.crl" "$CP/inter.crt"; [ "$status" -eq 1 ]; [[ "$output" == *"does not hold the root this node pins"* ]]
+  echo junk > "$R/etc/ca-agent/root.pin"
+  run send "$CP/inter-10.crl" "$CP/inter.crt"; [ "$status" -eq 1 ]; [[ "$output" == "ERR root.pin"* ]]
+  agent pin "$CP/root.crt" | grep '^sha256:' > "$R/etc/ca-agent/root.pin"
+  run send "$CP/inter-10.crl" "$CP/inter.crt"; [ "$status" -eq 0 ]
+}
+
+@test "a failed activate puts the previous list back, and a rollback leaves the list alone" {
+  crl_pki; cat "$CAD/ca.crt" >> "$R/etc/certs/root_ca.crt"
+  list inter 10; list inter 11
+  send "$CP/inter-10.crl" "$CP/inter.crt" >/dev/null; agent "1 activate fake generic" >/dev/null
+  send "$CP/inter-11.crl" "$CP/inter.crt" >/dev/null
+  rm "$R/valid"; run agent "1 activate fake generic"; [ "$status" -ne 0 ]; [[ "$output" == *"RESULT|fail|validate"* ]]
+  cmp "$CP/inter-10.crl" "$LIVE"; touch "$R/valid"
+  local i
+  for i in 1 2; do
+    issue web web.test; agent "1 stage web" < "$BATS_TEST_TMPDIR/web.crt" >/dev/null
+    (( i == 1 )) || send "$CP/inter-11.crl" "$CP/inter.crt" >/dev/null
+    run agent "1 activate fake generic web"; [ "$status" -eq 0 ]
+  done
+  [[ "$output" == *"STEP|install|ok|1 cert(s), revocation list"* ]]
+  run agent "1 rollback fake generic web"; [ "$status" -eq 0 ]
+  cmp "$CP/inter-11.crl" "$LIVE"
+}
+
 @test "a service without a template on the node cannot be activated" {
   run agent "1 activate myapp generic x"
   [ "$status" -eq 3 ]; [[ "$output" == *"no reload command"* ]]

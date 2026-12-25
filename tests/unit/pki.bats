@@ -74,6 +74,23 @@ setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
   run "$CA" trust push --node outreach-01;     [ "$status" -eq 2 ]
 }
 
+@test "trust push reloads every service on a node, not only the first" {
+  make_pki
+  setup_fake_nodes 10.0.0.1
+  agent_nodes
+  jq '.nodes[0].services += [{name: "second", template: "nginx"}]' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
+  local t="$FAKE/nodes/10.0.0.1/etc/ca-agent/services"
+  sed "s|^reload = .*|reload = touch $FAKE/reloaded-first|" "$t/nginx.conf" > "$t/x" && mv "$t/x" "$t/nginx.conf"
+  sed "s|^reload = .*|reload = touch $FAKE/reloaded-second|" "$t/nginx.conf" > "$t/second.conf"
+  "$CA" cert add c1 --node outreach-01 --service nginx --type server --san c1.test -q
+  "$CA" cert add c2 --node outreach-01 --service second --type server --san c2.test -q
+  run "$CA" trust push --node outreach-01
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"outreach-01/nginx reloaded"* && "$output" == *"outreach-01/second reloaded"* ]]
+  [ -e "$FAKE/reloaded-first" ]; [ -e "$FAKE/reloaded-second" ]
+}
+
 @test "trust show --pin prints the lines a node's root.pin holds: the hash of each root's key, as openssl gives it" {
   make_pki
   want="sha256:$(openssl x509 -in "$PKI/root.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"

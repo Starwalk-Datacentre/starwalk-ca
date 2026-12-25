@@ -27,6 +27,13 @@ members = ["."]
 debug = 1
 
 [[bin]]
+name = "agent_crl"
+path = "fuzz_targets/agent_crl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "agent_request"
 path = "fuzz_targets/agent_request.rs"
 test = false

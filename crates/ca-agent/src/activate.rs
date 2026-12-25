@@ -1,7 +1,7 @@
 //! Putting staged certs live, safely: a port of `lib/remote/activate.sh` (agent
 //! mode) into the agent itself.
 //!
-//! Installs the staged `<id>.crt.tmp` / `<id>.key.tmp` (and `root_ca.crt.tmp`),
+//! Installs the staged `<id>.crt.tmp` / `<id>.key.tmp` (and `root_ca.crt.tmp`, `ca.crl.tmp`),
 //! then validate → reload → health. If a step fails, the previous files come
 //! back (and the service is reloaded again once it may have picked up the new
 //! ones), so a bad cert or config never stays live. The replaced set is kept as
@@ -36,6 +36,12 @@ pub(crate) struct Plan {
     pub(crate) rollback: bool,
     pub(crate) ids: Vec<String>,
 }
+
+/// The files every service of the node shares, and what a person calls them.
+pub(crate) const SHARED: [(&str, &str); 2] = [
+    ("root_ca.crt", "trust bundle"),
+    ("ca.crl", "revocation list"),
+];
 
 const INSTALL: u8 = 2;
 const VALIDATE: u8 = 10;
@@ -97,10 +103,12 @@ pub(crate) fn run(lay: &Layout, p: &Plan) -> u8 {
             files.push(p.file(&format!("{id}.pem")));
         }
     }
-    let trust_tmp = p.file("root_ca.crt.tmp");
-    if !p.rollback && is_file(&trust_tmp) {
-        files.push(p.file("root_ca.crt"));
-    }
+    // (a rollback leaves them: an older list would let a revoked certificate in again)
+    let shared: Vec<(&str, &str)> = SHARED
+        .into_iter()
+        .filter(|(name, _)| !p.rollback && is_file(&p.file(&format!("{name}.tmp"))))
+        .collect();
+    files.extend(shared.iter().map(|(name, _)| p.file(name)));
 
     if p.rollback {
         // swap current <-> .prev, so a second rollback goes forward again
@@ -156,15 +164,22 @@ pub(crate) fn run(lay: &Layout, p: &Plan) -> u8 {
         step("rollback", "ok", "previous certs restored");
     };
 
-    if !install_all(lay, p, &files, &had, &trust_tmp) {
+    if !install_all(lay, p, &files, &had, &shared) {
         restore();
         return result(false, "install", INSTALL);
     }
-    if p.ids.is_empty() {
-        step("install", "ok", "trust bundle");
-    } else {
-        step("install", "ok", &format!("{} cert(s)", p.ids.len()));
+    let mut what: Vec<String> = Vec::new();
+    if !p.ids.is_empty() {
+        what.push(format!("{} cert(s)", p.ids.len()));
     }
+    // with certs, the trust bundle goes along every time and is not worth a word
+    what.extend(
+        shared
+            .iter()
+            .filter(|(name, _)| p.ids.is_empty() || *name != "root_ca.crt")
+            .map(|(_, label)| (*label).to_owned()),
+    );
+    step("install", "ok", &what.join(", "));
 
     // ── validate ──
     if p.validate {
@@ -255,7 +270,7 @@ fn install_all(
     p: &Plan,
     files: &[PathBuf],
     had: &BTreeSet<PathBuf>,
-    trust_tmp: &Path,
+    shared: &[(&str, &str)],
 ) -> bool {
     // keep one older generation while the new one is tried
     for f in files.iter().filter(|f| had.contains(*f)) {
@@ -286,8 +301,11 @@ fn install_all(
             return false;
         }
     }
-    if is_file(trust_tmp) && !(chmod(trust_tmp, 0o644) && mv(trust_tmp, &p.file("root_ca.crt"))) {
-        return false;
+    for (name, _) in shared {
+        let tmp = p.file(&format!("{name}.tmp"));
+        if !(chmod(&tmp, 0o644) && mv(&tmp, &p.file(name))) {
+            return false;
+        }
     }
     if p.own && !p.ids.is_empty() {
         let mut args = vec!["own", p.service.as_str(), p.template.as_str()];

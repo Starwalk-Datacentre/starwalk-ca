@@ -254,6 +254,10 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         jobs.len()
     ));
 
+    // the revocation list, with the key this run decrypted, and before the nodes are talked to: they
+    // get it with their certificates, so what `ca cert revoke` just wrote down reaches the node now
+    crate::cmd::crl_keep_current(ctx, &conf, Some(&signer));
+
     crate::remote::prepare(&ctx.paths);
     let env_num = |k: &str, d: u64| {
         std::env::var(k)
@@ -270,6 +274,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         signer: &signer,
         epoch: crate::remote::epoch(&reg.doc),
         known: crate::cmd::ledger::known(&ctx.paths, &conf),
+        crl: crate::cmd::crl_sending(ctx, &conf),
         local_cert_dir: local_dir,
         remote_cert_dir: rdir,
         ssh: crate::remote::options(&ctx.paths),
@@ -304,8 +309,6 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
         }
     }
     drop(env);
-    // the revocation list, with the key this run already decrypted
-    crate::cmd::crl_keep_current(ctx, &conf, Some(&signer));
     drop(signer);
 
     let report = report(&results, &started, skipped);
