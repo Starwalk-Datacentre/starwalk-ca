@@ -178,7 +178,8 @@ These apply to all Rust code. A PR that breaks one is not merged.
   signature over `SHA256SUMS`, against the release workflow's identity. The signature is checked
   by the `cosign` binary, not natively (checksums are computed natively). Without `cosign` the
   upgrade is refused unless `--allow-unsigned` is given, because the checksum list comes from the
-  same place as the release and says nothing about who built it.
+  same place as the release and says nothing about who built it. A `cosign` that a swapped signature
+  file can fool (GHSA-fx35-mq7g-6g98) is refused with `--allow-unsigned` too.
 
 ## Lightness targets
 

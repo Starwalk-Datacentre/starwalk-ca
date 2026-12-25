@@ -57,7 +57,8 @@ echo "\$*" >> "$L/dnf"
 Q
   chmod +x "$B"/*
   # cosign: says yes and records what it was asked (the release below has a bundle for it)
-  printf '#!/bin/bash\necho "$*" >> "%s/cosign"\n' "$L" > "$B/cosign"; chmod +x "$B/cosign"
+  printf '#!/bin/bash\n[[ "$*" != version ]] || { echo "GitVersion:    v3.1.6"; exit 0; }\necho "$*" >> "%s/cosign"\n' "$L" > "$B/cosign"
+  chmod +x "$B/cosign"
   export PATH="$B:$PATH"
 }
 

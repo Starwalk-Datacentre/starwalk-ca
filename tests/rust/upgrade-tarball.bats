@@ -53,9 +53,14 @@ esac
 CURL
   chmod +x "$B/curl"
   # cosign: the real one needs the network and a real signature. This one records what it was
-  # asked and says yes, unless $L/cosign-fails exists
+  # asked and says yes, unless $L/cosign-fails exists. COSIGN_IS is its version, COSIGN_OPTION what
+  # its help gives for --new-bundle-format
   cat > "$B/cosign" <<COSIGN
 #!/bin/bash
+case "\$*" in
+  version) echo "GitVersion:    \${COSIGN_IS:-v3.1.6}"; exit 0 ;;
+  "verify-blob --help") echo "    --new-bundle-format=\${COSIGN_OPTION:-}:"; exit 0 ;;
+esac
 echo "\$*" >> "$L/cosign"
 [[ ! -e "$L/cosign-fails" ]]
 COSIGN
@@ -187,6 +192,26 @@ other_arch_ca() {
   run "$P/current/ca" upgrade 9.9.9 --yes --force
   [ "$status" -ne 0 ]; [[ "$output" == *"signature does not verify"* ]]
   [ ! -e "$L/installed" ]
+}
+
+@test "a cosign that a swapped signature file can fool is refused, with --allow-unsigned too; 2.4 to 2.6.4 reads only the newer format" {
+  local v
+  for v in v2.3.0: v3.0.6:true v3.1.2: v3.1.2:false devel:true; do
+    COSIGN_IS="${v%%:*}" COSIGN_OPTION="${v#*:}" run "$P/current/ca" upgrade 9.9.9 --yes
+    echo "$v: $output"
+    [ "$status" -eq 3 ]; [[ "$output" == *"can be fooled by a swapped signature file"* && "$output" == *"3.1.3 or later"* ]]
+    [[ "$v" != devel* || "$output" == *"gives no version number, and some versions can be fooled"* ]]
+  done
+  COSIGN_IS=v3.1.2 run "$P/current/ca" upgrade 9.9.9 --yes --allow-unsigned
+  [ "$status" -eq 3 ]
+  [ ! -e "$L/cosign" ]; [ ! -e "$L/installed" ]; [ ! -d "$CA_SNAPSHOT_DIR" ]
+  COSIGN_IS=devel COSIGN_OPTION=false run "$P/current/ca" upgrade 9.9.9 --yes      # Debian's 2.5.0
+  [ "$status" -eq 0 ]; [[ "$output" == *"Release signature verified"* ]]
+  grep -q '^verify-blob --new-bundle-format --bundle ' "$L/cosign"
+  rm -f "$L/cosign"
+  COSIGN_IS=v2.6.5 COSIGN_OPTION=false run "$P/current/ca" upgrade 9.9.9 --yes --force
+  [ "$status" -eq 0 ]
+  grep -q '^verify-blob --bundle ' "$L/cosign"
 }
 
 @test "without cosign a release is refused before anything is installed; --allow-unsigned installs it on the checksum alone, with a warning" {

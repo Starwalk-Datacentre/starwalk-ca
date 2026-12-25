@@ -17,7 +17,9 @@ sudo ca init --name "My CA"       # create your CA and turn on the renewal timer
 
 `get.sh` checks the download against the release's `SHA256SUMS`, and its sigstore signature when
 `cosign` is installed, before anything runs. Set `CA_REQUIRE_SIGNATURE=1` to refuse to install when
-`cosign` is not there to check it. On Rocky or Alma, run `sudo dnf install epel-release` first.
+`cosign` is not there to check it. It stops if your `cosign` is one that
+[can be fooled](verifying-releases.md#the-cosign-version): 3.1.3 or later is fine, and so is 2.6.5 or
+later. On Rocky or Alma, run `sudo dnf install epel-release` first.
 
 The installer sets up the `ca` user, the directories and the systemd units. It never creates or
 changes a CA, and is safe to run again. `ca` is one static binary, so the installer only adds `curl`

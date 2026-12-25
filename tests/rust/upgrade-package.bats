@@ -56,9 +56,14 @@ if [[ "$1" == -q && "$2" == starwalk-ca ]]; then [[ "${INSTALLED:-}" == rpm ]]; 
 Q
   printf '#!/bin/bash\necho "$*" >> "%s/dnf"\n' "$L" > "$B/dnf"
   # cosign: the real one needs the network and a real signature. This one records what it was
-  # asked and says yes, unless $L/cosign-fails exists
+  # asked and says yes, unless $L/cosign-fails exists. COSIGN_IS is its version, COSIGN_OPTION what
+  # its help gives for --new-bundle-format
   cat > "$B/cosign" <<COSIGN
 #!/bin/bash
+case "\$*" in
+  version) echo "GitVersion:    \${COSIGN_IS:-v3.1.6}"; exit 0 ;;
+  "verify-blob --help") echo "    --new-bundle-format=\${COSIGN_OPTION:-}:"; exit 0 ;;
+esac
 echo "\$*" >> "$L/cosign"
 [[ ! -e "$L/cosign-fails" ]]
 COSIGN
