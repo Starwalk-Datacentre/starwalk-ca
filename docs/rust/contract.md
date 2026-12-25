@@ -267,6 +267,10 @@ Checked in CI by `tests/rust/budgets.sh`:
   `stage` against a trust bundle (`agent_stage`), the bundle of `trust`
   (`agent_trust`) and the revocation list of `crl` (`agent_crl`), each seeded with
   real requests and openssl-made chains and lists of every key type.
+- SSH signatures (`crates/ca-pki/src/sshsig.rs`): 182 files with the verdict each must get
+  (`tests/fixtures/sshsig`), most of them shared with StarWalk Horizon, which reads them
+  with its own code; `ssh-keygen` both ways; and the fuzz target `pki_sshsig`. No command
+  uses them yet.
 - Later phases add:
   - the integration lab against both implementations;
   - mixed-version runs (the Rust control plane with Bash agents, mixed HA pairs);

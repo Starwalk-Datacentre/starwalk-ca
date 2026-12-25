@@ -77,6 +77,10 @@ seed() {   # <target> <dir>
         cp "$S/pki/$k-int.csr" "$d/$k-int-der" 2>/dev/null
         cp "$S/pki/$k-leaf.csr" "$d/$k-leaf-der" 2>/dev/null
       done ;;
+    pki_sshsig)
+      for i in "$REPO"/tests/fixtures/sshsig/{p256,horizon/*}/*.{sig,keys,in}; do
+        [[ ! -f "$i" ]] || cp "$i" "$d/$(basename "${i%/*}")-${i##*/}"
+      done ;;
     archive_tar)
       local t="$S/archive"; rm -rf "$t"; mkdir -p "$t/a/b"
       echo hello > "$t/a/file.txt"; echo world > "$t/a/b/other.txt"
