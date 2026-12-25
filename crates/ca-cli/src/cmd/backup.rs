@@ -839,6 +839,22 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if store == "systemd-creds" {
         super::init::credential_dropin(&paths.credstore);
     }
+    let o = &ctx.out;
+    o.ok(&format!("Restored '{shown2}' (passphrase: {store})"));
+    match ledger_kept.map(|r| (r.kept, r.salvaged)) {
+        Some((ca_pki::ledger::Kept::Host, _)) => {
+            o.say("    Ledger: this host's own was kept; it goes further than the backup's");
+        }
+        Some((ca_pki::ledger::Kept::Backup, n)) => o.say(&format!(
+            "    Ledger: the backup's is in place, with a 'restored' record that names both heads ({n} line(s) of this host's were kept as seeded records)"
+        )),
+        _ => {}
+    }
+    // the list and the registry are the backup's, the ledger may know more; before the timer,
+    // which can run a renewal as soon as it is enabled
+    super::crl::after_restore(ctx, &conf_now);
+    // what was just written as root goes back to the CA's user
+    super::init::fix_ownership(ctx)?;
     if !flag(p, "NO_TIMER") && systemd && paths.layout == Layout::Fhs {
         let _ = std::process::Command::new("systemctl")
             .arg("daemon-reload")
@@ -852,17 +868,6 @@ pub(super) fn restore(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         if !enabled {
             ctx.out.warn("Could not enable ca-renew.timer");
         }
-    }
-    let o = &ctx.out;
-    o.ok(&format!("Restored '{shown2}' (passphrase: {store})"));
-    match ledger_kept.map(|r| (r.kept, r.salvaged)) {
-        Some((ca_pki::ledger::Kept::Host, _)) => {
-            o.say("    Ledger: this host's own was kept; it goes further than the backup's");
-        }
-        Some((ca_pki::ledger::Kept::Backup, n)) => o.say(&format!(
-            "    Ledger: the backup's is in place, with a 'restored' record that names both heads ({n} line(s) of this host's were kept as seeded records)"
-        )),
-        _ => {}
     }
     o.say("    Check it:  sudo ca list && sudo ca renew --all --dry-run");
     if o.json {

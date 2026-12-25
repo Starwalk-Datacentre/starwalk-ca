@@ -76,3 +76,29 @@ setup() {
   [ "$(jq -r '.replaced' <<< "$output")" = true ]
   [ "$(jq -r '.certs.c1.serial' "$V/state.json")" != "$old" ]
 }
+
+teardown() {
+  [[ -z "${DROPIN:-}" ]] || rm -rf "$DROPIN"
+}
+
+@test "root: ca restore makes the revocation list again, and it belongs to the ca user" {
+  # on a host with systemd a restore writes a drop-in for ca-renew.service: leave a real one alone
+  [[ ! -e /etc/systemd/system/ca-renew.service.d ]] || skip "this host has a ca-renew drop-in, which a restore rewrites"
+  DROPIN=/etc/systemd/system/ca-renew.service.d
+  # a backup opens the CA key, so the key has to be one of the CA's own files
+  mkdir -p "$V/keys"; cp "$PKI/int.key" "$V/keys/int.key"; chown -R ca: "$V/keys"
+  sed -i "s#^CA_INTERMEDIATE_KEY=.*#CA_INTERMEDIATE_KEY=\"$V/keys/int.key\"#" "$E/ca.conf"
+  printf 'backup passphrase 123\n' > "$T/bpass"
+  run "${FHS[@]}" "$CA" backup --output "$T/ca.cabackup" --passphrase-file "$T/bpass"
+  [ "$status" -eq 0 ]
+  run "${FHS[@]}" "$CA" cert revoke c1 --yes
+  [ "$status" -eq 0 ]
+  run "${FHS[@]}" "$CA" restore --input "$T/ca.cabackup" --passphrase-file "$T/bpass" --force --yes --no-timer
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made (the CA was restored): 1 revoked"* ]]
+  [[ "$output" == *"c1 on app-01: serial"* && "$output" != *"c2 on app-01"* ]]
+  [ "$(stat -c %U "$V/crl" "$V/crl/ca.crl" "$V/state.json" | sort -u)" = ca ]
+  # and the ca user can make the next one
+  run "${FHS[@]}" "$CA" crl build
+  [ "$status" -eq 0 ]
+}
