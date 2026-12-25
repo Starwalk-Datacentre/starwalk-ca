@@ -312,13 +312,19 @@ fn classify(certs: &[Value], st: &State, tpl: &Templates, now: i64) -> Vec<Value
                 Some(v) if json::truthy(Some(v)) => v.clone(),
                 _ => Value::from(0),
             };
+            // an older release leaves the step of a failure behind when the next renewal works
+            let failed_step = if sg("last_error").is_null() {
+                Value::Null
+            } else {
+                sg("failed_step")
+            };
             json::json!({
                 "id": g("id"), "node": g("node"), "service": g("service"), "type": g("type"),
                 "route": g("route"), "role": g("role"), "group": g("group"), "enabled": g("enabled"),
                 "profile": g("profile"), "serial": sg("serial"), "signed_by": sg("signed_by"),
                 "not_after": na, "hours_left": left.map_or(Value::Null, |l| Value::from(l.div_euclid(3600))),
                 "last_success": sg("last_success"), "last_attempt": sg("last_attempt"),
-                "last_error": sg("last_error"), "failures": failures, "status": status,
+                "last_error": sg("last_error"), "failed_step": failed_step, "failures": failures, "status": status,
             })
         })
         .collect()

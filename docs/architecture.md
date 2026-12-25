@@ -31,10 +31,26 @@ epoch      raised by every HA promotion (see ha.md)
 ```
 
 **`state.json`** is what happened, per cert (`serial`, `not_after`, `signed_by`,
-`last_success`, `last_attempt`, `last_error`, `failures`), per node (`reachable`,
+`last_success`, `last_attempt`, `last_error`, `failed_step`, `failures`), per node (`reachable`,
 `last_seen`, `last_error`, `clock_skew_s`), and for the run (`last_tick`, `last_ok`,
 notification bookkeeping). Commands that change the registry never touch state, and
 renewals never touch the registry.
+
+`failed_step` says where the last renewal of a cert stopped. It is always one of these words, never
+text from a node, so it can go where `last_error` should not. Cleared once a renewal works.
+
+| `failed_step` | What failed |
+|---|---|
+| `settings` | The registry, the profile or the service template, before anything was asked of the node |
+| `connect` | Reaching the node: SSH, a changed host key, or a node that refuses this control plane |
+| `trust` | Sending the CA certificates |
+| `request` | The node's key or its certificate request |
+| `sign` | Signing, or the check of the new certificate |
+| `record` | Writing it into the [ledger](ledger.md) |
+| `send` | Putting the certificate on the node |
+| `install`, `validate`, `reload`, `health` | That step of putting it in use |
+| `activate` | Putting it in use, at a step the node did not name |
+| `stopped` | The renewal ended before this cert had a result |
 
 **The cert is the unit of work.** A route is a declaration that *expands into* certs:
 one client cert per outreach member (`outreach_<domain>`, further members get

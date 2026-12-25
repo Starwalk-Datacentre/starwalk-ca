@@ -306,7 +306,7 @@ pub(crate) fn renew(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8,
             m.insert("exit_code".into(), Value::from(1));
             m.insert("error".into(), Value::from(e));
             results.push(Value::Object(m));
-            run::cert_fail(&env, &id, e);
+            run::cert_fail(&env, &id, e, "stopped");
         }
     }
     drop(env);
