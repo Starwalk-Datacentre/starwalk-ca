@@ -74,6 +74,7 @@ later() { echo $(( $(date +%s) + $1 * 86400 )); }
   chmod 444 "$L"
   run "$CA" renew --all
   [ "$status" -ne 0 ]; [[ "$output" == *"the ledger could not record it, so nothing was written"* ]]
+  [ "$(state -r '[.certs[].failed_step] | unique | join(",")')" = record ]
   [ "$(state '[.certs[].serial]')" = "$before" ]
   [ "$(find "$FAKE/nodes" -name '*.crt' | sort | xargs cat | sha256sum)" = "$files" ]
   chmod 640 "$L"
