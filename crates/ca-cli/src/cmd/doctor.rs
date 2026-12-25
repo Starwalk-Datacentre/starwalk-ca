@@ -117,6 +117,7 @@ mod checks {
         node {
             NODE_AGENT = "agent";
             NODE_CLOCK = "clock";
+            NODE_CRL = "crl";
             NODE_EPOCH = "epoch";
             NODE_HOSTKEY = "hostkey";
             NODE_OPTINS = "optins";
@@ -1158,6 +1159,9 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
     let release = crate::bundle::release(&ctx.paths).ok();
     // the roots this CA's trust bundle holds, as a node pins them
     let ca_pins = super::pki::root_pins(ctx);
+    let crl = Config::load(&ctx.paths, &|_| {})
+        .ok()
+        .and_then(|conf| super::crl_sending(ctx, &conf));
     let seen = |n: &str, ok: bool, e: &str, skew: Option<i64>| {
         remote::node_seen(&ctx.paths, &ctx.out, n, ok, e, skew);
     };
@@ -1332,6 +1336,11 @@ fn nodes(ctx: &Ctx, c: &mut Checks) {
                 &format!("ca node upgrade {n}, or put the lines of 'ca trust show --pin' in /etc/ca-agent/root.pin on the node"),
             ),
             None => {}
+        }
+        // the revocation list on the node, once the CA has one
+        if let Some(crl) = &crl {
+            let (level, message, hint) = super::crl_on_node(&n, &hello, crl);
+            c.add_node(&n, checks::NODE_CRL, level, &message, &hint);
         }
         // who controls the files sshd reads to let this CA in: root, once the agent installer sealed them
         if get(&hello, "ssh_files").map(tostring).as_deref() == Some("user") {

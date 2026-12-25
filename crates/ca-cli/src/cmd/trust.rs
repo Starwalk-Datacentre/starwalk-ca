@@ -1,7 +1,8 @@
 //! `ca trust push [--node <n> | --all]` (commands/trust.sh): send the trust
 //! bundle to agent nodes on its own (to roll in a second root before rotating
 //! the first, or to fix a node whose bundle is out of date), and reload each
-//! service that has certs there, so it reads the bundle.
+//! service that has certs there, so it reads the bundle. The revocation list goes
+//! along to a node that lacks the current one, without waiting for its next renewal.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -165,6 +166,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         }
     };
 
+    let list = super::crl_sending(ctx, &conf);
     let opts = remote::options(&ctx.paths);
     let epoch = remote::epoch(&reg.doc);
     let tpl = templates(ctx);
@@ -180,7 +182,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
         };
         let Some(entry) = reg.node(n) else { continue };
         let link = Link::node(n, entry, &opts, &epoch);
-        let ok = push_node(&log, &reg, &tpl, &all_certs, &link, &chain).is_ok();
+        let ok = push_node(&log, &reg, &tpl, &all_certs, &link, &chain, list.as_ref()).is_ok();
         link.close();
         if ok {
             ok_n += 1;
@@ -212,6 +214,7 @@ pub(super) fn push(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, 
 
 /// `_trust_push_node`: stage the bundle, then one trust-only activate per
 /// service that has certs on the node (that is what makes it reload and read it).
+/// An activate uses up what is staged, so the bundle is staged for each service.
 fn push_node(
     log: &Log,
     reg: &Registry,
@@ -219,11 +222,25 @@ fn push_node(
     certs: &[Value],
     link: &Link,
     chain: &[u8],
+    list: Option<&super::CrlSending>,
 ) -> Result<(), i32> {
     let node = &link.name;
     let out = &log.ctx.out;
-    log.retry(|| log.call(link, &["hello"], b""))?;
+    let hello = log.retry(|| log.call(link, &["hello"], b""))?;
     log.retry(|| log.call(link, &["trust"], chain))?;
+    if let Some(list) = list.filter(|l| l.wanted(&remote::hello_json(&hello))) {
+        // the bundle is what was asked for: a node that does not take the list still gets it
+        let r = agent_raw(link, &["crl"], &list.payload);
+        if r.code == 0 {
+            out.say(&format!(
+                "    [staged] the revocation list, number {}",
+                list.number
+            ));
+        } else {
+            let why = r.notes.last().map_or("", |(_, m)| m.as_str());
+            out.warn(&format!("{node}: the revocation list was not taken: {why}"));
+        }
+    }
     let mut services: Vec<String> = certs
         .iter()
         .filter(|c| {
@@ -234,7 +251,10 @@ fn push_node(
         .collect();
     services.sort();
     services.dedup();
-    for svc in services.iter().filter(|s| !s.is_empty()) {
+    for (i, svc) in services.iter().filter(|s| !s.is_empty()).enumerate() {
+        if i > 0 {
+            log.retry(|| log.call(link, &["trust"], chain))?;
+        }
         let template = service_json(reg, tpl, node, svc)
             .ok()
             .and_then(|j| get(&j, "template").map(tostring))

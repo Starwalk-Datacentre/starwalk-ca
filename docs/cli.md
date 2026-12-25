@@ -15,7 +15,7 @@ everything that does not need root.
 | `ca node add\|rm\|ls\|show\|set\|pin\|upgrade` | Enroll and manage servers |
 | `ca service add\|set\|rm\|ls` | Services that use certificates, from a [template](templates.md) |
 | `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
-| `ca crl show` / `ca crl build` | The certificate revocation list the CA makes from the [ledger](ledger.md)'s revocations: its number, dates and revoked serials, and making it now. `ca renew` keeps it current |
+| `ca crl show` / `ca crl build` | The certificate revocation list the CA makes from the [ledger](ledger.md)'s revocations: its number, dates and revoked serials, and making it now. `ca renew` keeps it current and sends it to the nodes it renews on |
 | `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
 | `ca route add\|rm\|ls\|show` | mTLS routes; `ca route member add\|rm` changes their pools |
 | `ca route check [<r>]` | Do the issued certificates carry the names the route's config relies on (the app name for `proxy_ssl_name`, the client name)? Exit 1 if not |

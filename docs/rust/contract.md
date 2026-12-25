@@ -123,7 +123,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 | `Registry` | `registry`, `schema`, `refs` |
 | `State` | `state`, `last_run`, `tick` |
 | `Certs` | `certs`, `expired`, `expiring`, `failing`, `never` |
-| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins`, `<node>.rootpin`, `<node>.sshfiles` |
+| `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.crl`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins`, `<node>.rootpin`, `<node>.sshfiles` |
 | `Scheduling` | `timer`, `service`, `credential`, `cron` |
 | `HA` | `role`, `standby`, `sync`, `heartbeat`, `failover`, `data` |
 | `Host` | `time`, `disk`, `writable` |
@@ -264,9 +264,9 @@ Checked in CI by `tests/rust/budgets.sh`:
   an operator is shown) and the known_hosts afterwards must match.
 - Fuzzing (`fuzz/`, `tests/rust/fuzz.sh`; nightly and cargo-fuzz): every parser of what
   a node is sent: the request line (`agent_request`), the certificate and chain of
-  `stage` against a trust bundle (`agent_stage`), and the bundle of `trust`
-  (`agent_trust`), each seeded with real requests and openssl-made chains of every key
-  type.
+  `stage` against a trust bundle (`agent_stage`), the bundle of `trust`
+  (`agent_trust`) and the revocation list of `crl` (`agent_crl`), each seeded with
+  real requests and openssl-made chains and lists of every key type.
 - Later phases add:
   - the integration lab against both implementations;
   - mixed-version runs (the Rust control plane with Bash agents, mixed HA pairs);

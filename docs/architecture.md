@@ -73,7 +73,8 @@ select ──▶ classify ──▶ plan ──▶ jobs (parallel) ──▶ per
 
 Signing uses the intermediate CA when one is configured (`ca pki use-intermediate`),
 so the root key can live offline (`ca pki root export --remove`). Nodes trust the bundle
-pushed by `ca trust push` (the root by default).
+pushed by `ca trust push` (the root by default). The revocation list goes to the nodes the same
+way: with each renewal, and with `ca trust push`.
 
 ## Layout and privileges
 
