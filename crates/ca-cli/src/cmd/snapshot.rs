@@ -17,7 +17,7 @@ use std::time::Duration;
 use ca_core::json::{self, Map, Value, get, json};
 use ca_core::paths::Paths;
 use ca_core::store::{self, Lock, LockError};
-use ca_core::time::{Utc, now};
+use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, exit, ha};
 use ca_pki::keys::PrivateKey;
 use ca_pki::ledger::{self, Head, Held, Lines, Position};
@@ -52,6 +52,22 @@ struct Pending {
     last: u64,
 }
 
+/// Why a snapshot is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum When {
+    /// somebody asked for it
+    Now,
+    /// the timer looked: it is made if something is different, or the last one gets old
+    Due,
+}
+
+/// A snapshot of the timer is good for this long, in seconds: `next_due` is that much after `made_at`.
+const GOOD_FOR: i64 = 3600;
+
+/// The timer looks every five minutes. It makes the next one before the last one is out of date, also if
+/// it comes a little late itself.
+const AHEAD: i64 = 600;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Reader {
     name: String,
@@ -66,6 +82,9 @@ pub(super) struct Reader {
     chain: u64,
     /// it is a platform of `ca link`, so its files go nowhere else
     link: bool,
+    /// what the last file of the timer showed, as a hash, and until when it is good. None after one that
+    /// somebody asked for
+    timed: Option<(String, String)>,
     pending: Option<Pending>,
 }
 
@@ -101,6 +120,7 @@ impl Reader {
             ledger: None,
             chain: 1,
             link: false,
+            timed: None,
             pending: None,
         })
     }
@@ -110,6 +130,7 @@ impl Reader {
             "name": self.name, "id": self.id, "shows": self.shows.word(), "seq": self.seq, "prev": self.prev,
             "ledger": self.ledger.as_ref().map(|p| json!({"seq": p.head.seq, "sha256": p.head.sha256, "ts": p.ts})),
             "chain": self.chain, "link": self.link,
+            "timed": self.timed.as_ref().map(|(shown, next_due)| json!({"shown": shown, "next_due": next_due})),
             "pending": self.pending.as_ref().map(|p| json!({"dir": p.dir, "first": p.first, "last": p.last})),
         })
     }
@@ -135,6 +156,7 @@ impl Reader {
             },
             chain: number(v, "chain").unwrap_or(1),
             link: get(v, "link").and_then(Value::as_bool).unwrap_or(false),
+            timed: part("timed").and_then(|t| Some((text(t, "shown")?, text(t, "next_due")?))),
             pending: match part("pending") {
                 None => None,
                 Some(p) => Some(Pending {
@@ -283,6 +305,8 @@ struct Snapshot<'a> {
     ca: Map<String, Value>,
     reader: &'a Reader,
     made_at: String,
+    /// until when this one is good, if a timer makes the next
+    next_due: Option<String>,
     heads: Value,
     /// `pki`, `trust`, `doctor` and `lists`: in the first file only
     fixed: Map<String, Value>,
@@ -322,8 +346,7 @@ impl Snapshot<'_> {
         m.insert("seq".into(), seq.into());
         m.insert("prev".into(), prev.into());
         m.insert("made_at".into(), self.made_at.as_str().into());
-        // no timer writes files, so nothing can be said to be late
-        m.insert("next_due".into(), Value::Null);
+        m.insert("next_due".into(), json!(self.next_due));
         m.insert("part".into(), part.into());
         m.insert("parts".into(), parts.into());
         m.insert("heads".into(), self.heads.clone());
@@ -638,22 +661,26 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ),
     };
     let dir = folder(p.get("OUT"), &reader.id)?;
-    let (made, held) = make(ctx, &mut run, reader.clone(), &dir).inspect_err(|_| {
+    let made = make(ctx, &mut run, reader.clone(), &dir, When::Now).inspect_err(|_| {
         if new {
             let _ = std::fs::remove_dir(&dir); // only if it is empty
         }
     })?;
-    say(ctx, &reader, new, &made, &run.print, &held);
+    if let Some((files, held)) = made {
+        say(ctx, &reader, new, &files, &run.print, &held);
+    }
     Ok(exit::OK)
 }
 
 /// A snapshot for a platform of `ca link`, in `dir`. `clear` deletes there what the platform has.
+/// False: the timer has nothing new to tell it.
 pub(super) fn for_link(
     ctx: &mut Ctx,
     id: &str,
     dir: &Path,
     clear: &dyn Fn() -> std::io::Result<()>,
-) -> Result<(), Fail> {
+    when: When,
+) -> Result<bool, Fail> {
     let paths = ctx.paths.clone();
     let mut run = Run::start(&paths)?;
     let find = |b: &Book| b.readers.iter().find(|r| r.id == id && r.link).cloned();
@@ -666,20 +693,52 @@ pub(super) fn for_link(
     finish(ctx, &mut run.book, &run.print, &known.name)?;
     clear().map_err(|e| cannot_write(dir, &e))?;
     let reader = find(&run.book).unwrap_or(known);
-    let (_, held) = make(ctx, &mut run, reader, dir)?;
+    let Some((_, held)) = make(ctx, &mut run, reader, dir, when)? else {
+        return Ok(false);
+    };
     if let Some(why) = &held.problem {
         ctx.out.warn(&untrusted(why));
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Write one snapshot for this reader into its folder, and count it.
+/// A hash of what a snapshot shows, without what is different each time: its number, its date, and how
+/// many days a CA certificate has left.
+fn shown(
+    ca: &Map<String, Value>,
+    heads: &Value,
+    fixed: &Map<String, Value>,
+    split: &[(&'static str, Vec<String>)],
+) -> String {
+    let mut fixed = fixed.clone();
+    if let Some(Value::Object(pki)) = fixed.get_mut("pki") {
+        for k in ["root", "intermediate"] {
+            if let Some(Value::Object(c)) = pki.get_mut(k) {
+                c.shift_remove("days_left");
+            }
+        }
+    }
+    hash(json::compact(&json!([ca, heads, fixed, split])).as_bytes())
+}
+
+/// Is it time for the timer to make the next one?
+fn is_due(last: Option<&(String, String)>, shown: &str, at: i64) -> bool {
+    let Some((was, next_due)) = last else {
+        return true;
+    };
+    let left = parse_iso(next_due).map_or(0, |t| t - at);
+    // more than it can be: the clock was put back
+    was != shown || !(AHEAD..=GOOD_FOR).contains(&left)
+}
+
+/// Write one snapshot for this reader into its folder, and count it. None: it is not due.
 fn make(
     ctx: &mut Ctx,
     run: &mut Run,
     mut reader: Reader,
     dir: &Path,
-) -> Result<(Pending, Held), Fail> {
+    when: When,
+) -> Result<Option<(Pending, Held)>, Fail> {
     let paths = ctx.paths.clone();
     let reg = ca_core::registry::require(&paths)?;
     let conf = ca_core::conf::Config::load(&paths, &|w| ctx.out.warn(w))?;
@@ -694,20 +753,6 @@ fn make(
     {
         reader.chain += 1;
     }
-    let lines = if reader.shows == Shows::All && held.problem.is_none() {
-        let l = held
-            .lines_after(&paths, reader.ledger.as_ref())
-            .map_err(|e| die(exit::FAIL, format!("The ledger: {e}")))?;
-        for f in &l.left_out {
-            ctx.out.warn(&format!(
-                "{} is left out: it does not lead to the ledger this host has now. A failover can do that. What only it holds is not in the export",
-                ledger::archive_dir(&paths).join(f).display()
-            ));
-        }
-        Some(l)
-    } else {
-        None
-    };
     let ca_id = ca_id(&paths, &held)?;
 
     let at = now();
@@ -741,11 +786,37 @@ fn make(
     ca.insert("role".into(), ha::role(&paths).into());
     ca.insert("version".into(), VERSION.into());
     ca.insert("epoch".into(), super::ledger::epoch(&paths).into());
+    let heads = heads(&held, reader.chain);
+    let timed = match when {
+        When::Now => None,
+        When::Due => {
+            let shown = shown(&ca, &heads, &fixed, &split);
+            if !is_due(reader.timed.as_ref(), &shown, at) {
+                return Ok(None);
+            }
+            Some((shown, Utc::from_unix(at + GOOD_FOR).iso()))
+        }
+    };
+    let lines = if reader.shows == Shows::All && held.problem.is_none() {
+        let l = held
+            .lines_after(&paths, reader.ledger.as_ref())
+            .map_err(|e| die(exit::FAIL, format!("The ledger: {e}")))?;
+        for f in &l.left_out {
+            ctx.out.warn(&format!(
+                "{} is left out: it does not lead to the ledger this host has now. A failover can do that. What only it holds is not in the export",
+                ledger::archive_dir(&paths).join(f).display()
+            ));
+        }
+        Some(l)
+    } else {
+        None
+    };
     let snap = Snapshot {
         ca,
         reader: &reader,
         made_at,
-        heads: heads(&held, reader.chain),
+        next_due: timed.as_ref().map(|t| t.1.clone()),
+        heads,
         fixed,
         split,
         lines,
@@ -768,6 +839,7 @@ fn make(
         seq: last,
         prev: last_hash,
         ledger,
+        timed,
         pending: Some(pending.clone()),
         ..reader.clone()
     };
@@ -778,7 +850,7 @@ fn make(
     reveal(&pending).map_err(|e| cannot_write(dir, &e))?;
     counted.pending = None;
     run.keep(&paths, counted)?;
-    Ok((pending, held))
+    Ok(Some((pending, held)))
 }
 
 fn untrusted(why: &str) -> String {
@@ -832,6 +904,34 @@ mod tests {
     use super::super::snapcheck;
     use super::*;
 
+    #[test]
+    fn the_timer_makes_one_after_a_change_or_before_the_last_is_out_of_date() {
+        let at = 1_800_000_000;
+        let due = |shown: &str, left: i64| {
+            let last = ("a".to_owned(), Utc::from_unix(at + left).iso());
+            is_due(Some(&last), shown, at)
+        };
+        assert!(is_due(None, "a", at));
+        assert!(due("b", GOOD_FOR));
+        assert!(!due("a", GOOD_FOR) && !due("a", AHEAD));
+        assert!(due("a", AHEAD - 1) && due("a", -5));
+        // the clock was put back, or the date cannot be read
+        assert!(due("a", GOOD_FOR + 1));
+        assert!(is_due(Some(&("a".into(), "soon".into())), "a", at));
+    }
+
+    #[test]
+    fn one_day_less_is_no_change_and_another_date_is() {
+        let of = |days: i64, end: &str| {
+            let pki = json!({"root": {"days_left": days, "not_after": end},
+                             "intermediate": {"days_left": days, "not_after": end}});
+            let fixed = Map::from_iter([("pki".to_owned(), pki)]);
+            shown(&Map::new(), &Value::Null, &fixed, &[])
+        };
+        assert_eq!(of(90, "x"), of(89, "x"));
+        assert_ne!(of(90, "x"), of(90, "y"));
+    }
+
     /// Write the files of a snapshot, still under their hidden names.
     fn hidden_files(
         name: &str,
@@ -853,6 +953,7 @@ mod tests {
             ca,
             reader: &reader,
             made_at: "2026-12-26T00:00:00Z".into(),
+            next_due: None,
             heads: json!({}),
             fixed,
             split: vec![("certs", certs), ("nodes", vec![]), ("ledger", ledger)],

@@ -8,8 +8,9 @@
 #   cp2    172.30.0.13  a second control plane: the HA scenario at the end enrolls it as the standby
 #   node3  172.30.0.14  Rocky Linux 9      node4  172.30.0.15  Arch Linux
 #
-# Run:  CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
-#       (KEEP_LAB=1 leaves the containers up; the tarball is made with packaging/release-tarball.sh)
+# Run:  CA_LAB_STANDIN=<standin-platform> CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
+#       (KEEP_LAB=1 leaves the containers up; the tarball is made with packaging/release-tarball.sh, and
+#       CONTRIBUTING.md has the command for the stand-in platform)
 
 bats_require_minimum_version 1.5.0
 
@@ -473,6 +474,38 @@ nginx -t -q && nginx -s reload'
   [ "$status" -eq 0 ]; [[ "$output" == *"[staged] the revocation list, number $number"* ]]
   [ "$(cpca doctor --json | jq -r '[.checks[] | select(.id == "node1.crl" or .id == "node2.crl") | .status] | unique | join(" ")')" = ok ]
   [[ "$(on cp 'curl -s --max-time 5 http://172.30.0.11:8080/')" == "app ok"* ]]
+}
+
+@test "link: a platform on another host gets snapshots that are true, from an account that can read nothing of the CA" {
+  [[ -x "${CA_LAB_STANDIN:-}" ]] || { echo "set CA_LAB_STANDIN to the stand-in platform (CONTRIBUTING.md)"; return 1; }
+  local fp live
+  on node1 'mkdir -p /root/platform && cat > /root/standin-platform && chmod +x /root/standin-platform' < "$CA_LAB_STANDIN"
+  dc exec -d node1 bash -c '/root/standin-platform /root/platform --host 172.30.0.11 --port 4433 > /root/platform/log 2>&1'
+  sleep 2
+  run on cp 'ca link add lab --all' < <(on node1 'head -1 /root/platform/log'); echo "$output"
+  [ "$status" -eq 0 ]
+  fp="$(cpca export key --json | jq -r .fingerprint)"; [[ "$output" == *"$fp"* ]]
+  on node1 "grep -qF 'export key $fp' /root/platform/log"
+  run on cp 'ca link run'; echo "$output"
+  [ "$status" -eq 0 ]; [[ "$output" == *"lab: has snapshot"* ]]
+  # a certificate is replaced, and the next one has the serial that is in use
+  run cpca cert revoke outreach_web.lab.test --reason "lab test" --yes; [ "$status" -eq 0 ]
+  on cp 'ca link run'; live="$(serial_via_outreach)"; [ -n "$live" ]
+  on node1 'tar -C /root/platform -cf - .' | on cp 'mkdir -p /root/platform && tar -C /root/platform -xf -'
+  run on cp "ca export verify /root/platform --key $fp"; echo "$output"
+  [ "$status" -eq 0 ]
+  run on cp 'cat $(ls -v /root/platform/[0-9]*.json | tail -1)'
+  [ "$(jq -r '.body.certs[] | select(.id == "outreach_web.lab.test") | .serial' <<< "$output" | tr a-f A-F | sed 's/^0*//')" = "$(sed 's/^0*//' <<< "$live")" ]
+  [ "$(jq -r '.body.nodes[].name' <<< "$output" | sort | head -2 | xargs)" = "node1 node2" ]
+  # the account that has the network
+  [ "$(on cp 'stat -c "%U:%G %a" /var/lib/ca-link/out /var/lib/ca-link/state' | xargs)" = "ca:ca-link 2750 ca-link:ca 2750" ]
+  on cp 'for f in /var/lib/ca/registry.json /var/lib/ca/export/key.pem /var/lib/ca/keys/root_ca_key.enc /etc/ca/ca.conf; do
+           test -f $f || exit 1; ! setpriv --reuid=ca-link --regid=ca-link --clear-groups cat $f 2>/dev/null || exit 1; done'
+  # the platform is away: that stops nothing else, and one snapshot waits
+  on node1 'pkill -x standin-platfor'; on cp 'ca crl build -q; ca link run'
+  [ "$(cpca link status --json | jq -c '.links[0] | [.waiting, .failures]')" = '[1,1]' ]
+  cpca link rm lab --yes
+  [ "$(on cp 'find /var/lib/ca-link/out /var/lib/ca-link/state -name "*.key" -o -name "*.json" | wc -l')" -eq 0 ]
 }
 
 @test "snippet --install: ca's include files carry real mTLS traffic and stay current" {

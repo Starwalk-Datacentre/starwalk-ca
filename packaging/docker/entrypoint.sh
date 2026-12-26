@@ -4,11 +4,12 @@
 #   with arguments:     runs that ca command (`docker run IMAGE status`)
 #   with no arguments:  runs the renewal loop, the container's long-lived job
 #
-# The loop does what ca-renew.timer and ca-ha.timer do on a systemd host
-# (packaging/systemd/), as one loop, since a container has no systemd:
-# `ca renew --due` then `ca ha run`, every CA_TICK_INTERVAL seconds (default
-# 120, ca-ha.timer's own cadence; `ca renew --due` only acts on certificates
-# inside their renewal window, so a pass with nothing to do costs nothing).
+# The loop does what ca-renew.timer, ca-ha.timer and ca-link.timer do on a
+# systemd host (packaging/systemd/), as one loop, since a container has no
+# systemd: `ca renew --due`, `ca ha run`, then `ca link run`, every
+# CA_TICK_INTERVAL seconds (default 120, ca-ha.timer's own cadence; `ca renew
+# --due` only acts on certificates inside their renewal window, and `ca link
+# run` does nothing without a link, so a pass with nothing to do costs nothing).
 #
 # On SIGTERM (docker stop) a pass that is running is allowed to finish, so a
 # renewal is never cut off halfway; the wait between passes ends at once.
@@ -46,6 +47,7 @@ while [ "$stop" = 0 ]; do
     waiting=0
     ca renew --due || true
     ca ha run || true
+    ca link run || true
     date +%s > "$state/last-pass"
   elif [ "$waiting" = 0 ]; then
     waiting=1

@@ -230,6 +230,15 @@ pub enum Problem {
     Answer(u16),
 }
 
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect(why) | Self::Closed(why) => f.write_str(why),
+            Self::Answer(n) => write!(f, "the platform answered {n}"),
+        }
+    }
+}
+
 impl Problem {
     /// The same file would get the same answer, so it is not sent again before a person says so.
     pub fn stops(&self) -> bool {

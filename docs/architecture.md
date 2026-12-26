@@ -11,6 +11,7 @@ The crates are listed in [CONTRIBUTING.md](../CONTRIBUTING.md#how-the-repository
 | `ca` | control plane | The CLI. `ca <noun> <verb>`, one shared flag parser, `--json/--dry-run/--yes` everywhere they make sense. It holds the registry, state, ssh, templates, the renewal engine, notifications, metrics, audit, HA and the TUI |
 | `ca-renew.timer` | control plane | Every 15 minutes: `ca renew --due`, as the `ca` user, in a hardened unit |
 | `ca-ha.timer` | control plane | Every 2 minutes, only when HA is set up: the primary syncs, the standby checks |
+| `ca-link.timer` | control plane | Every 5 minutes, only with a [link to a platform](link.md): a snapshot is made if one is due, and sent |
 | `ca-agent` | each node | The only program the control plane can run there (an ssh forced command). See [agent-protocol.md](agent-protocol.md) |
 | `ca-agent-priv` | each node | The agent's root half: validate/reload a service, change key ownership. The only sudo rule |
 | `step` | control plane | Signs CSRs (`step certificate sign`). The CA's root and intermediate are created by `ca init` |
@@ -112,7 +113,8 @@ not drop; every command it starts goes through the same gate.
 
 `link add`, `link send` and `link rm` start as root too, because only root can start a program as
 another account: `ca-link`, which has the network and nothing of the CA. They do that first and are
-`ca` for the rest. See [linking the CA to a platform](link.md#two-accounts).
+`ca` for the rest. The timer needs no root: `ca-export.service` makes a snapshot as `ca` without a network,
+and `ca-link.service` sends it as `ca-link`. See [linking the CA to a platform](link.md#two-accounts).
 
 The systemd units run as `ca` with `ProtectSystem=strict`, `NoNewPrivileges`, a private
 `/tmp`, and write access only to `/var/lib/ca` and `/run/ca`.

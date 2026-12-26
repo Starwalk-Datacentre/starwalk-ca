@@ -477,7 +477,7 @@ fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// `systemctl daemon-reload` (ignored), then `enable --now <unit>`.
-fn enable_timer(unit: &str) -> bool {
+pub(super) fn enable_timer(unit: &str) -> bool {
     let _ = std::process::Command::new("systemctl")
         .arg("daemon-reload")
         .status();

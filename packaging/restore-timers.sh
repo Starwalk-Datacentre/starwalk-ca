@@ -17,6 +17,10 @@ units="ca-renew.timer"
 if grep -Eq '"role"[[:space:]]*:[[:space:]]*"(primary|standby)"' "$data/ha/role.json" 2>/dev/null; then
   units="$units ca-ha.timer"
 fi
+# and one that is linked to a platform goes on sending
+for l in "${CA_LINK_DIR:-/var/lib/ca-link}"/out/*/link.json; do
+  if [ -f "$l" ]; then units="$units ca-link.timer"; break; fi
+done
 for u in $units; do
   if systemctl enable --now "$u" >/dev/null 2>&1; then
     echo "starwalk-ca: $u enabled, because this host already has a CA"

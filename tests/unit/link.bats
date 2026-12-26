@@ -41,6 +41,9 @@ id_of() { jq -r '.readers[] | select(.link) | .id' "$BOOK"; }
 print() { "$CA" export key --json | jq -r .fingerprint; }
 got() { find "$P" -name '[0-9]*.json' | wc -l | xargs; }
 link() { "$CA" link status --json | jq -c ".links[0] | $1"; }
+due() { jq -r '.readers[] | select(.link) | .timed.next_due' "$BOOK"; }
+# as if the last snapshot of the timer were good for that much longer
+due_in() { jq --arg t "$(date -u -d "+$1" +%FT%TZ)" '.readers[].timed.next_due = $t' "$BOOK" > "$BATS_TEST_TMPDIR/b"; cp "$BATS_TEST_TMPDIR/b" "$BOOK"; }
 state_files() { find "$L/state" -type f ! -name send.lock | wc -l | xargs; }
 
 @test "link: pair, send, and the platform has files that ca export verify accepts" {
@@ -285,4 +288,113 @@ EOF
   [ "$status" -ne 0 ]
   "$CA" link status -q; "$CA" link rm panel -y -q
   [ -z "$(ls "$L/out")" ]
+}
+
+@test "link run: a snapshot when something changed, one in an hour if not, and nothing in between" {
+  add_ok
+  run "$CA" link run
+  [ "$status" -eq 0 ]; [[ "$output" == *"panel: has snapshot 1"* ]]
+  # it says until when it is good, and what somebody sends by hand does not
+  [ "$(jq -r '(.next_due | fromdate) - (.made_at | fromdate)' "$P/1.json")" = 3600 ]
+  for i in 1 2; do run "$CA" link run; [ "$status" -eq 0 ]; [ -z "$output" ]; done
+  [ "$(got)" = 1 ]
+  # --own is not shown the services, so nothing changed for it
+  "$CA" service set nginx --node app-01 --reload "systemctl reload nginx" -q; "$CA" link run; [ "$(got)" = 1 ]
+  "$CA" crl build -q; "$CA" link run; [ "$(got)" = 2 ]
+  # nothing changes for most of an hour, and then one goes out before the last one is out of date
+  due_in "11 min"; "$CA" link run; [ "$(got)" = 2 ]
+  due_in "9 min"; "$CA" link run; [ "$(got)" = 3 ]
+  # nor does a clock that was put back stop it
+  due_in "3 hours"; "$CA" link run; [ "$(got)" = 4 ]
+  "$CA" link send -q; [ "$(jq .next_due "$P/5.json")" = null ]
+  "$CA" link run; [ "$(got)" = 6 ]; [ "$(jq -r .next_due "$P/6.json")" = "$(due)" ]
+  "$CA" export verify "$P" --key "$(print)" -q
+  # every five minutes is too often for the audit log
+  run ! grep -F '"link run"' "$CA_HOME/audit.jsonl"
+}
+
+@test "link run: with --all a route and a renewal are changes, and what was missed comes with the next" {
+  platform; add panel --all -q; "$CA" link run -q; "$CA" link run -q; [ "$(got)" = 1 ]
+  "$CA" route rm web -y -q; "$CA" link run -q; [ "$(got)" = 2 ]; [ "$(jq -c .body.routes "$P/2.json")" = "[]" ]
+  gone
+  "$CA" cert add solo --node app-01 --service nginx --type server --san solo.test -q; "$CA" link run
+  "$CA" renew --all -q; "$CA" link run
+  [ "$(link '[.sent, .waiting, .failures]')" = '[2,1,2]' ]
+  platform; "$CA" link run; [ "$(got)" = 4 ]
+  "$CA" export verify "$P" --key "$(print)" -q
+  [ "$(jq -r '.body.certs[].serial' "$P/4.json")" != null ]; [ "$(jq '.body.ledger | length' "$P/4.json")" -ge 1 ]
+}
+
+@test "link run: goes on after a no that can change, and waits for a person after one that cannot" {
+  add_ok
+  for a in 409 403 503 429 close; do echo $a > "$P/answer"; "$CA" link run; done
+  [ "$(link '[.sent, .waiting, .failures]')" = '[null,1,5]' ]
+  echo 422 > "$P/answer"; "$CA" link run
+  echo 204 > "$P/answer"; run "$CA" link run
+  [ "$status" -eq 0 ]; [ -z "$output" ]; [ "$(got)" = 0 ]
+  "$CA" link send -q; [ "$(link '[.sent, .waiting, .problem]')" = '[2,0,null]' ]
+}
+
+@test "link run: nothing to do without a link, on a standby or a fenced host, and is told of what it cannot do" {
+  run "$CA" link run
+  [ "$status" -eq 0 ]; [ -z "$output" ]; [ ! -e "$L" ]; [ ! -e "$CA_HOME/export" ]
+  add_ok; mkdir -p "$CA_HOME/ha"
+  for r in fenced standby; do
+    echo "{\"role\":\"$r\"}" > "$CA_HOME/ha/role.json"
+    run "$CA" link run
+    [ "$status" -eq 0 ]; [ -z "$output" ]
+  done
+  [ "$(got)" = 0 ]; echo '{"role":"primary"}' > "$CA_HOME/ha/role.json"
+  mv "$CA_HOME/export" "$BATS_TEST_TMPDIR/export-before"
+  run "$CA" link run
+  [ "$status" -eq 1 ]; [[ "$output" == *"another export key"* ]]
+}
+
+@test "link run: ca-link alone sends what waits, to each platform, and names what this host cannot do" {
+  sender="$(dirname "$(readlink -f "$CA")")/ca-link"
+  add_ok; gone; "$CA" link run
+  run "$sender" run "$L"
+  [ "$status" -eq 0 ]; [[ "$output" == "panel: "*"could not connect"* ]]
+  platform
+  run "$sender" run "$L"
+  [ "$status" -eq 0 ]; [ "$output" = "panel: has snapshot 1" ]
+  run "$sender" run "$L"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  # a link that cannot be read does not keep the next one from getting its file
+  "$CA" crl build -q; gone; "$CA" link run -q; platform
+  z=00000000000000000000000000000000; mkdir "$L/out/$z"; echo '{' > "$L/out/$z/link.json"
+  run "$sender" run "$L"
+  [ "$status" -eq 1 ]; [[ "$output" == *"panel: has snapshot 2"* ]]; [[ "$output" == *"$z"*"damaged"* ]]
+  mv "$L/out/$z" "$BATS_TEST_TMPDIR/"
+  # a no that does not go away: the same file is not sent again
+  "$CA" crl build -q; echo 422 > "$P/answer"; "$CA" link run
+  echo 204 > "$P/answer"; run "$sender" run "$L"
+  [ "$status" -eq 0 ]; [ -z "$output" ]; [ "$(got)" = 2 ]
+  i="$(id_of)"; echo '{' > "$L/state/$i.json"
+  run "$sender" run "$L"
+  [ "$status" -eq 1 ]; [[ "$output" == *"$i.json is damaged"* ]]
+}
+
+@test "link: ca doctor says nothing without a link, and warns when a platform has had nothing for two hours" {
+  links() { "$CA" doctor --offline --json | jq -c '[.checks[] | select(.section == "Links") | [.id, .status]]'; }
+  [ "$(links)" = "[]" ]
+  add_ok; "$CA" link run; i="$(id_of)"
+  [ "$(links | jq -c '.[] | select(.[0] == "sending")')" = '["sending","ok"]' ]
+  gone; "$CA" link send -q || true
+  [ "$(links | jq -c '.[] | select(.[0] == "sending")')" = '["sending","ok"]' ]
+  since() { jq --arg t "$(date -u -d "-$1" +%FT%TZ)" '.at = $t' "$L/state/$i.json" > "$BATS_TEST_TMPDIR/s"; cp "$BATS_TEST_TMPDIR/s" "$L/state/$i.json"; }
+  since "119 min"; [ "$(links | jq -c '.[] | select(.[0] == "sending")')" = '["sending","ok"]' ]
+  since "121 min"
+  run "$CA" doctor --offline
+  [[ "$output" == *"panel has had nothing since"*"could not connect"* ]]
+  [ "$(links | jq -c '.[] | select(.[0] == "sending")')" = '["sending","warn"]' ]
+  # at once if it does not go away by itself, and a timer that is not running shows too
+  platform; echo 403 > "$P/answer"; since "1 min"; "$CA" link send -q || true
+  run "$CA" doctor --offline
+  [[ "$output" == *"has stopped taking snapshots"*"ca link rm panel"* ]]
+  echo 422 > "$P/answer"; "$CA" link send -q || true; since "1 min"
+  [ "$(links | jq -c '.[] | select(.[0] == "sending")')" = '["sending","warn"]' ]
+  echo 204 > "$P/answer"; "$CA" link send -q; since "3 hours"
+  run "$CA" doctor --offline
+  [[ "$output" == *"panel has had nothing since"*"ca link send panel says why"* ]]
 }

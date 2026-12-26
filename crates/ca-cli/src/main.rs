@@ -149,8 +149,9 @@ fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
         "node" | "service" | "cert" | "route" | "trust" | "crl" | "pki" | "profile" | "ledger"
         | "export" | "link" => {
             if verb.is_empty()
-                // the link of this host, which it may give up at any time
-                || (cmd == "link" && matches!(verb, "rm" | "remove" | "delete"))
+                // the link of this host, which it may give up at any time. What the timer starts looks
+                // at the role itself, and does nothing
+                || (cmd == "link" && matches!(verb, "rm" | "remove" | "delete" | "run"))
                 || (READ_VERBS.contains(&verb) && !args.iter().any(|a| a == "--install"))
             {
                 return None;

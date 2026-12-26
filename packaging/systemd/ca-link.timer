@@ -1,0 +1,13 @@
+[Unit]
+Description=StarWalk CA: send the platforms what is new, every 5 minutes
+Documentation=https://github.com/Starwalk-Datacentre/starwalk-ca
+
+[Timer]
+# Turned on by `ca link add` and off by the last `ca link rm`. A snapshot is made when something has
+# changed, and at least once an hour.
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

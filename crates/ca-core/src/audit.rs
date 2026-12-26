@@ -43,6 +43,10 @@ pub fn wanted(args: &[String]) -> bool {
     if cmd == "ha" && !matches!(v1, "standby" | "adopt" | "promote") {
         return false;
     }
+    // every five minutes, and it changes nothing of the CA
+    if cmd == "link" && v1 == "run" {
+        return false;
+    }
     if matches!(
         cmd,
         "node"

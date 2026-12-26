@@ -55,11 +55,12 @@ done
 pass "release directory matches the tarball, no 1.2.x code"
 
 ca version | grep -qx "ca v$version" || fail "ca version is not v$version: $(ca version)"
-"$rel/ca-link" version | grep -qx "ca-link v$version" || fail "ca-link is not v$version"
+ca-link version | grep -qx "ca-link v$version" || fail "ca-link is not v$version"
 pass "ca version, and ca-link has the same"
 id ca-link >/dev/null || fail "no 'ca-link' user"
 # until a platform is paired there is nothing of the link but the program and the account
 [[ ! -e /var/lib/ca-link ]] || fail "/var/lib/ca-link is there without a pairing"
+for u in ca-export.service ca-link.service ca-link.timer; do [[ -f /etc/systemd/system/$u ]] || fail "$u is not installed"; done
 pass "the accounts"
 
 echo "correct horse battery staple" > "$work/pass"
@@ -105,7 +106,8 @@ pass "ca upgrade --rollback goes back"
 
 # uninstall --purge leaves nothing of the CA behind: not even the audit entry for the uninstall
 ca uninstall --purge --yes > "$work/uninstall" 2>&1 || { cat "$work/uninstall"; fail "ca uninstall --purge"; }
-for gone in /opt/starwalk-ca /etc/ca /var/lib/ca /usr/bin/ca /etc/systemd/system/ca-renew.service.d; do
+for gone in /opt/starwalk-ca /etc/ca /var/lib/ca /usr/bin/ca /usr/bin/ca-link /etc/systemd/system/ca-renew.service.d \
+  /etc/systemd/system/ca-export.service /etc/systemd/system/ca-link.service /etc/systemd/system/ca-link.timer; do
   [[ -e "$gone" ]] && fail "$gone is still there after uninstall --purge"
 done
 for u in ca ca-link; do
