@@ -5,6 +5,7 @@ mod backup;
 mod certw;
 mod crl;
 mod doctor;
+mod export;
 mod ha;
 mod init;
 mod inventory;
@@ -18,6 +19,8 @@ mod pki;
 mod profilew;
 mod routew;
 mod service;
+mod snapcheck;
+mod snapshot;
 mod status;
 mod templates;
 mod trust;
@@ -109,6 +112,9 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "node upgrade" => nodeops::upgrade(ctx, spec, p),
         "notify show" => notify::show(ctx),
         "notify test" => notify::test(ctx, p),
+        "export key" => export::key(ctx),
+        "export snapshot" => snapshot::snapshot(ctx, p),
+        "export verify" => snapcheck::verify(ctx, p),
         "crl show" => crl::show(ctx, p),
         "crl build" => crl::build(ctx, p),
         "renew" => crate::renew::renew(ctx, spec, p),

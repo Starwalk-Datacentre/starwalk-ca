@@ -37,6 +37,15 @@ CONF
   [ "$(cat "$CA_HOME/config/nodes.json")" = "$before" ]
 }
 
+@test "the export key of this host is not in a backup" {
+  "$CA" export key -q; [ -s "$CA_HOME/export/key.pem" ]
+  "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
+  mv "$CA_HOME" "$BATS_TEST_TMPDIR/before"; mkdir -p "$CA_HOME"
+  run "$CA" restore --input "$ARCHIVE" --passphrase-file "$BPASSF" --yes
+  echo "$output"; [ "$status" -eq 0 ]; [ -s "$CA_HOME/config/nodes.json" ]
+  [ ! -e "$CA_HOME/export" ]
+}
+
 @test "wrong backup passphrase is refused" {
   "$CA" backup --output "$ARCHIVE" --passphrase-file "$BPASSF"
   printf 'nope nope nope nope\n' > "$BATS_TEST_TMPDIR/wrong"
