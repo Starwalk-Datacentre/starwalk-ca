@@ -14,7 +14,7 @@ use crate::store::{self, Lock};
 
 const READ_VERBS: &[&str] = &[
     "ls", "show", "list", "status", "doctor", "audit", "metrics", "snippet", "inspect", "check",
-    "help", "version",
+    "verify", "help", "version",
 ];
 
 /// `audit_wanted`: does this command line change anything?
@@ -55,6 +55,7 @@ pub fn wanted(args: &[String]) -> bool {
             | "profile"
             | "ledger"
             | "crl"
+            | "export"
     ) {
         if v1.is_empty() {
             return false;
@@ -225,6 +226,7 @@ pub fn log(paths: &Paths, out: &Out, rc: u8, args: &[String], detail: Option<Val
             | "profile"
             | "ledger"
             | "crl"
+            | "export"
     ) {
         verb = format!("{cmd} {}", rest.first().map_or("", String::as_str));
         rest = rest.get(1..).unwrap_or(&[]);

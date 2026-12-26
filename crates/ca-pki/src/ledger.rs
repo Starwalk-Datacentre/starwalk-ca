@@ -326,6 +326,283 @@ pub fn problem_now(paths: &Paths) -> Option<String> {
     problem(&read(&ledger_path(paths)), &read_head(paths))
 }
 
+// ── For an export ───────────────────────────────────────────────────────────
+
+/// Up to where a reader of exports has the ledger: the last line it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub head: Head,
+    /// when that line was written: what is newer than it, when no file holds it any more
+    pub ts: String,
+}
+
+/// The first and the last line of a ledger file.
+#[derive(Debug, Clone)]
+struct Edges {
+    first: Line,
+    last: Line,
+}
+
+impl Edges {
+    fn ts(&self) -> &str {
+        str_of(&self.first.rec, "ts").unwrap_or_default()
+    }
+
+    /// Does `next` go on where this file ends? Not when they share numbers, and not when `next`
+    /// names another line as the one before it: then the two were written by different hosts.
+    fn leads_to(&self, next: &Line) -> bool {
+        match (self.last.seq + 1).cmp(&next.seq) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => str_of(&next.rec, "prev") == Some(&*self.last.hash),
+            std::cmp::Ordering::Greater => false,
+        }
+    }
+}
+
+/// A file of the archive, with its ends.
+type Segment = (PathBuf, Edges);
+
+/// The ledger as an export reads it, taken while nothing writes to it.
+#[derive(Debug)]
+pub struct Held {
+    /// why it is not to be trusted; then it has no head and no lines
+    pub problem: Option<String>,
+    /// the last line. None: there is no ledger yet, or a problem
+    pub head: Option<Head>,
+    ca_id: Option<String>,
+    active: Vec<u8>,
+    chain: Chain,
+}
+
+/// The lines of the ledger that a reader does not have yet, oldest first.
+#[derive(Debug, Default)]
+pub struct Lines {
+    /// archived files, and how many bytes at the start of each the reader has
+    archived: Vec<(PathBuf, usize)>,
+    active: Vec<u8>,
+    /// archived files that are not in it, by name: they do not fit the line of the others
+    pub left_out: Vec<String>,
+}
+
+/// Read the active file and its head under the lock, so that neither is ahead of the other.
+pub fn held(paths: &Paths) -> Result<Held, String> {
+    let _lock = take_lock(paths)?;
+    let bytes = match std::fs::read(ledger_path(paths)) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", ledger_path(paths).display())),
+    };
+    let chain = bytes.as_deref().map(read_bytes).transpose();
+    let problem = problem(&chain, &read_head(paths));
+    let mut active = bytes.unwrap_or_default();
+    let chain = chain.ok().flatten().unwrap_or_default();
+    active.truncate(chain.good_len);
+    let ca_id = read_ca_id(paths).or_else(|| {
+        chain
+            .lines
+            .first()
+            .and_then(|l| str_of(&l.rec, "ca"))
+            .map(str::to_owned)
+    });
+    Ok(Held {
+        head: chain.head().filter(|_| problem.is_none()),
+        problem,
+        ca_id,
+        active,
+        chain,
+    })
+}
+
+/// The first and the last line of a file of the archive, without reading the rest of it.
+fn edges(path: &Path) -> Option<Edges> {
+    use std::io::{BufRead as _, Read as _, Seek as _, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut first = Vec::new();
+    std::io::BufReader::new(&f)
+        .read_until(b'\n', &mut first)
+        .ok()?;
+    let first = check_line(1, first.strip_suffix(b"\n")?, None, true).ok()?;
+    let mut back = 8192u64;
+    loop {
+        let from = len.saturating_sub(back);
+        f.seek(SeekFrom::Start(from)).ok()?;
+        let mut tail = Vec::new();
+        f.read_to_end(&mut tail).ok()?;
+        let tail = tail.strip_suffix(b"\n")?;
+        let start = tail.iter().rposition(|b| *b == b'\n').map(|i| i + 1);
+        match start.or((from == 0).then_some(0)) {
+            Some(at) => {
+                let last = check_line(1, tail.get(at..)?, None, from == 0 && at == 0).ok()?;
+                return Some(Edges { first, last });
+            }
+            None => back = back.saturating_mul(8),
+        }
+    }
+}
+
+/// How many bytes of a ledger file come up to and including the line `at`. None: it is not there.
+fn bytes_to(bytes: &[u8], at: &Head) -> Option<usize> {
+    let mut end = 0usize;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        end += line.len();
+        if line
+            .strip_suffix(b"\n")
+            .is_some_and(|l| hash(l) == at.sha256)
+        {
+            return Some(end);
+        }
+    }
+    None
+}
+
+impl Held {
+    /// The id of this CA, if it has one.
+    pub fn ca_id(&self) -> Option<&str> {
+        self.ca_id.as_deref()
+    }
+
+    /// Where a reader stands that was given every line.
+    pub fn position(&self) -> Option<Position> {
+        let last = self.chain.last().filter(|_| self.problem.is_none())?;
+        Some(Position {
+            head: Head {
+                seq: last.seq,
+                sha256: last.hash.clone(),
+            },
+            ts: str_of(&last.rec, "ts").unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// The lines after `from`, or with `None` every line this host holds: the archived files, then
+    /// the active one. A ledger with a problem gives none.
+    pub fn lines_after(&self, paths: &Paths, from: Option<&Position>) -> Result<Lines, String> {
+        let Some(first) = self.chain.lines.first().filter(|_| self.problem.is_none()) else {
+            return Ok(Lines::default());
+        };
+        // most of the time: the reader has a line of the active file
+        if let Some(p) = from
+            && self
+                .chain
+                .at(p.head.seq)
+                .is_some_and(|l| l.hash == p.head.sha256)
+        {
+            let had = bytes_to(&self.active, &p.head).unwrap_or(0);
+            return Ok(Lines {
+                active: self.active.get(had..).unwrap_or_default().to_vec(),
+                ..Lines::default()
+            });
+        }
+        let (files, left_out) = history(paths, first)?;
+        let mut lines = Lines {
+            active: self.active.clone(),
+            left_out,
+            ..Lines::default()
+        };
+        let Some(p) = from else {
+            lines.archived = files.into_iter().map(|(f, _)| (f, 0)).collect();
+            return Ok(lines);
+        };
+        // the line is in an archived file: go on after it
+        for (i, (f, e)) in files.iter().enumerate().rev() {
+            if (e.first.seq..=e.last.seq).contains(&p.head.seq) {
+                let bytes =
+                    std::fs::read(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
+                if let Some(had) = bytes_to(&bytes, &p.head) {
+                    let rest = files.iter().skip(i + 1).map(|(f, _)| (f.clone(), 0));
+                    lines.archived = std::iter::once((f.clone(), had)).chain(rest).collect();
+                    return Ok(lines);
+                }
+            }
+        }
+        // no file holds it any more (a loss that was accepted, an archive that was tidied): what was
+        // begun after it
+        lines.archived = files
+            .into_iter()
+            .filter(|(_, e)| {
+                e.ts() > p.ts.as_str()
+                    // in the same second: only the line that starts a chain after a loss
+                    || (e.ts() == p.ts && str_of(&e.first.rec, "event") == Some("restored"))
+            })
+            .map(|(f, _)| (f, 0))
+            .collect();
+        Ok(lines)
+    }
+}
+
+/// The archived files whose lines lead to `active`, the first line of the active file, oldest first;
+/// and the names of those that do not. After a failover and back, two hosts have written the same
+/// numbers. The later file has what counted, so an earlier one that does not lead to it is left out as
+/// a whole: a part of it would look like a chain that was changed.
+fn history(paths: &Paths, active: &Line) -> Result<(Vec<Segment>, Vec<String>), String> {
+    let dir = archive_dir(paths);
+    let mut found: Vec<Segment> = Vec::new();
+    let mut left_out = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((found, left_out)),
+        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("segment-") {
+            match edges(&e.path()) {
+                Some(ends) => found.push((e.path(), ends)),
+                None => left_out.push(name),
+            }
+        }
+    }
+    // two files that were begun in the same second: the one written to last is the later one
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    found.sort_by_cached_key(|(p, e)| (e.ts().to_owned(), written(p), e.first.seq));
+    let mut kept: Vec<Segment> = Vec::new();
+    // drop from the end what does not lead to `next`; a line numbered 1 starts a new chain, and what
+    // came before it stays
+    let mut make_way = |kept: &mut Vec<Segment>, next: &Line| {
+        while next.seq > 1
+            && let Some((f, e)) = kept.pop_if(|(_, e)| !e.leads_to(next))
+        {
+            left_out.extend(f.file_name().map(|n| n.to_string_lossy().into_owned()));
+            // that was the start of this chain: what is before it is another one
+            if e.first.seq == 1 {
+                break;
+            }
+        }
+    };
+    for (f, e) in found {
+        make_way(&mut kept, &e.first);
+        kept.push((f, e));
+    }
+    make_way(&mut kept, active);
+    left_out.sort();
+    Ok((kept, left_out))
+}
+
+impl Lines {
+    /// Hand each line to `f`, without its newline. One file is in memory at a time.
+    pub fn each(&self, f: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+        let mut all = |bytes: &[u8], name: &str| {
+            for line in bytes.split_inclusive(|b| *b == b'\n') {
+                let text = line
+                    .strip_suffix(b"\n")
+                    .and_then(|l| std::str::from_utf8(l).ok())
+                    .ok_or_else(|| format!("{name} has a line that is not text"))?;
+                f(text)?;
+            }
+            Ok::<(), String>(())
+        };
+        for (path, had) in &self.archived {
+            let bytes =
+                std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            all(
+                bytes.get(*had..).unwrap_or_default(),
+                &path.display().to_string(),
+            )?;
+        }
+        all(&self.active, "the ledger")
+    }
+}
+
 // ── The CA id ───────────────────────────────────────────────────────────────
 
 /// The id of this CA, if it has one.
@@ -335,7 +612,8 @@ pub fn read_ca_id(paths: &Paths) -> Option<String> {
     is_hex(t, 32).then(|| t.to_owned())
 }
 
-fn make_ca_id(paths: &Paths) -> Result<String, String> {
+/// The id of this CA, made now if it has none.
+pub fn make_ca_id(paths: &Paths) -> Result<String, String> {
     if let Some(id) = read_ca_id(paths) {
         return Ok(id);
     }
@@ -2259,5 +2537,136 @@ mod tests {
             assert_eq!(std::fs::read_dir(&dir).expect("archive").count(), 1);
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// Every line a reader that stands at `from` is given, as (number, event).
+    fn given(p: &Paths, from: Option<&Position>) -> (Vec<(u64, String)>, Vec<String>) {
+        let lines = held(p).expect("held").lines_after(p, from).expect("lines");
+        let mut got = Vec::new();
+        lines
+            .each(&mut |t| {
+                let v = parse(t).expect("json");
+                got.push((
+                    u64_of(&v, "seq").expect("seq"),
+                    str_of(&v, "event").expect("event").to_owned(),
+                ));
+                Ok(())
+            })
+            .expect("each");
+        (got, lines.left_out)
+    }
+
+    fn numbers(got: &[(u64, String)]) -> Vec<u64> {
+        got.iter().map(|(n, _)| *n).collect()
+    }
+
+    const LONG_GONE: &str = "2001-01-01T00:00:00Z";
+    const IN_2030: i64 = 1_900_000_000;
+
+    /// Sign `n` certificates that have expired by 2030.
+    fn sign(p: &Paths, tag: &str, n: usize) {
+        let out = Out::default();
+        let mut w = open(p, &out, &Known::default()).expect("open");
+        for i in 0..n {
+            w.append("issued", issued(tag, &format!("{tag}{i:02}"), LONG_GONE))
+                .expect("append");
+        }
+    }
+
+    fn archive(p: &Paths) -> String {
+        let done = compact(p, 1, IN_2030, None, 0)
+            .expect("ok")
+            .expect("compacted");
+        done.segment
+    }
+
+    #[test]
+    fn a_reader_is_given_every_line_once_across_the_archive() {
+        let (d, p) = home("given");
+        let none = held(&p).expect("held");
+        assert!(none.problem.is_none() && none.head.is_none() && none.position().is_none());
+        assert!(given(&p, None).0.is_empty());
+        sign(&p, "A", 3);
+        let early = held(&p).expect("held").position().expect("a position");
+        archive(&p); // 1 to 3, then the checkpoint 4
+        sign(&p, "B", 2); // 5, 6
+        archive(&p); // 4 to 6, then 7
+        sign(&p, "C", 1); // 8
+        let (all, left_out) = given(&p, None);
+        assert_eq!(numbers(&all), (1..=8).collect::<Vec<_>>());
+        assert!(left_out.is_empty());
+        // one that stands in an archived file goes on from there
+        assert_eq!(
+            numbers(&given(&p, Some(&early)).0),
+            (4..=8).collect::<Vec<_>>()
+        );
+        let now = held(&p).expect("held");
+        let here = now.position().expect("a position");
+        assert_eq!(Some(&here.head), now.head.as_ref());
+        assert!(given(&p, Some(&here)).0.is_empty());
+        sign(&p, "D", 1);
+        assert_eq!(numbers(&given(&p, Some(&here)).0), [9]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_ledger_that_is_not_trusted_gives_nothing_and_goes_on_at_restored() {
+        let (d, p) = home("given-loss");
+        let out = Out::default();
+        sign(&p, "A", 2);
+        archive(&p); // 1, 2, then 3
+        sign(&p, "B", 2); // 4, 5
+        let had = held(&p).expect("held").position().expect("a position");
+        sign(&p, "C", 1); // 6: never sent, and lost with the file
+        std::fs::write(ledger_path(&p), b"garbage\n").expect("damage");
+        let bad = held(&p).expect("held");
+        assert!(bad.problem.is_some() && bad.head.is_none() && bad.position().is_none());
+        assert!(given(&p, Some(&had)).0.is_empty());
+        std::thread::sleep(Duration::from_millis(1100)); // the new chain begins in a later second
+        accept_loss(&p, &out, 1, &Known::default(), false).expect("accepted");
+        sign(&p, "D", 1);
+        archive(&p); // and the start of the new chain is in the archive by now
+        let (next, left_out) = given(&p, Some(&had));
+        assert_eq!(next.first(), Some(&(1, "restored".to_owned())));
+        assert_eq!(numbers(&next), [1, 2, 3]);
+        assert!(left_out.is_empty());
+        // a new reader gets the older chain too
+        assert_eq!(numbers(&given(&p, None).0), [1, 2, 1, 2, 3]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn after_a_failover_and_back_an_archived_file_of_the_other_line_is_left_out_whole() {
+        let (da, a) = home("given-a");
+        let (db, b) = home("given-b");
+        // both have lines 1 to 3; then each writes a fourth of its own
+        sign(&a, "A", 3);
+        std::fs::create_dir_all(ledger_path(&b).parent().expect("dir")).expect("dir");
+        std::fs::copy(ledger_path(&a), ledger_path(&b)).expect("sync");
+        sign(&a, "OLD", 1);
+        let of_a = archive(&a); // A: 1 to 4
+        sign(&b, "NEW", 1);
+        archive(&b); // B: 1 to 4 as well, with another fourth line
+        let take_back = || {
+            std::fs::copy(ledger_path(&b), ledger_path(&a)).expect("sync");
+            set_head_from_ledger(&a).expect("head");
+        };
+        take_back();
+        // the next number, and another line before it: not one line of that file is given
+        let (got, left_out) = given(&a, None);
+        assert_eq!(numbers(&got), [5]);
+        assert_eq!(left_out, [of_a]);
+        // B goes on and archives more: what A has is an older part of the past, and is given
+        sign(&b, "NEXT", 2);
+        archive(&b); // 5 to 7, then 8
+        take_back();
+        let (got, left_out) = given(&a, None);
+        assert_eq!(numbers(&got), [1, 2, 3, 4, 8]);
+        assert!(left_out.is_empty());
+        // a file that cannot be read is named as well
+        std::fs::write(archive_dir(&a).join("segment-x.jsonl"), b"junk\n").expect("junk");
+        assert_eq!(given(&a, None).1, ["segment-x.jsonl"]);
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
     }
 }

@@ -15,7 +15,7 @@ use crate::Ctx;
 use crate::spec::{CommandSpec, Parsed};
 
 /// The certificates of a PEM text.
-fn certs_in(text: &str) -> Vec<Cert> {
+pub(super) fn certs_in(text: &str) -> Vec<Cert> {
     ca_pki::x509::pem_blocks(text)
         .into_iter()
         .filter_map(Cert::from_der)

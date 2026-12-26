@@ -28,6 +28,7 @@ fn noun_desc(noun: &str) -> &str {
         "notify" => "Webhook and mail notifications",
         "ha" => "Control plane high availability",
         "ledger" => "The record of every signature and revocation",
+        "export" => "Signed exports for a reader outside the CA",
         other => other,
     }
 }

@@ -224,9 +224,12 @@ fn days_left(file: &str) -> Option<i64> {
     Some((cert.not_after() - now()) / 86400)
 }
 
-/// `cmd_doctor`
-pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
-    let offline = flag(p, "OFFLINE");
+/// The checks of `ca doctor --offline`, for an export. They contact no node.
+pub(super) fn offline(ctx: &Ctx) -> Vec<Value> {
+    checked(ctx, true).values().to_vec()
+}
+
+fn checked(ctx: &Ctx, offline: bool) -> Checks {
     let mut c = Checks::default();
     tools(&mut c);
     let conf = config(ctx, &mut c);
@@ -258,7 +261,12 @@ pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     if config_ok {
         notifications(ctx, &conf, &mut c);
     }
+    c
+}
 
+/// `cmd_doctor`
+pub(super) fn doctor(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
+    let c = checked(ctx, flag(p, "OFFLINE"));
     let count = |s: &str| {
         c.values()
             .iter()

@@ -15,6 +15,9 @@ everything that does not need root.
 | `ca node add\|rm\|ls\|show\|set\|pin\|upgrade` | Enroll and manage servers |
 | `ca service add\|set\|rm\|ls` | Services that use certificates, from a [template](templates.md) |
 | `ca cert add\|rm\|ls\|show\|enable\|disable` | Certificates for a service |
+| `ca export snapshot <reader> --out <dir>` | Write the state of this CA as a signed file for one reader: [exports](exports.md). `--all` shows the reader every certificate, node and route and the ledger; `--restart` starts the reader over with a new id |
+| `ca export verify <file or folder> --key <key>` | Check such files: the signature, and in a folder that none is missing or changed. Works on any machine, without a CA |
+| `ca export key` | The public key this host signs exports with, to hand to whoever reads them. Made the first time; not in a backup and not on a standby, so a CA that was restored or promoted has a new one |
 | `ca crl show` / `ca crl build` | The certificate revocation list the CA makes from the [ledger](ledger.md)'s revocations: its number, dates and revoked serials, and making it now. `ca renew` keeps it current and sends it to the nodes it renews on. With an intermediate and the root key offline, `ca crl build --root-key <file>` makes the root's own list once a year |
 | `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
 | `ca route add\|rm\|ls\|show` | mTLS routes; `ca route member add\|rm` changes their pools |
@@ -130,6 +133,7 @@ Stable, for scripts:
 | `/var/lib/ca/pki/certs/root_ca.crt` | The root certificate: public, give it to anything that must trust your CA |
 | `/var/lib/ca/audit.jsonl` | The audit log |
 | `/var/lib/ca/pki/ledger.jsonl` | The [ledger](ledger.md): every signature and revocation |
+| `/var/lib/ca/export/` | The key this host signs [exports](exports.md) with, and how far each reader has come. Not in a backup, not on a standby |
 | `/opt/starwalk-ca/` | The software (`get.sh` and `install.sh`), one directory per release |
 | `/usr/lib/starwalk-ca/` | The software (packages) |
 

@@ -1379,7 +1379,7 @@ fn serve_one(ctx: &mut Ctx, req: &str) -> u8 {
 }
 
 /// `hostname 2>/dev/null || echo unknown`
-fn hostname() -> String {
+pub(super) fn hostname() -> String {
     let n = rustix::system::uname()
         .nodename()
         .to_string_lossy()
@@ -1750,6 +1750,9 @@ pub(super) fn adopt(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         now_dt.ymd_compact(),
         now_dt.iso().get(11..19).unwrap_or("").replace(':', "")
     );
+    // a standby signs no exports, and the copy below must not keep the key either. Should this host be
+    // promoted again, readers get a new key and start over
+    super::export::forget(&ctx.paths);
     if initialised {
         let data_aside = PathBuf::from(format!("{}.pre-adopt-{ts}", ctx.paths.data_dir.display()));
         let config_aside =
