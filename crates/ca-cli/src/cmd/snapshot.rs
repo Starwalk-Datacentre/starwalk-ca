@@ -60,7 +60,10 @@ struct Reader {
     /// the number and the hash of the last file
     seq: u64,
     prev: String,
+    /// the last line it was told of, whether it is shown the lines or not
     ledger: Option<Position>,
+    /// which ledger that line is in: one more each time a line it was told of is gone
+    chain: u64,
     pending: Option<Pending>,
 }
 
@@ -94,6 +97,7 @@ impl Reader {
             seq: 0,
             prev: ZERO.to_owned(),
             ledger: None,
+            chain: 1,
             pending: None,
         })
     }
@@ -102,6 +106,7 @@ impl Reader {
         json!({
             "name": self.name, "id": self.id, "shows": self.shows.word(), "seq": self.seq, "prev": self.prev,
             "ledger": self.ledger.as_ref().map(|p| json!({"seq": p.head.seq, "sha256": p.head.sha256, "ts": p.ts})),
+            "chain": self.chain,
             "pending": self.pending.as_ref().map(|p| json!({"dir": p.dir, "first": p.first, "last": p.last})),
         })
     }
@@ -125,6 +130,7 @@ impl Reader {
                     ts: text(p, "ts")?,
                 }),
             },
+            chain: number(v, "chain").unwrap_or(1),
             pending: match part("pending") {
                 None => None,
                 Some(p) => Some(Pending {
@@ -475,12 +481,15 @@ fn sweep(dir: &Path) {
 
 /// The ledger's head as a snapshot gives it: left out when there is no ledger, null when it is not to
 /// be trusted.
-fn heads(held: &Held) -> Value {
+fn heads(held: &Held, chain: u64) -> Value {
     let mut m = Map::new();
     if held.problem.is_some() {
         m.insert("ledger".into(), Value::Null);
     } else if let Some(h) = &held.head {
-        m.insert("ledger".into(), h.json());
+        m.insert(
+            "ledger".into(),
+            json!({"seq": h.seq, "sha256": h.sha256, "chain": chain}),
+        );
     }
     Value::Object(m)
 }
@@ -545,7 +554,7 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
     let all = flag(p, "ALL");
     let known = book.readers.iter().find(|r| r.name == name).cloned();
-    let (reader, new) = match known {
+    let (mut reader, new) = match known {
         Some(r) if !restart => {
             if all && r.shows == Shows::Own {
                 return Err(die(
@@ -567,6 +576,13 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     // before the ledger: a signature is in the ledger first, so every certificate this names has its line
     let st = ca_core::state::State::load(&paths);
     let held = ledger::held(&paths).map_err(|e| die(exit::FAIL, format!("The ledger: {e}")))?;
+    if let Some(told) = &reader.ledger
+        && held
+            .is_gone(&paths, told)
+            .map_err(|e| die(exit::FAIL, format!("The ledger: {e}")))?
+    {
+        reader.chain += 1;
+    }
     let lines = if reader.shows == Shows::All && held.problem.is_none() {
         let l = held
             .lines_after(&paths, reader.ledger.as_ref())
@@ -589,7 +605,11 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let at = now();
     let made_at = Utc::from_unix(at).iso();
     let checks = super::doctor::offline(ctx);
-    let mut fixed = match export::state_of(&paths, &conf, &reg, &st, &checks, reader.shows, at) {
+    let found = export::Found {
+        checks: &checks,
+        issuers: &held.issuers(),
+    };
+    let mut fixed = match export::state_of(&paths, &conf, &reg, &st, &found, reader.shows, at) {
         Value::Object(m) => m,
         _ => Map::new(),
     };
@@ -617,7 +637,7 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ca,
         reader: &reader,
         made_at,
-        heads: heads(&held),
+        heads: heads(&held, reader.chain),
         fixed,
         split,
         lines,
@@ -638,11 +658,7 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         last,
     };
     // a ledger with a problem has no position: the reader goes on from where it was
-    let ledger = if snap.lines.is_some() {
-        held.position().or_else(|| reader.ledger.clone())
-    } else {
-        reader.ledger.clone()
-    };
+    let ledger = held.position().or_else(|| reader.ledger.clone());
     let mut counted = Reader {
         seq: last,
         prev: last_hash,

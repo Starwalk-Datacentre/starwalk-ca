@@ -474,6 +474,50 @@ impl Held {
         })
     }
 
+    /// The CA certificate that signed, by the serial of what it signed: fingerprints, as far as the
+    /// ledger has them. Empty when it is not to be trusted.
+    pub fn issuers(&self) -> BTreeMap<String, String> {
+        self.chain
+            .lines
+            .iter()
+            .filter(|l| self.problem.is_none() && seeded_as(&l.rec) == Some("issued"))
+            .filter_map(|l| {
+                let (serial, issuer) = (str_of(&l.rec, "serial")?, str_of(&l.rec, "issuer")?);
+                Some((serial.to_owned(), issuer.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Is the line a reader was last told of gone from the ledger, so that another one began or went
+    /// on without it? False when this host cannot tell: after a takeover the lines of that time can be
+    /// in the archive of the other host, and that is no new ledger.
+    pub fn is_gone(&self, paths: &Paths, told: &Position) -> Result<bool, String> {
+        let (Some(first), Some(last)) = (self.chain.lines.first(), self.chain.last()) else {
+            return Ok(false);
+        };
+        let at = &told.head;
+        if self.problem.is_some() {
+            return Ok(false);
+        }
+        if at.seq >= first.seq {
+            let here = self.chain.at(at.seq).is_some_and(|l| l.hash == at.sha256);
+            return Ok(at.seq > last.seq || !here);
+        }
+        // it is older than the active file: look in the archived files of the same ledger
+        let (files, _) = history(paths, first)?;
+        for (f, e) in files.iter().rev() {
+            if at.seq > e.last.seq {
+                return Ok(false); // between two files: not held here
+            }
+            if at.seq >= e.first.seq {
+                let bytes =
+                    std::fs::read(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
+                return Ok(bytes_to(&bytes, at).is_none());
+            }
+        }
+        Ok(false)
+    }
+
     /// The lines after `from`, or with `None` every line this host holds: the archived files, then
     /// the active one. A ledger with a problem gives none.
     pub fn lines_after(&self, paths: &Paths, from: Option<&Position>) -> Result<Lines, String> {
@@ -2606,6 +2650,42 @@ mod tests {
         assert!(given(&p, Some(&here)).0.is_empty());
         sign(&p, "D", 1);
         assert_eq!(numbers(&given(&p, Some(&here)).0), [9]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_line_is_gone_only_when_this_host_can_see_that_it_is() {
+        let (d, p) = home("gone");
+        let gone = |at: &Position| held(&p).expect("held").is_gone(&p, at).expect("read");
+        let here = || held(&p).expect("held").position().expect("a position");
+        sign(&p, "A", 3);
+        let early = here(); // line 3
+        let mut other = early.clone();
+        other.head.sha256 = "00".repeat(32);
+        assert!(!gone(&early));
+        assert!(gone(&other));
+        archive(&p); // 1 to 3, then the checkpoint 4
+        sign(&p, "B", 2); // 5, 6
+        let late = here();
+        archive(&p); // 4 to 6, then 7
+        // moved to the archive is not gone, and another line with that number is
+        assert!(!gone(&early) && !gone(&late));
+        assert!(gone(&other));
+        // an archived file that is on another host, or was removed
+        let dir = archive_dir(&p);
+        std::fs::remove_file(dir.join("segment-0000000004-0000000006.jsonl")).expect("remove");
+        assert!(!gone(&late) && !gone(&early));
+        // while the ledger is not to be trusted there is no answer
+        std::fs::write(ledger_path(&p), b"garbage\n").expect("damage");
+        assert!(!gone(&early) && !gone(&late));
+        // a new ledger: the numbers begin again, first below and then above the one a reader has
+        accept_loss(&p, &Out::default(), 1, &Known::default(), false).expect("accepted");
+        assert!(gone(&early) && gone(&late));
+        sign(&p, "C", 8);
+        assert!(gone(&early) && gone(&late));
+        assert!(!gone(&here()));
+        archive(&p);
+        assert!(gone(&early) && gone(&late));
         let _ = std::fs::remove_dir_all(&d);
     }
 
