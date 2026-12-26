@@ -1,5 +1,5 @@
+# .github stays in the source archive: OpenSSF Scorecard reads the workflows from it
 tests export-ignore
-.github export-ignore
 .gitattributes export-ignore
 # signature cases are compared byte for byte
 tests/fixtures/sshsig/** -text -whitespace
