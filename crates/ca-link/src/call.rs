@@ -85,8 +85,7 @@ impl Link {
             until,
         };
         while conn.is_handshaking() {
-            conn.complete_io(&mut sock)
-                .map_err(|e| format!("no connection to the platform: {e}"))?;
+            conn.complete_io(&mut sock).map_err(|e| no_handshake(&e))?;
         }
         if conn.alpn_protocol() != Some(tls::ALPN) {
             return Err("the platform does not speak the protocol of the link".into());
@@ -146,6 +145,16 @@ impl Drop for Link {
         self.tls.conn.send_close_notify();
         let _ = self.tls.flush();
     }
+}
+
+fn no_handshake(e: &std::io::Error) -> String {
+    let refused =
+        rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure);
+    let why = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
+    if why == Some(&refused) {
+        return "another key than the platform's answers there. Either it is another host, or the platform was set up again".into();
+    }
+    format!("no connection to the platform: {e}")
 }
 
 fn connect(host: &str, port: u16, until: Instant) -> Result<TcpStream, String> {

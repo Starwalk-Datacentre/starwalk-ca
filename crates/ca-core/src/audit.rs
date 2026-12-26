@@ -56,6 +56,7 @@ pub fn wanted(args: &[String]) -> bool {
             | "ledger"
             | "crl"
             | "export"
+            | "link"
     ) {
         if v1.is_empty() {
             return false;
@@ -227,6 +228,7 @@ pub fn log(paths: &Paths, out: &Out, rc: u8, args: &[String], detail: Option<Val
             | "ledger"
             | "crl"
             | "export"
+            | "link"
     ) {
         verb = format!("{cmd} {}", rest.first().map_or("", String::as_str));
         rest = rest.get(1..).unwrap_or(&[]);

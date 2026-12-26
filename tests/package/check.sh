@@ -27,6 +27,8 @@ say "installed on $id"
 
 # what the package put in place
 id ca >/dev/null || fail "no 'ca' user"
+id ca-link >/dev/null || fail "no 'ca-link' user"
+[[ "$(/usr/lib/starwalk-ca/ca-link version)" == "ca-link v$want" ]] || fail "ca-link version"
 [[ "$(stat -c %U:%a /var/lib/ca)" == ca:700 ]] || fail "/var/lib/ca is $(stat -c %U:%a /var/lib/ca)"
 [[ "$(ca version)" == "ca v$want" ]] || fail "ca version says '$(ca version)', want $want"
 [[ -f /usr/share/bash-completion/completions/ca ]] || fail "no bash completion"

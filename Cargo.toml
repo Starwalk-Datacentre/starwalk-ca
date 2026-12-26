@@ -17,6 +17,7 @@ publish = false
 ca-core = { path = "crates/ca-core" }
 ca-pki = { path = "crates/ca-pki" }
 ca-ssh = { path = "crates/ca-ssh" }
+ca-link = { path = "crates/ca-link" }
 # JSON with jq's key order: objects keep insertion order
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "preserve_order"] }
 # X.509 parsing (RustCrypto, pure Rust; strict DER)

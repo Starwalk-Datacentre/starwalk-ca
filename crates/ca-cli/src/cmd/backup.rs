@@ -275,6 +275,8 @@ pub(super) fn backup(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             "ledger.head",
             // the export key is this host's own: a CA restored elsewhere signs with a new one
             super::export::DIR,
+            // and so is a link to a platform (in a single directory; elsewhere it is not in here)
+            "link",
         ],
         &mut tree,
         &mut skipped,

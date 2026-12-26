@@ -172,6 +172,7 @@ version = "2.4.0"
 dependencies = [
  "ansi-to-tui",
  "ca-core",
+ "ca-link",
  "ca-pki",
  "ca-proto",
  "ca-ssh",
@@ -200,6 +201,7 @@ dependencies = [
  "aws-lc-rs",
  "ca-core",
  "ca-pki",
+ "rustix",
  "rustls",
  "serde_json",
 ]

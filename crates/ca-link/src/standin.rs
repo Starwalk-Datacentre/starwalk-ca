@@ -111,7 +111,8 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
-/// Serve one connection until the other side closes it, or until an answer of 400 or higher.
+/// Serve one connection until the other side closes it, or until an answer of 400 or higher. With 0
+/// from `on` it is closed without an answer.
 /// `Err`: why it ended otherwise.
 pub fn serve(
     tcp: TcpStream,
@@ -189,6 +190,9 @@ pub fn serve(
                 })
             }
         };
+        if number == 0 {
+            return Err("closed without an answer, as asked".into());
+        }
         tls.write_all(format!("HTTP/1.1 {number} .\r\nContent-Length: 0\r\n\r\n").as_bytes())
             .and_then(|()| tls.flush())
             .map_err(|e| e.to_string())?;

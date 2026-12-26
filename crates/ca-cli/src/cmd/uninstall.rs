@@ -87,6 +87,7 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ));
     }
 
+    let links = super::link::folder(&ctx.paths);
     let o = &ctx.out;
     o.say("");
     o.say(&format!(
@@ -95,12 +96,14 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     ));
     if purge {
         o.say(&format!(
-            "  {}AND DELETE THE CA:{} {} {} /run/ca and the '{}' user",
+            "  {}AND DELETE THE CA:{} {} {} {} /run/ca and the '{}' and '{}' users",
             o.red(),
             o.reset(),
             ctx.paths.config_dir.display(),
             ctx.paths.data_dir.display(),
-            ctx.paths.ca_user
+            links.root().display(),
+            ctx.paths.ca_user,
+            super::link::ACCOUNT
         ));
         o.say(
             "  The root key and every node key are destroyed. Take a backup first: sudo ca backup",
@@ -191,14 +194,17 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
     if purge {
         let _ = std::fs::remove_dir_all(&ctx.paths.config_dir);
+        let _ = links.remove();
         let _ = std::fs::remove_dir_all(&ctx.paths.data_dir);
         let _ = std::fs::remove_dir_all("/run/ca");
-        if ca_core::audit::account(&ctx.paths.ca_user).is_some() {
-            let _ = std::process::Command::new("userdel")
-                .arg(&ctx.paths.ca_user)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+        for user in [ctx.paths.ca_user.as_str(), super::link::ACCOUNT] {
+            if ca_core::audit::account(user).is_some() {
+                let _ = std::process::Command::new("userdel")
+                    .arg(user)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
         }
         ctx.out.ok("CA purged");
         // the directory the audit log lives in is gone: an entry for this run would bring it back

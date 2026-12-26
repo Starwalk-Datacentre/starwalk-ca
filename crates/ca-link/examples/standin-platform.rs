@@ -5,12 +5,14 @@
 //!   standin-platform <dir> [--host H] [--port N] [--answer N] [--once]
 //!
 //! It prints the pairing string and then a line for each call. --answer gives that number to every
-//! snapshot, --once ends after the first connection.
+//! snapshot, --once ends after the first connection. Its key and the CA it is paired with are kept in
+//! <dir>, so it can be stopped and started again. A file <dir>/answer goes before --answer, and can
+//! change while it runs; with `close` in it the connection is closed without a number.
 
 #![allow(clippy::print_stderr, clippy::print_stdout)] // a test tool talks to its caller
 
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,7 +39,16 @@ struct Platform {
     paired: Arc<Mutex<Option<PublicKey>>>,
     export: Option<sshsig::PublicKey>,
     answer: u16,
-    files: u64,
+}
+
+/// The CA it is paired with, as `<link key>\n<export key>\n`.
+fn paired_with(dir: &Path) -> Option<(PublicKey, sshsig::PublicKey)> {
+    let t = std::fs::read_to_string(dir.join("paired")).ok()?;
+    let (link, export) = t.trim_end().split_once('\n')?;
+    Some((
+        PublicKey::from_openssh(link)?,
+        sshsig::PublicKey::from_openssh(export)?,
+    ))
 }
 
 impl Platform {
@@ -73,6 +84,10 @@ impl Platform {
         println!("     CA {}  {}", get("ca"), get("ca_name"));
         println!("     export key {}", key.fingerprint());
         println!("     reader {}  (shown: {})", get("reader"), get("shows"));
+        let line = format!("{}\n{key}\n", r.from);
+        if std::fs::write(self.dir.join("paired"), line).is_err() {
+            return Self::no(503, "cannot write");
+        }
         if let Ok(mut p) = self.paired.lock() {
             *p = Some(r.from);
         }
@@ -88,10 +103,18 @@ impl Platform {
         if sshsig::verify(data, sig, "starwalk-ca-snapshot", std::slice::from_ref(key)).is_err() {
             return Self::no(422, "the signature does not fit");
         }
-        if self.answer == 204 {
-            self.files += 1;
-            let f = self.dir.join(format!("{}.json", self.files));
-            let s = self.dir.join(format!("{}.json.sig", self.files));
+        let answer = match std::fs::read_to_string(self.dir.join("answer")) {
+            Ok(a) if a.trim() == "close" => 0,
+            Ok(a) => a.trim().parse().unwrap_or(503),
+            Err(_) => self.answer,
+        };
+        if answer == 204 {
+            // named as they arrived, whatever is in them
+            let n = (1..)
+                .find(|n| !self.dir.join(format!("{n}.json")).exists())
+                .unwrap_or(0);
+            let f = self.dir.join(format!("{n}.json"));
+            let s = self.dir.join(format!("{n}.json.sig"));
             if std::fs::write(&s, sig)
                 .and_then(|()| std::fs::write(&f, data))
                 .is_err()
@@ -99,7 +122,7 @@ impl Platform {
                 return Self::no(503, "cannot write");
             }
         }
-        self.answer
+        answer
     }
 
     fn call(&mut self, r: &Request) -> u16 {
@@ -142,8 +165,12 @@ fn run() -> Result<(), String> {
     }
     std::fs::create_dir_all(&dir).map_err(err)?;
     let l = TcpListener::bind((host.as_str(), port)).map_err(err)?;
-    let key = PrivateKey::generate(KeyType::Ed25519).map_err(err)?;
-    let own = LinkKey::from_pkcs8(key.pkcs8_der())?;
+    let kept = dir.join("key");
+    if !kept.exists() {
+        let key = PrivateKey::generate(KeyType::Ed25519).map_err(err)?;
+        std::fs::write(&kept, key.pkcs8_der()).map_err(err)?;
+    }
+    let own = LinkKey::from_pkcs8(&std::fs::read(&kept).map_err(err)?)?;
     let random = PrivateKey::generate(KeyType::Ed25519).map_err(err)?;
     let secret: String = sha256_hex(random.pkcs8_der())
         .to_ascii_lowercase()
@@ -157,16 +184,16 @@ fn run() -> Result<(), String> {
         secret: secret.clone(),
     };
     println!("{s}");
-    let paired = Arc::new(Mutex::new(None));
+    let before = paired_with(&dir);
+    let paired = Arc::new(Mutex::new(before.as_ref().map(|b| b.0)));
     let known = Arc::clone(&paired);
     let mut p = Platform {
         dir,
         own: *own.public(),
         secret: Some(secret),
         paired,
-        export: None,
+        export: before.map(|b| b.1),
         answer,
-        files: 0,
     };
     // until a CA is paired anybody may try, and after that only the paired one
     let config = standin::server(

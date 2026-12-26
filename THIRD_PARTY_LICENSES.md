@@ -1,6 +1,6 @@
 # Third party licences
 
-StarWalk CA (`ca`, `ca-agent` and `ca-agent-priv`) is licensed under the Apache License 2.0
+StarWalk CA (`ca`, `ca-link`, `ca-agent` and `ca-agent-priv`) is licensed under the Apache License 2.0
 (see `LICENSE`). The binaries include the open source crates listed below. Each is used under
 the licence shown, and the full text of every licence, with its copyright notices, follows.
 

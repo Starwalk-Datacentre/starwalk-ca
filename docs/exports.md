@@ -3,6 +3,7 @@
 `ca export snapshot` writes the state of the CA as a signed file, for somebody who should see it and
 has no account on the CA host: an auditor, a monitoring system, a dashboard. The file is made on the
 CA host and goes where you carry it. `ca` opens no connection for it and nothing can ask for one.
+To have snapshots sent to a platform instead, see [linking the CA to a platform](link.md).
 
 ```bash
 sudo install -d -o ca -g ca -m 750 /srv/ca-exports

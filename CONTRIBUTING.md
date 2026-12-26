@@ -35,7 +35,7 @@ before or beside the binary: the installers and the scripts the control plane se
 | `crates/ca-pki` | Keys, certificate signing and the CA itself (AWS-LC) |
 | `crates/ca-ssh` | The built-in SSH client (`russh`): pinned host keys, exec only, bounded replies |
 | `crates/ca-proto` | The node protocol, shared by the control plane and the agent |
-| `crates/ca-link` | The connection that carries signed snapshots to a platform. No command uses it yet. Its two stand-ins are test tools |
+| `crates/ca-link` | `ca-link`, the program that sends signed snapshots to a platform as an account of its own, and what it shares with `ca`. Its two stand-ins are test tools |
 | `crates/ca-agent` | The node agent and its root helper, `ca-agent` and `ca-agent-priv` |
 | `templates/` | Service templates, cert profiles and config snippets, compiled into `ca` |
 | `fuzz/` | Fuzz targets for everything that parses what a node sends |
@@ -138,8 +138,9 @@ They need Linux, and some need root or Docker; CI runs all of them, so run the o
 touches:
 
 ```sh
-# the unit suites against a test build of the ca and the agent
+# the unit suites against a test build of the ca, the agent, and ca-link with its stand-in platform
 cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
+cargo build --locked -p ca-link --features standin --bins --examples
 CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
 
 # the Docker lab on a release build: real nginx, mTLS traffic, failover, HA, upgrade and rollback

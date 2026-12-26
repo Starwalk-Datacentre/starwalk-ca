@@ -8,6 +8,8 @@
 #
 #   ca                 the static binary (it carries the templates, node
 #                      agent and remote scripts itself)
+#   ca-link            the program that sends snapshots to a paired platform (ca link starts it),
+#                      taken from beside <ca binary>
 #   install.sh         the installer (get.sh and `ca upgrade` run it)
 #   lib/core.sh        one line, CA_VERSION="<version>", that labels the release: install.sh and
 #                      every `ca upgrade` since 2.0.0 (upgrade.rs, release_version) read it
@@ -34,7 +36,10 @@ trap 'rm -rf "$tmp"' EXIT
 stage="$tmp/starwalk-ca-$version"
 mkdir -p "$stage/lib" "$stage/node" "$stage/packaging"
 
+link="$(dirname "$bin")/ca-link"
+[[ "$(LC_ALL=C head -c 4 "$link" 2>/dev/null || true)" == $'\177ELF' ]] || { echo "No compiled ca-link beside $bin" >&2; exit 64; }
 cp "$bin" "$stage/ca"
+cp "$link" "$stage/ca-link"
 cp "$root/install.sh" "$stage/"
 # the release's label (see above): install.sh and every `ca upgrade` since 2.0.0 read this one line
 printf '%s\n' '# The release this tarball is: read by install.sh and by `ca upgrade`. Nothing runs this file.' \
@@ -55,7 +60,7 @@ for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.
 
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
-chmod 755 "$stage/ca" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
+chmod 755 "$stage/ca" "$stage/ca-link" "$stage/install.sh" "$stage/node/install.sh" "$stage"/packaging/*.sh
 
 mkdir -p "$out"
 tar -C "$tmp" --owner=0 --group=0 --numeric-owner --sort=name -czf "$out/starwalk-ca-$version-$arch.tar.gz" "starwalk-ca-$version"

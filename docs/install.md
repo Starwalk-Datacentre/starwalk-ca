@@ -21,7 +21,8 @@ sudo ca init --name "My CA"       # create your CA and turn on the renewal timer
 [can be fooled](verifying-releases.md#the-cosign-version): 3.1.3 or later is fine, and so is 2.6.5 or
 later. On Rocky or Alma, run `sudo dnf install epel-release` first.
 
-The installer sets up the `ca` user, the directories and the systemd units. It never creates or
+The installer sets up the `ca` user, the `ca-link` user (it does nothing until you
+[link the CA to a platform](link.md)), the directories and the systemd units. It never creates or
 changes a CA, and is safe to run again. `ca` is one static binary, so the installer only adds `curl`
 if it is missing (`ca upgrade` and mail notifications use it) and copies the files 2.0 uses.
 

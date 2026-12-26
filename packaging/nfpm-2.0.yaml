@@ -1,7 +1,7 @@
 # nfpm package spec for 2.0 and later: a .deb and an .rpm per architecture, built from an
 # unpacked release tarball (packaging/release-tarball.sh), not from the repository:
 #   bash packaging/build-packages.sh dist/starwalk-ca-2.0.1-x86_64.tar.gz dist/
-# `ca` is one static binary, so nothing else is needed at run time but curl (mail
+# `ca` and `ca-link` are static binaries, so nothing else is needed at run time but curl (mail
 # notifications) and systemd for the renewal timer. packaging/nfpm.yaml is the 1.2.x spec.
 # Package installs keep the code in /usr/lib/starwalk-ca and are upgraded with apt/dnf
 # (`ca upgrade` picks this architecture's package).
@@ -45,6 +45,9 @@ rpm:
 contents:
   - src: ./ca
     dst: /usr/lib/starwalk-ca/ca
+    file_info: { mode: 0755 }
+  - src: ./ca-link
+    dst: /usr/lib/starwalk-ca/ca-link
     file_info: { mode: 0755 }
   - src: ./node/install.sh
     dst: /usr/lib/starwalk-ca/node/install.sh

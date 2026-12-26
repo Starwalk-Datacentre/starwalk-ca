@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/rust/budgets.sh <dir with ca> [<dir with the agents>] — fail when a binary grows
+# tests/rust/budgets.sh <dir with ca and ca-link> [<dir with the agents>] — fail when a binary grows
 # past its budget or starts slowly (docs/rust/contract.md, "Lightness targets").
 # The binaries must also be fully static: no interpreter, no shared libraries.
 
@@ -24,6 +24,7 @@ check_size() {   # <dir> <binary> <budget in bytes>
 }
 
 check_size "$dir"    ca            $((15 * 1024 * 1024))
+check_size "$dir"    ca-link       $((4 * 1024 * 1024))
 check_size "$agents" ca-agent      $((3 * 1024 * 1024))
 check_size "$agents" ca-agent-priv $((3 * 1024 * 1024))
 

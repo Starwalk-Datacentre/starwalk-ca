@@ -29,6 +29,7 @@ fn noun_desc(noun: &str) -> &str {
         "ha" => "Control plane high availability",
         "ledger" => "The record of every signature and revocation",
         "export" => "Signed exports for a reader outside the CA",
+        "link" => "The platforms this CA sends signed snapshots to",
         other => other,
     }
 }

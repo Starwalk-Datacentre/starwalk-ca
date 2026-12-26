@@ -3,12 +3,12 @@
 #
 # Installs software only, and is safe to re-run:
 #   code       /opt/starwalk-ca/releases/<version>, `current` symlink, /usr/bin/ca, shell completions
-#   account    'ca' system user (sysusers.d)
+#   accounts   'ca', and 'ca-link', which only sends what 'ca link' gives it (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
 #   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
 #   deps       curl (for `ca upgrade` and mail notifications), nothing else
 #
-# A release tarball holds the compiled `ca`, which needs no other tools.
+# A release tarball holds the compiled `ca` and `ca-link`, which need no other tools.
 #
 # It never creates or touches a CA. After installing:  sudo ca init --name "<name>"
 # A v0.1/0.2 install in /opt/ca keeps working; move it with:  sudo ca migrate --layout
@@ -193,7 +193,7 @@ mkdir -p "$staging"
 # Only what ca uses (packaging/release-tarball.sh lists why each one is needed). The release
 # directory stays complete enough to run this installer again: `ca upgrade --rollback` does.
 mkdir -p "$staging/lib" "$staging/node" "$staging/packaging"
-cp -R "$SRC_DIR/ca" "$SRC_DIR/install.sh" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
+cp -R "$SRC_DIR/ca" "$SRC_DIR/ca-link" "$SRC_DIR/install.sh" "$SRC_DIR/templates" "$SRC_DIR/completions" "$staging/"
 cp "$SRC_DIR/lib/core.sh" "$staging/lib/"
 cp "$SRC_DIR/node/install.sh" "$staging/node/"
 cp -R "$SRC_DIR/packaging/systemd" "$SRC_DIR/packaging/sysusers.d" "$SRC_DIR/packaging/tmpfiles.d" "$staging/packaging/"
@@ -203,7 +203,7 @@ for f in README.md LICENSE NOTICE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.
 chown -R root:root "$staging"
 find "$staging" -type d -exec chmod 755 {} +
 find "$staging" -type f -exec chmod 644 {} +
-chmod 755 "$staging/ca" "$staging/install.sh" "$staging/node/install.sh" "$staging/packaging/"*.sh 2>/dev/null || true
+chmod 755 "$staging/ca" "$staging/ca-link" "$staging/install.sh" "$staging/node/install.sh" "$staging/packaging/"*.sh 2>/dev/null || true
 rm -rf "$RELEASE_DIR"
 mv "$staging" "$RELEASE_DIR"
 
@@ -234,7 +234,7 @@ fi
 stepdone "$RELEASE_DIR"
 
 # ── System integration ──────────────────────────────────────────────────────
-step "Setting up the account, directories and timers"
+step "Setting up the accounts, directories and timers"
 
 install -D -m 644 "$SRC_DIR/packaging/sysusers.d/starwalk-ca.conf" /etc/sysusers.d/starwalk-ca.conf
 install -D -m 644 "$SRC_DIR/packaging/tmpfiles.d/starwalk-ca.conf" /etc/tmpfiles.d/starwalk-ca.conf
@@ -250,10 +250,13 @@ fi
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
   quiet systemd-sysusers /etc/sysusers.d/starwalk-ca.conf
-elif ! id ca >/dev/null 2>&1; then
-  quiet useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin --comment "StarWalk CA" ca
+else
+  for u in ca ca-link; do
+    id "$u" >/dev/null 2>&1 \
+      || quiet useradd --system --user-group --home-dir "/var/lib/$u" --no-create-home --shell /usr/sbin/nologin --comment "StarWalk CA" "$u"
+  done
 fi
-id ca >/dev/null 2>&1 || fail "Could not create the 'ca' system user"
+for u in ca ca-link; do id "$u" >/dev/null 2>&1 || fail "Could not create the '$u' system user"; done
 
 if command -v systemd-tmpfiles >/dev/null 2>&1 && [[ "$SYSTEMD" == true ]]; then
   quiet systemd-tmpfiles --create /etc/tmpfiles.d/starwalk-ca.conf

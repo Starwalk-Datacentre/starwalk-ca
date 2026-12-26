@@ -53,9 +53,9 @@ struct Pending {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Reader {
+pub(super) struct Reader {
     name: String,
-    id: String,
+    pub(super) id: String,
     shows: Shows,
     /// the number and the hash of the last file
     seq: u64,
@@ -64,6 +64,8 @@ struct Reader {
     ledger: Option<Position>,
     /// which ledger that line is in: one more each time a line it was told of is gone
     chain: u64,
+    /// it is a platform of `ca link`, so its files go nowhere else
+    link: bool,
     pending: Option<Pending>,
 }
 
@@ -98,6 +100,7 @@ impl Reader {
             prev: ZERO.to_owned(),
             ledger: None,
             chain: 1,
+            link: false,
             pending: None,
         })
     }
@@ -106,7 +109,7 @@ impl Reader {
         json!({
             "name": self.name, "id": self.id, "shows": self.shows.word(), "seq": self.seq, "prev": self.prev,
             "ledger": self.ledger.as_ref().map(|p| json!({"seq": p.head.seq, "sha256": p.head.sha256, "ts": p.ts})),
-            "chain": self.chain,
+            "chain": self.chain, "link": self.link,
             "pending": self.pending.as_ref().map(|p| json!({"dir": p.dir, "first": p.first, "last": p.last})),
         })
     }
@@ -131,6 +134,7 @@ impl Reader {
                 }),
             },
             chain: number(v, "chain").unwrap_or(1),
+            link: get(v, "link").and_then(Value::as_bool).unwrap_or(false),
             pending: match part("pending") {
                 None => None,
                 Some(p) => Some(Pending {
@@ -530,31 +534,93 @@ fn folder(out: &str, id: &str) -> Result<PathBuf, Fail> {
     }
 }
 
+/// The export key and the readers it counts for, for one run at a time.
+pub(super) struct Run {
+    pub(super) key: PrivateKey,
+    /// its fingerprint
+    pub(super) print: String,
+    book: Book,
+    _lock: Lock,
+}
+
+impl Run {
+    pub(super) fn start(paths: &Paths) -> Result<Self, Fail> {
+        let _ = std::fs::create_dir_all(&paths.run_dir);
+        let lock = paths.run_dir.join("export.lock");
+        let held = Lock::acquire(&lock, Duration::from_secs(30)).map_err(|e| match e {
+            LockError::Busy => die(exit::FAIL, "Another export is running"),
+            LockError::Open(e) => cannot_write(&lock, &e),
+        })?;
+        let (key, _) = export::own_key(paths)?;
+        let print = sshsig::PublicKey::of(&key)
+            .map_err(|e| die(exit::FAIL, format!("The export key: {e}")))?
+            .fingerprint();
+        let book = Book::load(paths, &print)?;
+        Ok(Self {
+            key,
+            print,
+            book,
+            _lock: held,
+        })
+    }
+
+    /// A reader for a platform that is being paired. It counts once it is kept.
+    pub(super) fn new_link(&self, name: &str, shows: Shows) -> Result<Reader, Fail> {
+        if self.book.readers.iter().any(|r| r.name == name && !r.link) {
+            return Err(die(
+                exit::PRECOND,
+                format!(
+                    "{name} is a reader of ca export snapshot already. Choose another name for the platform"
+                ),
+            ));
+        }
+        Ok(Reader {
+            link: true,
+            ..Reader::new(name, shows)?
+        })
+    }
+
+    pub(super) fn keep(&mut self, paths: &Paths, r: Reader) -> Result<(), Fail> {
+        self.book.put(r);
+        self.book.save(paths, &self.print)
+    }
+
+    pub(super) fn forget(&mut self, paths: &Paths, id: &str) -> Result<(), Fail> {
+        self.book.readers.retain(|r| r.id != id);
+        self.book.save(paths, &self.print)
+    }
+}
+
+/// The CA's id, made now if there is none.
+pub(super) fn ca_id(paths: &Paths, held: &Held) -> Result<String, Fail> {
+    match held.ca_id() {
+        Some(id) => Ok(id.to_owned()),
+        None => ledger::make_ca_id(paths).map_err(|e| die(exit::FAIL, e)),
+    }
+}
+
 /// `ca export snapshot <reader> --out <dir> [--all] [--restart]`
 pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("READER").to_owned();
     let paths = ctx.paths.clone();
-    let reg = ca_core::registry::require(&paths)?;
-    let conf = ca_core::conf::Config::load(&paths, &|w| ctx.out.warn(w))?;
-    let _ = std::fs::create_dir_all(&paths.run_dir);
-    let lock = paths.run_dir.join("export.lock");
-    let _lock = Lock::acquire(&lock, Duration::from_secs(30)).map_err(|e| match e {
-        LockError::Busy => die(exit::FAIL, "Another export is running"),
-        LockError::Open(e) => cannot_write(&lock, &e),
-    })?;
-    let (key, _) = export::own_key(&paths)?;
-    let print = sshsig::PublicKey::of(&key)
-        .map_err(|e| die(exit::FAIL, format!("The export key: {e}")))?
-        .fingerprint();
-    let mut book = Book::load(&paths, &print)?;
+    ca_core::registry::require(&paths)?;
+    let mut run = Run::start(&paths)?;
+    let find = |b: &Book| b.readers.iter().find(|r| r.name == name).cloned();
+    if find(&run.book).is_some_and(|r| r.link) {
+        return Err(die(
+            exit::PRECOND,
+            format!(
+                "{name} is a platform of ca link, and its snapshots go through that: sudo ca link send {name}"
+            ),
+        ));
+    }
     let restart = flag(p, "RESTART");
     if !restart {
-        finish(ctx, &mut book, &print, &name)?;
+        finish(ctx, &mut run.book, &run.print, &name)?;
     }
 
     let all = flag(p, "ALL");
-    let known = book.readers.iter().find(|r| r.name == name).cloned();
-    let (mut reader, new) = match known {
+    let (reader, new) = match find(&run.book) {
         Some(r) if !restart => {
             if all && r.shows == Shows::Own {
                 return Err(die(
@@ -572,6 +638,51 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         ),
     };
     let dir = folder(p.get("OUT"), &reader.id)?;
+    let (made, held) = make(ctx, &mut run, reader.clone(), &dir).inspect_err(|_| {
+        if new {
+            let _ = std::fs::remove_dir(&dir); // only if it is empty
+        }
+    })?;
+    say(ctx, &reader, new, &made, &run.print, &held);
+    Ok(exit::OK)
+}
+
+/// A snapshot for a platform of `ca link`, in `dir`. `clear` deletes there what the platform has.
+pub(super) fn for_link(
+    ctx: &mut Ctx,
+    id: &str,
+    dir: &Path,
+    clear: &dyn Fn() -> std::io::Result<()>,
+) -> Result<(), Fail> {
+    let paths = ctx.paths.clone();
+    let mut run = Run::start(&paths)?;
+    let find = |b: &Book| b.readers.iter().find(|r| r.id == id && r.link).cloned();
+    let Some(known) = find(&run.book) else {
+        return Err(die(
+            exit::PRECOND,
+            "This host has another export key now than the one the platform was given. Remove this link and pair again",
+        ));
+    };
+    finish(ctx, &mut run.book, &run.print, &known.name)?;
+    clear().map_err(|e| cannot_write(dir, &e))?;
+    let reader = find(&run.book).unwrap_or(known);
+    let (_, held) = make(ctx, &mut run, reader, dir)?;
+    if let Some(why) = &held.problem {
+        ctx.out.warn(&untrusted(why));
+    }
+    Ok(())
+}
+
+/// Write one snapshot for this reader into its folder, and count it.
+fn make(
+    ctx: &mut Ctx,
+    run: &mut Run,
+    mut reader: Reader,
+    dir: &Path,
+) -> Result<(Pending, Held), Fail> {
+    let paths = ctx.paths.clone();
+    let reg = ca_core::registry::require(&paths)?;
+    let conf = ca_core::conf::Config::load(&paths, &|w| ctx.out.warn(w))?;
 
     // before the ledger: a signature is in the ledger first, so every certificate this names has its line
     let st = ca_core::state::State::load(&paths);
@@ -597,10 +708,7 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     } else {
         None
     };
-    let ca_id = match held.ca_id() {
-        Some(id) => id.to_owned(),
-        None => ledger::make_ca_id(&paths).map_err(|e| die(exit::FAIL, e))?,
-    };
+    let ca_id = ca_id(&paths, &held)?;
 
     let at = now();
     let made_at = Utc::from_unix(at).iso();
@@ -624,7 +732,7 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     ca.insert("format".into(), FORMAT.into());
     ca.insert("ca".into(), ca_id.into());
     ca.insert("ca_name".into(), conf.get("CA_NAME").into());
-    ca.insert("key".into(), print.as_str().into());
+    ca.insert("key".into(), run.print.as_str().into());
     ca.insert(
         "reader".into(),
         json!({"id": reader.id, "name": reader.name, "shows": reader.shows.word()}),
@@ -643,12 +751,9 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         lines,
     };
 
-    sweep(&dir); // left by a run that was stopped before it counted them
-    let (parts, last_hash) = snap.write(&dir, &key).map_err(|e| {
-        sweep(&dir);
-        if new {
-            let _ = std::fs::remove_dir(&dir); // only if it is empty
-        }
+    sweep(dir); // left by a run that was stopped before it counted them
+    let (parts, last_hash) = snap.write(dir, &run.key).map_err(|e| {
+        sweep(dir);
         die(exit::FAIL, format!("No snapshot was made: {e}"))
     })?;
     let (first, last) = (reader.seq + 1, reader.seq + parts);
@@ -666,17 +771,18 @@ pub(super) fn snapshot(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         pending: Some(pending.clone()),
         ..reader.clone()
     };
-    book.put(counted.clone());
-    if let Err(e) = book.save(&paths, &print) {
-        sweep(&dir);
+    if let Err(e) = run.keep(&paths, counted.clone()) {
+        sweep(dir);
         return Err(e);
     }
-    reveal(&pending).map_err(|e| cannot_write(&dir, &e))?;
+    reveal(&pending).map_err(|e| cannot_write(dir, &e))?;
     counted.pending = None;
-    book.put(counted);
-    book.save(&paths, &print)?;
-    say(ctx, &reader, new, &pending, &print, &held);
-    Ok(exit::OK)
+    run.keep(&paths, counted)?;
+    Ok((pending, held))
+}
+
+fn untrusted(why: &str) -> String {
+    format!("It has nothing from the ledger, and says that the ledger is not to be trusted: {why}")
 }
 
 fn say(ctx: &Ctx, r: &Reader, new: bool, p: &Pending, key: &str, held: &Held) {
@@ -705,9 +811,7 @@ fn say(ctx: &Ctx, r: &Reader, new: bool, p: &Pending, key: &str, held: &Held) {
     };
     o.ok(&format!("{what}: {}", p.dir));
     if let Some(why) = &held.problem {
-        o.warn(&format!(
-            "It has nothing from the ledger, and says that the ledger is not to be trusted: {why}"
-        ));
+        o.warn(&untrusted(why));
     }
     if new {
         o.say(&format!(
