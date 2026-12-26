@@ -92,8 +92,9 @@ or when a standby takes over, pair the new host. The platform sees the same CA w
 you.
 
 Releases up to 2.4.0 have no `ca link`. If you go back to one, nothing is sent, and the link goes on after
-the next upgrade. If you do not mean to come back, run `sudo ca link rm` first. With `CA_HOME`, do that in
-any case: backups made by such a release would have the key of the link in them.
+the next upgrade, as long as `/var/lib/ca/export/` is still there. If you do not mean to come back, run
+`sudo ca link rm` first ([what else to do](migration.md#from-24-to-25)). With `CA_HOME`, do that in any case:
+backups made by such a release would have the key of the link in them.
 
 ## Two accounts
 

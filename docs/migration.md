@@ -1,5 +1,23 @@
 # Migrating between releases
 
+## From 2.4 to 2.5
+
+Upgrade the control plane, and its standby at the same time. Nothing has to happen on the nodes: the agent
+does the same as in 2.4, and the one they have can stay.
+
+The installer makes a second account, `ca-link`. It does nothing until you [link the CA to a platform](link.md).
+
+**Going back to 2.4.** If you used neither `ca export` nor `ca link`, there is nothing to do first. Otherwise
+know that 2.4 sends nothing to a platform, and that its backups have the key in them that signs snapshots.
+
+- For good: end each link with `sudo ca link rm <name>` (`sudo ca link status` has the names). Then remove the
+  folder `/var/lib/ca/export/`, and nothing else in `/var/lib/ca/`. Should you use snapshots again later, every
+  reader gets a new key and a new id.
+- For a short time: leave both as they are, and they go on after the next upgrade. If you went back with the `.deb`
+  or `.rpm`, run `sudo ca doctor` after that upgrade: when `ca-link.timer` is not running, it has the command to
+  start it. The backups that 2.4 makes until then hold the key. Whoever gets it can sign a false snapshot of this CA.
+  It signs no certificate.
+
 ## From 2.3 to 2.4
 
 Upgrade the control plane, and its standby at the same time. Nothing has to happen on the nodes: with the
@@ -33,14 +51,14 @@ details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each archit
 
 ```sh
 curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
-sudo bash get.sh                  # the latest stable release, 2.4.0
+sudo bash get.sh                  # the latest stable release, 2.5.0
 ```
 
 or download the tarball for your architecture with `SHA256SUMS` from the
-[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.4.0) and run:
+[release page](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.5.0) and run:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-2.4.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-2.5.0-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
 `sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks

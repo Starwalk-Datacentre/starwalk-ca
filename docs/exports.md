@@ -80,8 +80,8 @@ backup and not on a standby. After a restore, or when a standby is promoted, the
 another key and every reader starts over with a new id. The same happens to an old primary that was
 a standby in between. Hand the new key and ids over as you did the first time.
 
-Releases up to 2.4.0 do not know the folder. If you go back to one, remove `/var/lib/ca/export/`
-first, or its backups will have the key in them.
+Releases up to 2.4.0 do not know the folder, and their backups would have the key in them. Before you go
+back to one, see [what to do first](migration.md#from-24-to-25).
 
 If a file is lost before the reader has it, its ledger lines are not sent again. `--restart` sends
 everything from the first line.

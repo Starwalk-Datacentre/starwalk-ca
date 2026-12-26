@@ -28,8 +28,8 @@ you would rather not be named.
 
 | Version | Supported |
 |---|---|
-| 2.4.x | yes, the newest release: every fix lands here, [docs/rust/contract.md](docs/rust/contract.md) |
-| 2.3.x and older | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
+| 2.5.x | yes, the newest release: every fix lands here, [docs/rust/contract.md](docs/rust/contract.md) |
+| 2.4.x and older | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
 
 ## Scope
 
