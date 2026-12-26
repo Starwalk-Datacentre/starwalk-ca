@@ -89,7 +89,8 @@ everything from the first line.
 
 The first snapshot with `--all` has every line this host holds, the archive included. That can be
 many files: a file is at most 1 MiB, and what does not fit goes on in the next number (`part` and
-`parts` say so).
+`parts` say so). If one entry alone does not fit into a file, no snapshot is made and the message names
+the entry.
 
 `ca export snapshot` warns when it leaves out a file of `ledger-archive/`. After a failover and back,
 two hosts can have written lines with the same numbers, and only one of them leads to the ledger of
@@ -115,6 +116,39 @@ One JSON object. Keys may be added; a reader ignores what it does not know.
 | `heads` | `ledger`: `seq` and `sha256` of the last line. Null if the ledger is not to be trusted, left out if there is none yet |
 | `body` | `pki`, `trust`, `lists`, `doctor`, and with `--all` also `certs`, `nodes`, `routes`, `ledger` |
 
-A key of `body` that is left out was not shown. An empty list means there is none. In a snapshot of
-several parts, `certs`, `nodes`, `routes` and `ledger` go on from part to part, and the others are in
-the first.
+A key of `body` that is left out was not shown. An empty list means there is none.
+
+| In `body` | Keys |
+|---|---|
+| `pki` | `signing` (`root` or `intermediate`), `root`, `intermediate`, `root_key_online`, and with `--all` `certs_by_signer`. The two CAs have `subject`, `not_after`, `fingerprint` and `days_left`. `intermediate` is null while the root signs, and either is null if its certificate cannot be read |
+| `trust` | For each certificate of the bundle: `subject`, `sha256`, `not_after`, `ca` |
+| `lists` | For each revocation list: `issuer`, `number`, `this_update`, `next_update`, and with `--all` `entries` |
+| `doctor` | For each check: `section`, `id`, `status` |
+| `certs` | `id`, `node`, `service`, `type`, `route`, `role`, `group`, `enabled`, `profile`, `cn`, `sans`, `serial`, `signed_by`, `not_before`, `not_after`, `sha256`, `last_success`, `last_attempt`, `failed_step`, `failures`, `status` |
+| `nodes` | `name`, `ip`, `ssh_port`, `host_key_fp`, `distro_family`, `agent`, `reachable`, `last_seen`, `last_check` |
+| `routes` | `name`, `domain`, `outreach_nodes`, `app_nodes` |
+| `ledger` | One text for each line, see below |
+
+In `certs` and `nodes` a value that is not known, or does not apply, is null.
+
+The parts of one snapshot have numbers that follow each other, and the same `parts`, `made_at`, `epoch`
+and `heads`. `certs`, `nodes`, `routes` and `ledger` go on from part to part, and the other keys of
+`body` are in the first. A new snapshot begins only after the last part of the one before, so a reader
+that sees something else is missing a file and drops the parts it has. There is no largest number of
+parts.
+
+### The ledger's lines
+
+Each entry of `ledger` is one line of the [ledger](ledger.md), as text. Read them in the order of the
+files. The first line of a ledger has number 1 and 64 zeros in `prev`. Every other line has the number
+after the one before it, and in `prev` the SHA-256 of that line without its newline.
+
+There are three breaks that are not a fault. A reader should show each of them, and refuse any other.
+
+| The line | What to compare |
+|---|---|
+| The very first one, with a number above 1 | Its `event` is `checkpoint`, `archived.seq` is its own number minus 1, and `archived.sha256` is its `prev`. The CA host does not hold the lines before it |
+| A later one that skips numbers | The same, and its `epoch` is higher than that of the line before it. Another host was the primary for a time and has the lines in between |
+| A later one with number 1 | Its `event` is `restored` and its `prev` is 64 zeros. The ledger was damaged or lost and began anew. `previous_head` names the last line the CA host knew of. If that has the number of the last line you have, its hash must be the same. If its number is higher, the lines in between were lost before you got them. If it is lower or null, the CA host had lost lines that you have |
+
+After a file that is missing, the next line cannot be compared with anything.
