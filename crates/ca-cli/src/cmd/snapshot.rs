@@ -33,7 +33,7 @@ pub(super) const TYPE: &str = "starwalk-ca-snapshot";
 pub(super) const FORMAT: u64 = 1;
 
 /// A file is at most this long, unless one entry alone is longer.
-const MAX_PART: usize = 1024 * 1024;
+pub(super) const MAX_PART: usize = 1024 * 1024;
 
 /// `prev` of the first file.
 pub(super) const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -328,18 +328,25 @@ impl Snapshot<'_> {
         t
     }
 
-    /// How many entries go into each file.
+    /// How many entries go into each file. Err: one fits into none, and a reader may refuse a file that
+    /// is longer than `MAX_PART`.
     fn plan(&self) -> Result<Vec<usize>, String> {
         let base = |part: u64| {
             // the longest numbers there are, the name of each list, and the end
             self.open(u64::MAX, ZERO, part, u64::MAX).len() + 64
         };
         let (first, later) = (base(1), base(u64::MAX));
+        if first > MAX_PART {
+            return Err(too_long("the part about the CA itself", first));
+        }
         let mut plan = vec![0usize];
         let mut size = first;
-        self.each(&mut |_, entry| {
+        self.each(&mut |i, entry| {
             let len = entry.len() + 1;
-            if size + len > MAX_PART && (plan.len() == 1 || plan.last() != Some(&0)) {
+            if later + len > MAX_PART {
+                return Err(too_long(&called(i, entry), entry.len()));
+            }
+            if size + len > MAX_PART {
                 plan.push(0);
                 size = later;
             }
@@ -421,6 +428,26 @@ impl Snapshot<'_> {
         }
         sync_dir(dir).map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
         Ok((parts, prev))
+    }
+}
+
+fn too_long(what: &str, len: usize) -> String {
+    format!("{what} needs {len} bytes, and a file of a snapshot holds at most 1 MiB")
+}
+
+/// What a person finds an entry by: its place in `SPLIT` and its name.
+fn called(i: usize, entry: &str) -> String {
+    let v = json::parse(entry).unwrap_or(Value::Null);
+    let word = |k: &str| get(&v, k).and_then(Value::as_str).unwrap_or("?").to_owned();
+    match SPLIT.get(i).copied().unwrap_or_default() {
+        "certs" => format!("the certificate {}", word("id")),
+        "nodes" => format!("the node {}", word("name")),
+        "routes" => format!("the route {}", word("name")),
+        _ => {
+            let line = v.as_str().and_then(json::parse).unwrap_or(Value::Null);
+            let seq = get(&line, "seq").and_then(Value::as_u64).unwrap_or(0);
+            format!("line {seq} of the ledger")
+        }
     }
 }
 
@@ -685,7 +712,12 @@ mod tests {
     use super::super::snapcheck;
     use super::*;
 
-    fn write(name: &str, certs: Vec<String>, ledger: Vec<String>) -> (PathBuf, u64, PrivateKey) {
+    /// Write the files of a snapshot, still under their hidden names.
+    fn hidden_files(
+        name: &str,
+        certs: Vec<String>,
+        ledger: Vec<String>,
+    ) -> (PathBuf, PrivateKey, Result<(u64, String), String>) {
         let dir = std::env::temp_dir().join(format!("ca-snap-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
@@ -706,7 +738,18 @@ mod tests {
             split: vec![("certs", certs), ("nodes", vec![]), ("ledger", ledger)],
             lines: None,
         };
-        let (parts, _) = snap.write(&dir, &key).expect("written");
+        let done = snap.write(&dir, &key);
+        (dir, key, done)
+    }
+
+    fn refused(name: &str, certs: Vec<String>, ledger: Vec<String>) -> (PathBuf, String) {
+        let (dir, _, done) = hidden_files(name, certs, ledger);
+        (dir, done.expect_err("written"))
+    }
+
+    fn write(name: &str, certs: Vec<String>, ledger: Vec<String>) -> (PathBuf, u64, PrivateKey) {
+        let (dir, key, done) = hidden_files(name, certs, ledger);
+        let (parts, _) = done.expect("written");
         let absent = reveal(&Pending {
             dir: dir.display().to_string(),
             first: 1,
@@ -778,13 +821,37 @@ mod tests {
     }
 
     #[test]
-    fn one_entry_that_is_longer_than_a_part_stands_alone() {
-        let big = format!("\"{}\"", "z".repeat(MAX_PART + 10));
-        let certs = vec!["\"a\"".to_owned(), big, "\"b\"".to_owned()];
+    fn an_entry_that_fits_into_no_file_stops_the_snapshot_and_is_named() {
+        let cert =
+            |id: &str, fill: usize| json::compact(&json!({"id": id, "sans": ["z".repeat(fill)]}));
+        // one that fills a file but for its frame has a file of its own, and that is not too long
+        let certs = vec![cert("a", 1), cert("big", MAX_PART - 3000), cert("b", 1)];
         let (dir, parts, _) = write("long", certs.clone(), vec![]);
-        assert_eq!(parts, 3);
         assert_eq!(joined(&dir, parts, "certs"), certs);
+        for n in 1..=parts {
+            let len = std::fs::metadata(dir.join(json_name(n)))
+                .expect("file")
+                .len();
+            assert!(len <= MAX_PART as u64, "{n}: {len}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+        let line = json::compact(&Value::from(json::compact(
+            &json!({"seq": 7, "sans": "z".repeat(MAX_PART)}),
+        )));
+        for (certs, lines, name) in [
+            (
+                vec![cert("a", 1), cert("big", MAX_PART)],
+                vec![],
+                "the certificate big needs",
+            ),
+            (vec![], vec![line], "line 7 of the ledger needs"),
+        ] {
+            let (dir, e) = refused("too-long", certs, lines);
+            assert!(e.starts_with(name) && e.contains("at most 1 MiB"), "{e}");
+            // nothing was written, not even what would have fitted
+            assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         let (dir, parts, _) = write("none", vec![], vec![]);
         assert_eq!((parts, joined(&dir, 1, "certs").len()), (1, 0));
         let _ = std::fs::remove_dir_all(&dir);

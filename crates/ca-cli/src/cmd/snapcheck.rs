@@ -11,13 +11,13 @@ use ca_core::json::{self, Value, get, json};
 use ca_core::{Fail, exit};
 use ca_pki::sshsig::{self, PublicKey};
 
-use super::snapshot::{FORMAT, TYPE, ZERO, hash};
+use super::snapshot::{FORMAT, MAX_PART, TYPE, ZERO, hash};
 use super::{die, print_json};
 use crate::Ctx;
 use crate::spec::Parsed;
 
-/// No file of ours comes near this. A longer one is not read.
-const MAX_READ: u64 = 16 * 1024 * 1024;
+/// No file is longer than this. One that is, is not read.
+const MAX_READ: u64 = MAX_PART as u64;
 
 /// The key a reader was given: whole, or as its fingerprint.
 pub(super) enum Known {
@@ -90,7 +90,7 @@ impl Good {
 fn read(file: &Path) -> Result<Vec<u8>, String> {
     let long = std::fs::metadata(file).map_err(|e| e.to_string())?.len() > MAX_READ;
     if long {
-        return Err("it is too long to be a snapshot".into());
+        return Err("it is longer than 1 MiB, so it is not a file of a snapshot".into());
     }
     std::fs::read(file).map_err(|e| e.to_string())
 }
@@ -150,6 +150,7 @@ impl Chain {
     /// A line may break the chain in three places only: where it was started again after a loss, at a
     /// first checkpoint, and at a later checkpoint that skips numbers. The last happens when another
     /// host was the primary for a time and archived the lines in between, so its epoch is higher.
+    /// `docs/exports.md` gives these rules to whoever writes a reader: change both together.
     fn add(&mut self, line: &str, file: u64, found: &mut Found) {
         self.lines += 1;
         let v = json::parse(line).unwrap_or(Value::Null);
@@ -157,19 +158,46 @@ impl Chain {
         let word = |k: &str| get(&v, k).and_then(Value::as_str).unwrap_or("");
         let (seq, epoch) = (num("seq"), num("epoch"));
         let (event, prev) = (word("event"), word("prev"));
+        // the number and hash of another line that this one names
+        let named = |k: &str| {
+            let l = get(&v, k)?;
+            Some((get(l, "seq")?.as_u64()?, get(l, "sha256")?.as_str()?))
+        };
+        // a checkpoint names the last line that was archived, which is the one before it
+        let checkpoint = event == "checkpoint"
+            && named("archived").is_some_and(|(n, h)| n.checked_add(1) == Some(seq) && h == prev);
         match &self.last {
             None if self.cut || (seq == 1 && prev == ZERO) => {}
-            None if event == "checkpoint" => found.note.push(format!(
+            None if checkpoint => found.note.push(format!(
                 "the ledger starts at line {seq} here: the CA host does not hold the earlier ones"
             )),
             None => found.bad.push(format!(
                 "{file}.json: the ledger starts at line {seq}, which is not the start of one: lines were taken out"
             )),
-            Some((_, h, _)) if prev == h => {}
-            Some((n, ..)) if event == "restored" && seq == 1 => found.note.push(format!(
-                "after line {n} the ledger was started again: a loss was accepted, or a backup restored"
-            )),
-            Some((n, _, e)) if event == "checkpoint" && seq > n + 1 && epoch > *e => {
+            Some((n, h, _)) if prev == h && n.checked_add(1) == Some(seq) => {}
+            Some((n, h, _)) if event == "restored" && seq == 1 && prev == ZERO => {
+                let head = named("previous_head");
+                if head.is_some_and(|(at, sha)| at == *n && sha != h) {
+                    found.bad.push(format!(
+                        "{file}.json: the ledger was started again after another line {n} than the one here: it was changed before that"
+                    ));
+                } else {
+                    let lost = match head {
+                        None => "The CA host did not know its last line any more".to_owned(),
+                        Some((at, _)) if at > *n => {
+                            format!("Lines {} to {at} are in no snapshot", n + 1)
+                        }
+                        Some((at, _)) if at < *n => {
+                            format!("The CA host had lost the lines after {at} before that")
+                        }
+                        Some(_) => "No line is missing here".to_owned(),
+                    };
+                    found.note.push(format!(
+                        "after line {n} the ledger was started again: a loss was accepted, or a backup restored. {lost}"
+                    ));
+                }
+            }
+            Some((n, _, e)) if checkpoint && seq > n + 1 && epoch > *e => {
                 found.note.push(format!(
                     "lines {} to {} of the ledger are not held by the CA host: another host was the primary then",
                     n + 1,
@@ -406,7 +434,11 @@ mod tests {
         let (mut c, mut found, mut prev) = (Chain::default(), Found::default(), ZERO.to_owned());
         for (seq, epoch, event, follows) in lines {
             let p = if *follows { prev.as_str() } else { ZERO };
-            let l = json::compact(&json!({"seq": seq, "epoch": epoch, "event": event, "prev": p}));
+            let mut l = json!({"seq": seq, "epoch": epoch, "event": event, "prev": p});
+            if let Some(o) = l.as_object_mut().filter(|_| *event == "checkpoint") {
+                o.insert("archived".into(), json!({"seq": seq - 1, "sha256": p}));
+            }
+            let l = json::compact(&l);
             c.add(&l, 1, &mut found);
             prev = hash(l.as_bytes());
         }
@@ -459,6 +491,64 @@ mod tests {
         is(&[(1, 1, "issued", true), (9, 1, "checkpoint", false)], 1, 0);
         is(&[(1, 1, "issued", true), (2, 2, "checkpoint", false)], 1, 0);
         is(&[(1, 1, "issued", true), (2, 1, "issued", false)], 1, 0);
+    }
+
+    #[test]
+    fn a_line_that_breaks_the_chain_has_to_name_the_one_before_the_break() {
+        let first =
+            "{\"seq\":1,\"epoch\":1,\"event\":\"issued\",\"prev\":\"".to_owned() + ZERO + "\"}";
+        let after = |next: Value| {
+            let (mut c, mut found) = (Chain::default(), Found::default());
+            c.add(&first, 1, &mut found);
+            c.add(&json::compact(&next), 2, &mut found);
+            (found.bad.len(), found.note.join(" "))
+        };
+        // a checkpoint of another host: its number and prev are those of the last archived line
+        let jump = |seq: u64, sha: &str| {
+            after(
+                json!({"seq": 9, "epoch": 2, "event": "checkpoint", "prev": "ab",
+                         "archived": {"seq": seq, "sha256": sha}}),
+            )
+        };
+        assert_eq!(jump(8, "ab").0, 0);
+        assert_eq!((jump(7, "ab").0, jump(8, "cd").0), (1, 1));
+        assert_eq!(
+            after(json!({"seq": 9, "epoch": 2, "event": "checkpoint", "prev": "ab"})).0,
+            1
+        );
+        // the hash fits and the number does not
+        let next = |seq: u64| {
+            after(
+                json!({"seq": seq, "epoch": 1, "event": "issued", "prev": hash(first.as_bytes())}),
+            )
+        };
+        assert_eq!((next(2).0, next(3).0, next(1).0), (0, 1, 1));
+        // started again: the head from before is the line here, a later one, an older one, or gone
+        let again = |head: Value| {
+            after(
+                json!({"seq": 1, "epoch": 1, "event": "restored", "prev": ZERO, "previous_head": head}),
+            )
+        };
+        let (bad, note) = again(json!({"seq": 1, "sha256": hash(first.as_bytes())}));
+        assert!(bad == 0 && note.contains("No line is missing"), "{note}");
+        let (bad, note) = again(json!({"seq": 5, "sha256": "ab"}));
+        assert!(
+            bad == 0 && note.contains("Lines 2 to 5 are in no snapshot"),
+            "{note}"
+        );
+        let (bad, note) = again(json!({"seq": 0, "sha256": "ab"}));
+        assert!(
+            bad == 0 && note.contains("lost the lines after 0"),
+            "{note}"
+        );
+        let (bad, note) = again(Value::Null);
+        assert!(
+            bad == 0 && note.contains("did not know its last line"),
+            "{note}"
+        );
+        assert_eq!(again(json!({"seq": 1, "sha256": "ab"})), (1, String::new()));
+        let odd = json!({"seq": 1, "epoch": 1, "event": "restored", "prev": "ab"});
+        assert_eq!(after(odd).0, 1);
     }
 
     #[test]
