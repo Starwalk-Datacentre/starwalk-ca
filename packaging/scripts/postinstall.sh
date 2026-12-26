@@ -1,5 +1,5 @@
 #!/bin/sh
-# Package postinstall (deb + rpm): account, directories, unit reload.
+# Package postinstall (deb + rpm): accounts, directories, unit reload.
 set -e
 # first install of starwalk-ca?  deb: "configure" with no previous version   rpm: 1
 first=""
@@ -9,8 +9,10 @@ case "${1:-}" in
 esac
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /usr/lib/sysusers.d/starwalk-ca.conf
-elif ! id ca >/dev/null 2>&1; then
-  useradd --system --home-dir /var/lib/ca --no-create-home --shell /usr/sbin/nologin ca
+else
+  for u in ca ca-link; do
+    id "$u" >/dev/null 2>&1 || useradd --system --user-group --home-dir "/var/lib/$u" --no-create-home --shell /usr/sbin/nologin "$u"
+  done
 fi
 if [ -d /run/systemd/system ]; then
   systemd-tmpfiles --create /usr/lib/tmpfiles.d/starwalk-ca.conf || true

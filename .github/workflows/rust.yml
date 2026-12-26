@@ -123,6 +123,7 @@ jobs:
           name: starwalk-ca-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/ca
+            target/${{ matrix.target }}/release/ca-link
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
             target/${{ matrix.target }}/release/examples/pkitool
@@ -150,8 +151,11 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: test tools
         run: sudo apt-get update -q && sudo apt-get install -y -q bats jq util-linux bsdextrautils openssh-client zsh fish
-      - name: test build (feature test-backend) and the agent
-        run: cargo build --locked -p ca-cli --features test-backend && cargo build --locked -p ca-agent
+      - name: test build (feature test-backend), the agent, ca-link and its stand-in platform
+        run: |
+          cargo build --locked -p ca-cli --features test-backend
+          cargo build --locked -p ca-agent
+          cargo build --locked -p ca-link --features standin --bins --examples
       - name: every suite
         run: CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
       - name: the one-line installer (get.sh)
@@ -161,6 +165,11 @@ jobs:
           sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca
           sudo env CA_ROOT_TESTS=1 CA_BIN="$PWD/target/debug/ca" CA_AGENT_DIR="$PWD/target/debug" \
             bats tests/rust/sealed-as-root.bats
+      - name: ca link with its two accounts
+        run: |
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ca-link
+          sudo env CA_ROOT_TESTS=1 CA_BIN="$PWD/target/debug/ca" CA_AGENT_DIR="$PWD/target/debug" \
+            bats tests/rust/link-as-root.bats
       - name: uninstall (the refusal and --dry-run)
         run: sudo env CA_BIN="$PWD/target/debug/ca" bats tests/rust/uninstall.bats
       - name: upgrade --file from a local tarball

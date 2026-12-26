@@ -115,7 +115,7 @@ jobs:
       - name: size, start-up and static linking budgets
         run: |
           mkdir -p check
-          cp target/${{ matrix.target }}/release/ca check/
+          cp target/${{ matrix.target }}/release/ca target/${{ matrix.target }}/release/ca-link check/
           cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv check/
           bash tests/rust/budgets.sh check
       # The same script CI's install and packages jobs use (rust.yml), so the tarball a
@@ -135,7 +135,7 @@ jobs:
         run: bash packaging/build-packages.sh "dist/starwalk-ca-$VERSION-${{ matrix.arch }}.tar.gz" dist
 
       # The SBOM lists every crate compiled into every binary this tarball ships: ca
-      # itself and the agents for both architectures that ca carries inside it. Syft reads
+      # itself, ca-link, and the agents for both architectures that ca carries inside it. Syft reads
       # them from the cargo-auditable data in each binary.
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         id: syft
@@ -146,7 +146,7 @@ jobs:
           SYFT: ${{ steps.syft.outputs.cmd }}
         run: |
           mkdir -p sbom/embedded
-          cp target/${{ matrix.target }}/release/ca sbom/ca
+          cp target/${{ matrix.target }}/release/ca target/${{ matrix.target }}/release/ca-link sbom/
           cp -R embed/x86_64 embed/aarch64 sbom/embedded/
           out="dist/starwalk-ca-$VERSION-${{ matrix.arch }}"
           "$SYFT" scan dir:sbom --quiet \

@@ -1753,6 +1753,7 @@ pub(super) fn adopt(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     // a standby signs no exports, and the copy below must not keep the key either. Should this host be
     // promoted again, readers get a new key and start over
     super::export::forget(&ctx.paths);
+    super::link::forget_all(ctx);
     if initialised {
         let data_aside = PathBuf::from(format!("{}.pre-adopt-{ts}", ctx.paths.data_dir.display()));
         let config_aside =

@@ -13,6 +13,7 @@ name = "ca"
 path = "src/main.rs"
 
 [dependencies]
+ca-link.workspace = true
 ca-pki.workspace = true
 ca-ssh.workspace = true
 serde_json.workspace = true

@@ -22,6 +22,14 @@ impl Shows {
             Self::All => "all",
         }
     }
+
+    pub fn from_word(w: &str) -> Option<Self> {
+        match w {
+            "own" => Some(Self::Own),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -24,6 +24,9 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Hardened timers.** `ca-renew` and `ca-ha` run as `ca` with `ProtectSystem=strict`,
   `NoNewPrivileges`, an empty capability set, a system-call filter, and write access only
   to `/var/lib/ca` and `/run/ca`.
+- **The network apart from the CA.** With a [link to a platform](link.md), signed snapshots leave the
+  host through `ca-link`, a program and an account of its own that can read no file of the CA. The
+  platform can answer with a number and ask for nothing. Without a link none of this runs.
 - **Passphrase at rest.** Sealed with `systemd-creds` (bound to this host's credential
   key, so a copied file is useless elsewhere) where available; otherwise a root-only file.
   An HA standby seals its own copy.

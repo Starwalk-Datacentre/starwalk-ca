@@ -55,7 +55,12 @@ done
 pass "release directory matches the tarball, no 1.2.x code"
 
 ca version | grep -qx "ca v$version" || fail "ca version is not v$version: $(ca version)"
-pass "ca version"
+"$rel/ca-link" version | grep -qx "ca-link v$version" || fail "ca-link is not v$version"
+pass "ca version, and ca-link has the same"
+id ca-link >/dev/null || fail "no 'ca-link' user"
+# until a platform is paired there is nothing of the link but the program and the account
+[[ ! -e /var/lib/ca-link ]] || fail "/var/lib/ca-link is there without a pairing"
+pass "the accounts"
 
 echo "correct horse battery staple" > "$work/pass"
 printf 'name = Install test CA\npassphrase-file = %s\npassphrase-store = file\nno-timer = yes\n' \
@@ -103,7 +108,9 @@ ca uninstall --purge --yes > "$work/uninstall" 2>&1 || { cat "$work/uninstall"; 
 for gone in /opt/starwalk-ca /etc/ca /var/lib/ca /usr/bin/ca /etc/systemd/system/ca-renew.service.d; do
   [[ -e "$gone" ]] && fail "$gone is still there after uninstall --purge"
 done
-id ca >/dev/null 2>&1 && fail "the 'ca' user is still there after uninstall --purge"
+for u in ca ca-link; do
+  id "$u" >/dev/null 2>&1 && fail "the '$u' user is still there after uninstall --purge"
+done
 pass "ca uninstall --purge removes everything, the audit entry included"
 
 echo "install-release: all checks passed for $version"
