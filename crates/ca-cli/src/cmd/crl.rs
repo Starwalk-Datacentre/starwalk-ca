@@ -8,8 +8,9 @@
 //! intermediate while one is in use, else the root) with the key `ca renew` already decrypts for its
 //! run, and holds the revocations of that CA's certificates (and those whose issuer the ledger does
 //! not know). It is made when a revocation is not on it yet, when it is past half its life, when it
-//! is damaged, and when another CA signs now. The list sits at `<data dir>/crl/ca.crl`; a renewal and
-//! `ca trust push` send it to the nodes whose agent takes one (`Sending`).
+//! is damaged, when another CA signs now, and when another host made a newer one (`superseded_by`).
+//! The list sits at `<data dir>/crl/ca.crl`; a renewal and `ca trust push` send it to the nodes whose
+//! agent takes one (`Sending`).
 //!
 //! A service that checks revocation wants a list from every CA in a chain, and refuses every client
 //! when one is missing or has ended. So with an intermediate the root has a list too, which it signs
@@ -269,6 +270,7 @@ pub(crate) enum Why {
     Damaged,
     Forced,
     Restored,
+    Superseded,
 }
 
 impl Why {
@@ -282,6 +284,7 @@ impl Why {
             Self::Damaged => "the list was unreadable",
             Self::Forced => "asked for",
             Self::Restored => "the CA was restored",
+            Self::Superseded => "the list on this host was not the newest",
         }
     }
 }
@@ -301,6 +304,9 @@ fn due(ctx: &Ctx, conf: &Config, at: i64) -> Result<Option<Why>, String> {
     let Some(have) = Crl::load(&file) else {
         return Ok(Some(Why::Damaged));
     };
+    if superseded_by(ctx, &have).is_some() {
+        return Ok(Some(Why::Superseded));
+    }
     if let Some(why) = outdated(&have, &want, at) {
         return Ok(Some(why));
     }
@@ -308,6 +314,20 @@ fn due(ctx: &Ctx, conf: &Config, at: i64) -> Result<Option<Why>, String> {
         return Ok(Some(Why::Issuer));
     }
     Ok(None)
+}
+
+/// The number of the list that was made last, as state.json has it.
+fn recorded(ctx: &Ctx) -> Option<u64> {
+    get(&State::load(&ctx.paths).doc, "crl")
+        .and_then(|c| get(c, "number"))
+        .and_then(Value::as_u64)
+}
+
+/// The number of a newer list than this one, made on another host. state.json goes to the standby and
+/// comes back from it, the list stays on the host that made it. So after a takeover and back this host
+/// still has the list it made before, and every node that got the newer one refuses it.
+fn superseded_by(ctx: &Ctx, have: &Crl) -> Option<u64> {
+    recorded(ctx).filter(|last| have.number().is_none_or(|n| n < *last))
 }
 
 /// A list that does not hold what it should, or is past half its life.
@@ -417,16 +437,13 @@ fn untrusted(e: String) -> Fail {
 /// a list whose file and record were both lost still outranks every list made before it. One count
 /// for the lists of every CA here, since a CA's list may move from one file to another.
 fn next_number(ctx: &Ctx, at: i64) -> u64 {
-    let recorded = get(&State::load(&ctx.paths).doc, "crl")
-        .and_then(|c| get(c, "number"))
-        .and_then(Value::as_u64);
     let kept = left_lists(ctx, 0).into_iter().map(|(l, _)| l);
     let last = [Crl::load(&path(ctx)), Crl::load(&root_file(ctx))]
         .into_iter()
         .flatten()
         .chain(kept)
         .filter_map(|l| l.number())
-        .chain(recorded)
+        .chain(recorded(ctx))
         .max()
         .unwrap_or(0);
     (last + 1).max(u64::try_from(at).unwrap_or(0))
@@ -632,13 +649,14 @@ pub(crate) struct Sending {
 const MAX_LISTS: usize = 4;
 
 /// What to send the nodes now: the list of the CA that signs, with an intermediate the root's, and
-/// those of CAs that signed before. None: there is no list, or none that a node would take, or a
-/// service reads the lists and would refuse every client, since the root's is missing.
+/// those of CAs that signed before. None: there is no list, or none that a node would take (one that
+/// has ended, or that a newer one replaced), or a service reads the lists and would refuse every
+/// client, since the root's is missing.
 pub(crate) fn sending(ctx: &Ctx, conf: &Config) -> Option<Sending> {
     let at = clock(now());
     let list = Crl::load(&path(ctx))?;
     let maker = signing_cert(conf).filter(|c| list.signed_by(c))?;
-    if list.next_update().is_none_or(|t| t <= at) {
+    if list.next_update().is_none_or(|t| t <= at) || superseded_by(ctx, &list).is_some() {
         return None;
     }
     let mut lists = vec![(list, maker)];
@@ -973,7 +991,8 @@ fn has_list(node: &str, hello: &Value, list: &Sending) -> (&'static str, String,
     }
 }
 
-/// The state of the list for `ca doctor` and the metrics. None: there is no list and none is wanted.
+/// The state of the list for `ca doctor` and the metrics. None: there is no list and none is wanted,
+/// or this host makes none (a standby may still have one from when it was the primary).
 pub(crate) struct Health {
     /// `ok`, `warn` or `fail`
     pub level: &'static str,
@@ -985,6 +1004,9 @@ pub(crate) struct Health {
 }
 
 pub(crate) fn health(ctx: &Ctx, conf: &Config, at: i64) -> Option<Health> {
+    if ca_core::ha::blocks_changes(&ca_core::ha::role(&ctx.paths)) {
+        return None;
+    }
     let at = clock(at);
     let file = path(ctx);
     let (wanted, other) = match entries(conf, &ctx.paths, at) {
@@ -1035,7 +1057,15 @@ pub(crate) fn health(ctx: &Ctx, conf: &Config, at: i64) -> Option<Health> {
     let number = crl.number().unwrap_or(0);
     let listed = crl.revoked().len();
     let when = Utc::from_unix(next).iso();
-    let (level, message, hint) = if next <= at {
+    let (level, message, hint) = if let Some(last) = superseded_by(ctx, &crl) {
+        (
+            "warn",
+            format!(
+                "CRL {number} is not the newest: {last} was made after it, and a node that has that one refuses this one"
+            ),
+            "sudo ca crl build (ca renew does it on its next run)",
+        )
+    } else if next <= at {
         (
             "fail",
             format!("the CRL expired on {when}"),

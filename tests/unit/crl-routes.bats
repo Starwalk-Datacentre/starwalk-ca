@@ -27,6 +27,9 @@ accepts() {
 }
 check() { "$CA" doctor --json 2>/dev/null | jq -r --arg id "$1" '[.checks[] | select(.id == $id) | "\(.status) \(.message)"] | first // "absent"'; }
 later() { echo $(( $(date +%s) + $1 * 86400 )); }
+number() { "$CA" crl show --json 2>/dev/null | jq -r .number; }
+# on_node <dir on the node>: the number of the first list there, which is the one of the CA that signs
+on_node() { printf '%d\n' "0x$(openssl crl -in "$1/ca.crl" -noout -crlnumber | cut -d= -f2 | sed 's/^0x//')"; }
 
 @test "a route checks revocation only when asked: the config of both ends names the list, for nginx and haproxy" {
   pki root; add
@@ -142,4 +145,36 @@ later() { echo $(( $(date +%s) + $1 * 86400 )); }
   run "$CA" trust push --all; [ "$status" -eq 0 ]; [ "$(lists "$APP")" = 1 ]
   [ "$(jq -c '[.nodes[].crl] | unique' "$CA_HOME/config/state.json")" = '[null]' ]
   [ "$(check root_crl)" = absent ]; [ ! -e "$CA_HOME/pki/crl/root.crl" ]
+}
+
+# take_over <home> <old primary's home>: the standby becomes the primary, and the old one its standby
+take_over() {
+  CA_HOME="$1" "$CA" ha promote --yes --force -q
+  CA_HOME="$2" "$CA" ha sync --force -q 2>/dev/null || true         # learns that it is fenced
+  export STB="$2" CA_HOME="$1"
+  "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.8 --yes --force -q
+}
+
+@test "after a takeover and back the first host makes a new list: the nodes have a newer one than it kept" {
+  setup_ha; pki intermediate; add --check-revocation; "$CA" renew --route web -q
+  "$CA" cert revoke outreach_web.test --yes -q
+  first="$CA_HOME" second="$STB"; a="$(number)"
+  enroll_standby -q
+  take_over "$second" "$first"
+  sleep 1; run "$CA" renew --due; echo "$output"; [ "$status" -eq 0 ]
+  b="$(number)"; [ "$b" -gt "$a" ]                                  # the second host made its own, with the same entries
+  [ "$(on_node "$APP")" = "$b" ]
+  # the first one is a standby now: its list is of no use, and nothing is said of it
+  [ "$(CA_HOME="$first" check crl)" = absent ]
+  take_over "$first" "$second"
+  [ "$(number)" = "$a" ]                                            # the list it kept
+  [[ "$(check crl)" == "warn "*"$b"* ]]
+  run "$CA" trust push --all; echo "$output"; [ "$status" -eq 0 ]; [[ "$output" != *"revocation list"* ]]
+  [ "$(on_node "$APP")" = "$b" ]
+  sleep 1; run "$CA" renew --due; echo "$output"; [ "$status" -eq 0 ]
+  [[ "$output" != *"did not get the revocation list"* ]]
+  c="$(number)"; [ "$c" -gt "$b" ]; [ "$(on_node "$APP")" = "$c" ]; [ "$(on_node "$OUT")" = "$c" ]
+  [[ "$(check crl)" == "ok "* && "$(check app-01.crl)" == "ok "* ]]
+  # and once is enough
+  : > "$FAKE/calls"; "$CA" renew --due -q; [ "$(number)" = "$c" ]; ! grep -q ' crl' "$FAKE/calls"
 }
