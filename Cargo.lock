@@ -194,6 +194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ca-link"
+version = "2.4.0"
+dependencies = [
+ "aws-lc-rs",
+ "ca-core",
+ "ca-pki",
+ "rustls",
+ "serde_json",
+]
+
+[[package]]
 name = "ca-pki"
 version = "2.4.0"
 dependencies = [

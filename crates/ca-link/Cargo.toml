@@ -1,0 +1,33 @@
+[package]
+name = "ca-link"
+description = "The link to a platform: how signed snapshots leave the CA host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ca-core.workspace = true
+aws-lc-rs.workspace = true
+rustls.workspace = true
+
+[dev-dependencies]
+ca-pki.workspace = true
+serde_json.workspace = true
+
+[features]
+# the other end of the link, for tests and for the two stand-ins (never in releases)
+standin = []
+
+[[example]]
+name = "standin-ca"
+required-features = ["standin"]
+
+[[example]]
+name = "standin-platform"
+required-features = ["standin"]
+
+[lints]
+workspace = true
