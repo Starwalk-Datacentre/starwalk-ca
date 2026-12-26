@@ -35,6 +35,7 @@ before or beside the binary: the installers and the scripts the control plane se
 | `crates/ca-pki` | Keys, certificate signing and the CA itself (AWS-LC) |
 | `crates/ca-ssh` | The built-in SSH client (`russh`): pinned host keys, exec only, bounded replies |
 | `crates/ca-proto` | The node protocol, shared by the control plane and the agent |
+| `crates/ca-link` | The connection that carries signed snapshots to a platform. No command uses it yet. Its two stand-ins are test tools |
 | `crates/ca-agent` | The node agent and its root helper, `ca-agent` and `ca-agent-priv` |
 | `templates/` | Service templates, cert profiles and config snippets, compiled into `ca` |
 | `fuzz/` | Fuzz targets for everything that parses what a node sends |
