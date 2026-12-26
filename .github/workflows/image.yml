@@ -186,7 +186,8 @@ jobs:
             cp "$src/ca" "$dist/$platform/ca"
             cp -R "$src/templates" "$src/node" "$src/LICENSE" "$dist/$platform/"
             # NOTICE and the third party licences ship from 2.0.1; 2.0.0's tarball has neither
-            for f in NOTICE THIRD_PARTY_LICENSES.md; do
+            # and neither has a release before `ca link` a ca-link
+            for f in NOTICE THIRD_PARTY_LICENSES.md ca-link; do
               if [ -f "$src/$f" ]; then cp "$src/$f" "$dist/$platform/"; fi
             done
           done

@@ -99,6 +99,7 @@ way: with each renewal, and with `ca trust push`.
 | `/opt/starwalk-ca/releases/<v>/`, `current`, `previous` | root | the code; `ca upgrade --rollback` flips `current` back |
 | `/etc/ca/` (`ca.conf`, `ca.local.conf`, `templates/`, `credstore/`) | root:ca, 750 | configuration; root edits, `ca` reads |
 | `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `issued/`, `audit.jsonl`, `ledger.head`, `ledger-archive/`, `export/`, `ha/`) | ca, 700 | data |
+| `/var/lib/ca-link/` (`out/`, `state/`) | `out/` ca, `state/` ca-link | only with a [link to a platform](link.md): what is to be sent, and how far it has come |
 | `/run/ca/` | ca | locks |
 
 Root runs `ca`, and `ca` immediately re-executes itself as the unprivileged `ca` user
@@ -108,6 +109,10 @@ inherited file descriptor. A few commands stay root because they change root-own
 things: `init`, `upgrade`, `migrate`, `backup`, `restore`, `uninstall`,
 `pki use-intermediate`, `pki root`, `ha standby`, `ha adopt`, `ha recv`. `ca tui` does
 not drop; every command it starts goes through the same gate.
+
+`link add`, `link send` and `link rm` start as root too, because only root can start a program as
+another account: `ca-link`, which has the network and nothing of the CA. They do that first and are
+`ca` for the rest. See [linking the CA to a platform](link.md#two-accounts).
 
 The systemd units run as `ca` with `ProtectSystem=strict`, `NoNewPrivileges`, a private
 `/tmp`, and write access only to `/var/lib/ca` and `/run/ca`.

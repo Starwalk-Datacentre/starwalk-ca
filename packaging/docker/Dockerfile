@@ -72,7 +72,7 @@ RUN set -eu; \
     target="$(cat /rust_arch)-unknown-linux-musl"; \
     cargo build --locked --release --target "$target"; \
     mkdir -p /out; \
-    cp "target/$target/release/ca" /out/ca; \
+    cp "target/$target/release/ca" "target/$target/release/ca-link" /out/; \
     mkdir -p /out/node; \
     cp -R templates LICENSE NOTICE THIRD_PARTY_LICENSES.md /out/; \
     cp node/install.sh /out/node/

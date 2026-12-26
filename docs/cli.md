@@ -18,6 +18,9 @@ everything that does not need root.
 | `ca export snapshot <reader> --out <dir>` | Write the state of this CA as a signed file for one reader: [exports](exports.md). `--all` shows the reader every certificate, node and route and the ledger; `--restart` starts the reader over with a new id |
 | `ca export verify <file or folder> --key <key>` | Check such files: the signature, and in a folder that none is missing or changed. Works on any machine, without a CA |
 | `ca export key` | The public key this host signs exports with, to hand to whoever reads them. Made the first time; not in a backup and not on a standby, so a CA that was restored or promoted has a new one |
+| `ca link add <name>` | Pair this CA with a [platform that shows it](link.md): asks for the string the platform made, and prints the fingerprint to compare there. `--own` shows it the CA alone, `--all` every node, route and certificate too |
+| `ca link send [<name>]` | Send the paired platforms the state of this CA now |
+| `ca link status` / `ca link rm <name>` | What each platform has and what is in the way; stop sending and delete the keys of the link |
 | `ca crl show` / `ca crl build` | The certificate revocation list the CA makes from the [ledger](ledger.md)'s revocations: its number, dates and revoked serials, and making it now. `ca renew` keeps it current and sends it to the nodes it renews on. With an intermediate and the root key offline, `ca crl build --root-key <file>` makes the root's own list once a year |
 | `ca cert revoke <id>` | Replace a cert now with a new key (the old serial is recorded); `--remove` deletes a standalone one |
 | `ca route add\|rm\|ls\|show` | mTLS routes; `ca route member add\|rm` changes their pools |
@@ -134,6 +137,7 @@ Stable, for scripts:
 | `/var/lib/ca/audit.jsonl` | The audit log |
 | `/var/lib/ca/pki/ledger.jsonl` | The [ledger](ledger.md): every signature and revocation |
 | `/var/lib/ca/export/` | The key this host signs [exports](exports.md) with, and how far each reader has come. Not in a backup, not on a standby |
+| `/var/lib/ca-link/` | Only with a [link](link.md): what is to be sent, and the key of the link. Not in a backup, not on a standby |
 | `/opt/starwalk-ca/` | The software (`get.sh` and `install.sh`), one directory per release |
 | `/usr/lib/starwalk-ca/` | The software (packages) |
 

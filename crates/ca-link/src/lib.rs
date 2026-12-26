@@ -8,9 +8,13 @@
 //! - [`pair`]: what the CA hands over at the pairing
 //! - [`tls`]: the connection, with one pinned key on each side
 //! - [`call`]: the two calls and their answers
+//! - [`folder`]: where `ca` leaves what is to be sent, and finds how far it has come
+//! - [`send`]: sending what waits there
 
 pub mod call;
+pub mod folder;
 pub mod pair;
+pub mod send;
 #[cfg(any(test, feature = "standin"))]
 pub mod standin;
 pub mod string;

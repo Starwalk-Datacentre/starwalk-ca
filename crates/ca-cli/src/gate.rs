@@ -17,7 +17,7 @@ use ca_core::paths::Layout;
 use rustix::process::{Gid, Uid};
 
 /// Commands that stay root (`CA_ROOT_COMMANDS`).
-const ROOT_COMMANDS: &str = " init upgrade update migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset ";
+const ROOT_COMMANDS: &str = " init upgrade update migrate backup restore uninstall pki:use-intermediate pki:root ha:standby ha:adopt ha:recv profile:new profile:set profile:rm profile:reset link:add link:send link:rm link:remove link:delete ";
 
 /// Files root opened for a command that runs as `ca` afterwards: `--pass-file`.
 #[derive(Debug, Default)]
@@ -116,7 +116,7 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
             &format!("Run the TUI as root (sudo ca tui) or as the '{ca_user}' user"),
         );
     }
-    let key = if matches!(cmd, "pki" | "ha" | "profile") {
+    let key = if matches!(cmd, "pki" | "ha" | "profile" | "link") {
         format!("{cmd}:{}", args.get(1).map_or("", String::as_str))
     } else {
         cmd.to_owned()
@@ -193,6 +193,22 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
     }
 
     drop_to(ctx, &ca_user, &account)
+}
+
+/// Root is done with what only root can do: go on as the `ca` account. In a single directory there is
+/// one account, and nothing changes. `Err` carries the exit code.
+pub(crate) fn become_ca(ctx: &mut crate::Ctx) -> Result<(), u8> {
+    if ctx.paths.layout != Layout::Fhs || !rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let user = ctx.paths.ca_user.clone();
+    let Some((_, account)) = passwd_lookup(&|n, _| n == user) else {
+        ctx.out.err(&format!(
+            "System user '{user}' is missing — re-run install.sh"
+        ));
+        return Err(exit::PRECOND);
+    };
+    drop_to(ctx, &user, &account)
 }
 
 fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8> {

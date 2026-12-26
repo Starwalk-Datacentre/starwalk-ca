@@ -10,6 +10,7 @@ mod ha;
 mod init;
 mod inventory;
 pub(crate) mod ledger;
+mod link;
 mod live;
 mod migrate;
 mod nodeops;
@@ -115,6 +116,10 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "export key" => export::key(ctx),
         "export snapshot" => snapshot::snapshot(ctx, p),
         "export verify" => snapcheck::verify(ctx, p),
+        "link add" => link::add(ctx, spec, p),
+        "link status" => link::status(ctx),
+        "link send" => link::send(ctx, p),
+        "link rm" => link::rm(ctx, p),
         "crl show" => crl::show(ctx, p),
         "crl build" => crl::build(ctx, p),
         "renew" => crate::renew::renew(ctx, spec, p),
