@@ -113,7 +113,7 @@ One JSON object. Keys may be added; a reader ignores what it does not know.
 | `prev` | SHA-256 of the file before it, its newline included. 64 zeros for the first |
 | `made_at`, `next_due` | When it was made. `next_due` is null: no timer makes these files |
 | `part`, `parts` | Its place in a snapshot of more than one file |
-| `heads` | `ledger`: `seq` and `sha256` of the last line. Null if the ledger is not to be trusted, left out if there is none yet |
+| `heads` | `ledger`: `seq` and `sha256` of the last line, and `chain`, see below. Null if the ledger is not to be trusted, left out if there is none yet |
 | `body` | `pki`, `trust`, `lists`, `doctor`, and with `--all` also `certs`, `nodes`, `routes`, `ledger` |
 
 A key of `body` that is left out was not shown. An empty list means there is none.
@@ -122,14 +122,20 @@ A key of `body` that is left out was not shown. An empty list means there is non
 |---|---|
 | `pki` | `signing` (`root` or `intermediate`), `root`, `intermediate`, `root_key_online`, and with `--all` `certs_by_signer`. The two CAs have `subject`, `not_after`, `fingerprint` and `days_left`. `intermediate` is null while the root signs, and either is null if its certificate cannot be read |
 | `trust` | For each certificate of the bundle: `subject`, `sha256`, `not_after`, `ca` |
-| `lists` | For each revocation list: `issuer`, `number`, `this_update`, `next_update`, and with `--all` `entries` |
+| `lists` | For each revocation list: `issuer`, `issuer_sha256`, `number`, `this_update`, `next_update`, and with `--all` `entries` |
 | `doctor` | For each check: `section`, `id`, `status` |
-| `certs` | `id`, `node`, `service`, `type`, `route`, `role`, `group`, `enabled`, `profile`, `cn`, `sans`, `serial`, `signed_by`, `not_before`, `not_after`, `sha256`, `last_success`, `last_attempt`, `failed_step`, `failures`, `status` |
+| `certs` | `id`, `node`, `service`, `type`, `route`, `role`, `group`, `enabled`, `profile`, `cn`, `sans`, `serial`, `signed_by`, `issuer_sha256`, `not_before`, `not_after`, `sha256`, `last_success`, `last_attempt`, `failed_step`, `failures`, `status` |
 | `nodes` | `name`, `ip`, `ssh_port`, `host_key_fp`, `distro_family`, `agent`, `reachable`, `last_seen`, `last_check` |
 | `routes` | `name`, `domain`, `outreach_nodes`, `app_nodes` |
 | `ledger` | One text for each line, see below |
 
 In `certs` and `nodes` a value that is not known, or does not apply, is null.
+
+`issuer_sha256` is the fingerprint of the CA certificate that signed, written like the ones in `trust`.
+It tells two CA certificates with the same name apart, for example after the intermediate was replaced.
+For a certificate it comes from the active file of the ledger, so it is null once the line of an expired
+certificate has moved to the archive. For a list it is null if no CA certificate on the host fits its
+signature.
 
 The parts of one snapshot have numbers that follow each other, and the same `parts`, `made_at`, `epoch`
 and `heads`. `certs`, `nodes`, `routes` and `ledger` go on from part to part, and the other keys of
@@ -152,3 +158,15 @@ There are three breaks that are not a fault. A reader should show each of them, 
 | A later one with number 1 | Its `event` is `restored` and its `prev` is 64 zeros. The ledger was damaged or lost and began anew. `previous_head` names the last line the CA host knew of. If that has the number of the last line you have, its hash must be the same. If its number is higher, the lines in between were lost before you got them. If it is lower or null, the CA host had lost lines that you have |
 
 After a file that is missing, the next line cannot be compared with anything.
+
+### Which ledger it is
+
+`heads.ledger.chain` counts the ledgers that this reader was told of, from 1. It goes up by one when the
+last line that the reader was told of is no longer in the ledger: a loss was accepted, a backup was
+restored, or after a failover another host went on without that line. Moving lines to the archive does
+not change it. So a reader without `--all` learns that the ledger is another one, which the number and
+the hash alone do not show.
+
+With `--all`, the lines show it too, and they are what counts: if the number went up and no `restored`
+line came with it, the ledger was changed. If the CA host cannot tell, because it does not hold the lines
+of that time, the number stays the same. It is what the CA says about itself, and no proof.
