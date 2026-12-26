@@ -33,13 +33,34 @@ setup() {
     while [[ "$d" != / ]]; do chmod o+x "$d"; d="$(dirname "$d")"; done
   done
   FHS=(env -u CA_HOME CA_ETC_DIR="$E" CA_STATE_DIR="$V" CA_RUN_DIR="$R")
-  P="$BATS_TEST_TMPDIR/platform"; mkdir "$P"
-  "$(dirname "$CA")/examples/standin-platform" "$P" --port 0 > "$P/log" 2>&1 3>&- & PID=$!
-  for _ in $(seq 100); do [[ -s "$P/log" ]] && break; sleep 0.05; done
-  STRING="$(head -1 "$P/log")"
+  # not the systemctl of this machine: this one writes down what it is asked, and has one timer
+  SYS="$BATS_TEST_TMPDIR/systemctl"; mkdir -p "$SYS/bin"; echo inactive > "$SYS/timer"; : > "$SYS/calls"
+  cat > "$SYS/bin/systemctl" <<EOF
+#!/bin/bash
+echo "\$*" >> "$SYS/calls"
+case "\$1" in
+  enable) [[ ! -e "$SYS/refuses" ]] || exit 1; echo active > "$SYS/timer" ;;
+  start) echo active > "$SYS/timer" ;;
+  stop) echo inactive > "$SYS/timer" ;;
+  is-active) cat "$SYS/timer"; grep -qx active "$SYS/timer" ;;
+esac
+EOF
+  chmod 755 "$SYS/bin/systemctl"; PATH="$SYS/bin:$PATH"
+  P="$BATS_TEST_TMPDIR/platform"; platform "$P"; PID="${PIDS[0]}"
 }
 
-teardown() { [[ -z "${PID:-}" ]] || kill -KILL "$PID" 2>/dev/null || true; }
+teardown() {
+  local p; for p in "${PIDS[@]}"; do { kill -KILL "$p" && wait "$p"; } 2>/dev/null || true; done
+  [[ -z "${MADE:-}" ]] || rmdir /run/systemd/system
+}
+
+PIDS=()
+platform() {   # <folder>: a platform that waits for a pairing; its string is in STRING
+  mkdir "$1"
+  "$(dirname "$CA")/examples/standin-platform" "$1" --port 0 > "$1/log" 2>&1 3>&- & PIDS+=("$!")
+  for _ in $(seq 100); do [[ -s "$1/log" ]] && break; sleep 0.05; done
+  STRING="$(head -1 "$1/log")"
+}
 
 add() { printf '%s\n' "$STRING" | "${FHS[@]}" "$CA" link add panel "$@"; }
 as() { local u="$1"; shift; setpriv --reuid="$u" --regid="$u" --init-groups "$@"; }
@@ -117,4 +138,52 @@ who() { stat -c '%U:%G %a' "$1"; }
   # an account that is not there: nothing is made as root instead
   run env -u CA_HOME CA_ETC_DIR="$E" CA_STATE_DIR="$V" CA_RUN_DIR="$R" CA_USER=nobody-here "$CA" link add panel --own <<< "$STRING"
   [ "$status" -eq 3 ]; [[ "$output" == *"nobody-here"* ]]
+}
+
+@test "root: what the timer starts needs no root: ca makes the snapshot, and ca-link sends it" {
+  sender="$(dirname "$(readlink -f "$CA")")/ca-link"
+  ( umask 077; add --own -q )
+  I="$(basename "$L"/out/*)"
+  as ca env -u CA_HOME "${FHS[@]:1}" bash -c 'umask 077; "$0" link run' "$CA"
+  [ ! -e "$P/1.json" ]; [ "$(who "$L/out/$I/1.json")" = "ca:ca-link 640" ]
+  as ca-link env -i "$sender" run "$L"
+  [ -f "$P/1.json" ]; [ "$(who "$L/state/$I.json")" = "ca-link:ca 640" ]
+  # nothing is due, for either
+  [ -z "$(as ca "${FHS[@]}" "$CA" link run)" ]; [ -z "$(as ca-link "$sender" run "$L")" ]
+  # and with cron, root does both
+  "${FHS[@]}" "$CA" crl build -q; "${FHS[@]}" "$CA" link run
+  [ -f "$P/2.json" ]; [ "$(who "$V/export/readers.json")" = "ca:ca 600" ]
+  [ "$(find "$V" "$L/out" "$L/state" -user root | wc -l)" -eq 0 ]
+}
+
+@test "root: a pairing turns the timer on, the last one that goes turns it off, and off by hand stays off" {
+  # ca looks for this folder to tell whether systemd runs here
+  [[ -d /run/systemd/system ]] || { mkdir -p /run/systemd/system; MADE=1; }
+  asked() { grep -c -- "^$1" "$SYS/calls" || true; }
+  pair() { platform "$BATS_TEST_TMPDIR/$1"; printf '%s\n' "$STRING" | "${FHS[@]}" "$CA" link add "$1" --own; }
+  rm_link() { : > "$SYS/calls"; "${FHS[@]}" "$CA" link rm "$1" -y -q; }
+
+  # not for a pairing that failed
+  good="$STRING"; STRING="${STRING%:*}:00000000000000000000000000000000"
+  run add --own; [ "$status" -eq 1 ]; [ "$(asked enable)" = 0 ]
+  STRING="$good"; run add --own
+  [ "$status" -eq 0 ]; [[ "$output" == *"within five minutes"* ]]; [ "$(grep enable "$SYS/calls")" = "enable --now ca-link.timer" ]
+  # once in the audit log, though two processes did it
+  [ "$(jq -r 'select(.verb == "link add" and .result == "ok") | .verb' "$V/audit.jsonl" | wc -l)" -eq 1 ]
+
+  # nothing runs while a link goes, and the others get theirs after it
+  pair two; rm_link two
+  [ "$(asked "stop ca-link.timer ca-link.service ca-export.service")" = 1 ]; [ "$(cat "$SYS/timer")" = active ]; [ "$(asked disable)" = 0 ]
+  # somebody turned it off
+  pair three; echo inactive > "$SYS/timer"; rm_link three; [ "$(cat "$SYS/timer")" = inactive ]
+  rm_link panel; [ "$(asked "disable ca-link.timer")" = 1 ]; [ "$(asked start)" = 0 ]
+
+  # the package on a host that has a CA: with a link this timer too, and not without
+  package() { : > "$SYS/calls"; CA_CONF="$E/ca.conf" CA_DATA_DIR="$V" CA_LINK_DIR="$L" sh "$REPO_ROOT/packaging/restore-timers.sh" >/dev/null; }
+  package; [ "$(asked "enable --now ca-renew.timer")" = 1 ]; [ "$(asked "enable --now ca-link.timer")" = 0 ]
+  pair five; package; [ "$(asked "enable --now ca-link.timer")" = 1 ]
+
+  # it cannot be turned on: the pairing stands, and that is said
+  touch "$SYS/refuses"; run pair four
+  [ "$status" -eq 0 ]; [[ "$output" == *"Nothing is sent by itself"* ]]
 }

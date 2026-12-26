@@ -40,6 +40,7 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 | `<node> did not answer: …` | The node is down, or the network or its firewall is in the way. Its certs are skipped this run and the others still renew. When it is back: `sudo ca renew --node <node>` |
 | `… is disabled` | `sudo ca cert enable <id>` |
 | `Another 'ca renew' is already running` | The timer is busy. Try again in a minute |
+| A platform has had nothing for hours | `ca link status`, then `journalctl -u ca-link -u ca-export`. See [linking a platform](link.md#sending) |
 | Nothing renews by itself | `systemctl status ca-renew.timer`, and `journalctl -u ca-renew` for the reason |
 | `the bundle does not hold the root this node pins` or `…does not chain to the pinned root` | The node pins a different root than this CA's, so it refused the bundle and kept the trust it had. If you rebuilt the CA with a new root on purpose: on the control plane `ca trust show --pin`, put those lines in `/etc/ca-agent/root.pin` on the node, then `sudo ca trust push --node <node>`. If you did not, find out why before anything is pushed. `ca doctor` names the nodes ([the root pin](agent-protocol.md#the-root-pin)) |
 | `CA passphrase unavailable` | `sudo ca doctor` gives the exact command to restore it |

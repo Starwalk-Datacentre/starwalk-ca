@@ -92,6 +92,9 @@ contents:
   - src: /usr/lib/starwalk-ca/ca
     dst: /usr/bin/ca
     type: symlink
+  - src: /usr/lib/starwalk-ca/ca-link
+    dst: /usr/bin/ca-link
+    type: symlink
   - src: ./packaging/systemd/ca-renew.service
     dst: /usr/lib/systemd/system/ca-renew.service
   - src: ./packaging/systemd/ca-renew.timer
@@ -100,6 +103,12 @@ contents:
     dst: /usr/lib/systemd/system/ca-ha.service
   - src: ./packaging/systemd/ca-ha.timer
     dst: /usr/lib/systemd/system/ca-ha.timer
+  - src: ./packaging/systemd/ca-export.service
+    dst: /usr/lib/systemd/system/ca-export.service
+  - src: ./packaging/systemd/ca-link.service
+    dst: /usr/lib/systemd/system/ca-link.service
+  - src: ./packaging/systemd/ca-link.timer
+    dst: /usr/lib/systemd/system/ca-link.timer
   - src: ./packaging/sysusers.d/starwalk-ca.conf
     dst: /usr/lib/sysusers.d/starwalk-ca.conf
   - src: ./packaging/tmpfiles.d/starwalk-ca.conf

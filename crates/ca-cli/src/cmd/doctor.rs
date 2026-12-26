@@ -23,7 +23,7 @@ use ca_core::time::{Utc, now, parse_iso};
 use ca_core::{Fail, VERSION, exit};
 use ca_pki::x509::Cert;
 
-use super::{classify, flag, live, nodeops, print_json, templates};
+use super::{classify, flag, link, live, nodeops, print_json, templates};
 use crate::Ctx;
 use crate::remote::{self, Link, agent_raw, hello_json};
 use crate::spec::Parsed;
@@ -108,6 +108,8 @@ mod checks {
             HA_ROLE = ("HA", "role");
             HA_STANDBY = ("HA", "standby");
             HA_SYNC = ("HA", "sync");
+            LINKS_SENDING = ("Links", "sending");
+            LINKS_TIMER = ("Links", "timer");
             HOST_DISK = ("Host", "disk");
             HOST_TIME = ("Host", "time");
             HOST_WRITABLE = ("Host", "writable");
@@ -257,6 +259,7 @@ fn checked(ctx: &Ctx, offline: bool) -> Checks {
         scheduling(ctx, &conf, &mut c);
     }
     ha_checks(ctx, &conf, offline, &mut c);
+    links(ctx, &mut c);
     host(ctx, &mut c);
     if config_ok {
         notifications(ctx, &conf, &mut c);
@@ -1526,6 +1529,57 @@ fn scheduling(ctx: &Ctx, conf: &Config, c: &mut Checks) {
             "warn",
             "the old cron job /etc/cron.d/ca-renewal still exists",
             "sudo ca migrate --layout (moves to the timer), or remove it",
+        );
+    }
+}
+
+/// The platforms this CA sends snapshots to. Nothing is said while there is none.
+fn links(ctx: &Ctx, c: &mut Checks) {
+    let (known, bad) = link::troubles(ctx);
+    if known == 0 {
+        return;
+    }
+    if link::timer_here(&ctx.paths) {
+        let on = systemctl(&["is-enabled", link::TIMER]) == "enabled"
+            && systemctl(&["is-active", link::TIMER]) == "active";
+        let (status, msg) = if on {
+            ("ok", format!("{} is enabled and active", link::TIMER))
+        } else {
+            (
+                "warn",
+                format!("{} is not running: nothing is sent by itself", link::TIMER),
+            )
+        };
+        let hint = format!("sudo systemctl enable --now {}", link::TIMER);
+        c.add(
+            checks::LINKS_TIMER,
+            status,
+            &msg,
+            if on { "" } else { &hint },
+        );
+    } else {
+        c.add(
+            checks::LINKS_TIMER,
+            "info",
+            "systemd is not running here: let 'ca link run' start every five minutes yourself",
+            "",
+        );
+    }
+    if bad.is_empty() {
+        c.add(
+            checks::LINKS_SENDING,
+            "ok",
+            &format!("{known} platform(s) get what is new"),
+            "",
+        );
+    } else {
+        let join =
+            |f: fn(&(String, String)) -> &str| bad.iter().map(f).collect::<Vec<_>>().join("; ");
+        c.add(
+            checks::LINKS_SENDING,
+            "warn",
+            &join(|b| &b.0),
+            &join(|b| &b.1),
         );
     }
 }

@@ -8,6 +8,9 @@
 //!
 //! `add`, `send` and `rm` begin as root, because only root can start a program as another account.
 //! They do that first, and are `ca` for the rest.
+//!
+//! The timer needs no root: ca-export.service makes what is due as `ca` (`ca link run`), and after it
+//! ca-link.service sends what waits as `ca-link` (`ca-link run`).
 
 use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -28,13 +31,17 @@ use ca_link::tls::PublicKey;
 use ca_pki::sshsig;
 
 use super::export::Shows;
-use super::snapshot::{self, Run};
+use super::snapshot::{self, Run, When};
 use super::{confirm, die, flag, print_json, usage};
 use crate::spec::{CommandSpec, Parsed};
 use crate::{Ctx, gate};
 
 /// The program and the account that have the network.
 pub(super) const ACCOUNT: &str = "ca-link";
+
+/// What sends by itself.
+pub(super) const TIMER: &str = "ca-link.timer";
+const SERVICES: [&str; 2] = ["ca-link.service", "ca-export.service"];
 
 /// Is this an installation with accounts of its own? In a single directory (a container, a test)
 /// everything belongs to whoever runs `ca`.
@@ -249,10 +256,70 @@ fn links(ctx: &Ctx, f: &Folder) -> Result<Vec<(String, Paired)>, Fail> {
     Ok(l)
 }
 
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+/// Does a timer of systemd send here?
+pub(super) fn timer_here(paths: &Paths) -> bool {
+    accounts(paths) && super::init::has_systemd()
+}
+
+fn systemctl(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Set for the process that pairs, when root waits for it.
+const INNER: &str = "CA_LINK_ADD";
+
+/// Pairing ends as `ca`, and only root can turn on the timer. So root pairs in a second process, and
+/// turns the timer on when that has gone well.
+fn add_and_turn_on(ctx: &mut Ctx) -> Result<u8, Fail> {
+    ctx.audit = Some(false); // the other process writes it down
+    let code = std::env::current_exe()
+        .and_then(|exe| {
+            Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env(INNER, "1")
+                .status()
+        })
+        .map_err(|e| die(exit::FAIL, format!("Cannot start ca again: {e}")))?
+        .code()
+        .and_then(|c| u8::try_from(c).ok())
+        .unwrap_or(exit::FAIL);
+    if code != exit::OK {
+        return Ok(code);
+    }
+    let on = super::ha::enable_timer(TIMER);
+    if ctx.out.json {
+        return Ok(exit::OK);
+    }
+    if on {
+        ctx.out.say(
+            "    After the yes it gets a snapshot within five minutes, then after each change and at least once an hour",
+        );
+    } else {
+        ctx.out.warn(&format!(
+            "Nothing is sent by itself: {TIMER} could not be turned on. Run: sudo systemctl enable --now {TIMER}"
+        ));
+    }
+    Ok(exit::OK)
+}
+
 /// `ca link add <name> [--own|--all]`
 pub(super) fn add(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, Fail> {
     let name = p.get("NAME").to_owned();
     let paths = ctx.paths.clone();
+    let inner = std::env::var_os(INNER).is_some();
+    if !inner && is_root() && timer_here(&paths) {
+        return add_and_turn_on(ctx);
+    }
     ca_core::registry::require(&paths)?;
     if paths.layout == Layout::Legacy {
         return Err(die(
@@ -338,7 +405,10 @@ pub(super) fn add(ctx: &mut Ctx, spec: &CommandSpec, p: &Parsed) -> Result<u8, F
         }
         Shows::All => "    It is shown every node, route and certificate, with addresses, and the ledger",
     });
-    o.say(&format!("    After the yes: sudo ca link send {name}"));
+    if !inner {
+        o.say(&format!("    After the yes: sudo ca link send {name}"));
+        o.say("    To send by itself, let ca link run start every five minutes. The container does that already");
+    }
     Ok(exit::OK)
 }
 
@@ -484,7 +554,7 @@ pub(super) fn send(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let mut all = Vec::new();
     let mut code = exit::OK;
     for (id, link) in &list {
-        let (sent, error) = match send_one(ctx, &f, &mut sender, id) {
+        let (sent, error) = match send_one(ctx, &f, &mut sender, id, When::Now) {
             Ok(s) => (Some(s), None),
             Err(e) => (None, Some(e.msg)),
         };
@@ -532,7 +602,13 @@ fn none(name: &str) -> Fail {
 
 /// First what waits, then how the CA is now. While something waits nothing new is made, so a platform
 /// that is gone for weeks costs no more room than one snapshot. The next one has all that is new.
-fn send_one(ctx: &mut Ctx, f: &Folder, sender: &mut Sender, id: &str) -> Result<Sent, Fail> {
+fn send_one(
+    ctx: &mut Ctx,
+    f: &Folder,
+    sender: &mut Sender,
+    id: &str,
+    when: When,
+) -> Result<Sent, Fail> {
     let mut go = |f: &Folder| {
         sender.tell(&[id.as_bytes(), b"\n"])?;
         match sender.line()?.as_str() {
@@ -544,14 +620,134 @@ fn send_one(ctx: &mut Ctx, f: &Folder, sender: &mut Sender, id: &str) -> Result<
         }
     };
     let sent = go(f)?;
+    if next(ctx, f, id, &sent, when)? {
+        return go(f);
+    }
+    Ok(sent)
+}
+
+/// Make the next snapshot for a platform, unless one waits. False: none was made.
+fn next(ctx: &mut Ctx, f: &Folder, id: &str, sent: &Sent, when: When) -> Result<bool, Fail> {
     let left = f
         .waiting(id, sent.seq)
         .map_err(|e| cannot(&f.outbox(id), &e))?;
     if !left.is_empty() {
-        return Ok(sent);
+        return Ok(false);
     }
-    snapshot::for_link(ctx, id, &f.outbox(id), &|| f.clear(id, sent.seq))?;
-    go(f)
+    snapshot::for_link(ctx, id, &f.outbox(id), &|| f.clear(id, sent.seq), when)
+}
+
+/// `ca link run`: what a timer or cron starts every five minutes. It makes what is due, and sends it if
+/// it can: as `ca` it has no way to the network, and ca-link.service does that right after it.
+pub(super) fn run(ctx: &mut Ctx) -> Result<u8, Fail> {
+    let paths = ctx.paths.clone();
+    let f = folder(&paths);
+    // a standby and a host that was fenced have nothing to tell, and that is no error
+    if !paths.registry.is_file() || ca_core::ha::blocks_changes(&ca_core::ha::role(&paths)) {
+        return Ok(exit::OK);
+    }
+    let list = links(ctx, &f)?;
+    if list.is_empty() {
+        return Ok(exit::OK);
+    }
+    let sends = !accounts(&paths) || is_root();
+    let _lock = if sends { Some(lock(&f)?) } else { None };
+    let mut sender = if sends {
+        Some(Sender::start(&paths, &f, "send")?)
+    } else {
+        None
+    };
+    gate::become_ca(ctx).map_err(Fail::quiet)?;
+
+    let mut code = exit::OK;
+    for (id, link) in &list {
+        let before = match Sent::load(&f, id) {
+            Ok(s) => s,
+            Err(e) => {
+                ctx.out.err(&format!("{}: {e}", link.name));
+                code = exit::FAIL;
+                continue;
+            }
+        };
+        // a person has to look at this one, and `ca link send` tries it again
+        if before.problem.as_ref().is_some_and(Problem::stops) {
+            continue;
+        }
+        let done = match &mut sender {
+            Some(s) => send_one(ctx, &f, s, id, When::Due),
+            None => next(ctx, &f, id, &before, When::Due).map(|_| before.clone()),
+        };
+        match done {
+            Ok(s) => match &s.problem {
+                // this run has not sent anything, so it has nothing to say about it
+                _ if s == before => {}
+                None => ctx
+                    .out
+                    .say(&format!("{}: has snapshot {}", link.name, s.seq)),
+                Some(p) => ctx
+                    .out
+                    .warn(&format!("{}: {}", link.name, told(&link.name, p).0)),
+            },
+            Err(e) => {
+                ctx.out.err(&format!("{}: {}", link.name, e.msg));
+                code = exit::FAIL;
+            }
+        }
+    }
+    if let Some(s) = sender {
+        s.end();
+    }
+    Ok(code)
+}
+
+/// A platform with nothing new for this long is told of in `ca doctor`, in seconds. While all is well
+/// it gets something every hour.
+const QUIET: i64 = 2 * 3600;
+
+/// For `ca doctor`: how many platforms there are, and for each that gets nothing (what is wrong, what to
+/// do).
+pub(super) fn troubles(ctx: &Ctx) -> (usize, Vec<(String, String)>) {
+    let f = folder(&ctx.paths);
+    let look = |m: String| (m, "ca link status".to_owned());
+    let ids = match f.links() {
+        Ok(l) => l,
+        Err(e) => return (1, vec![look(format!("{}: {e}", f.out().display()))]),
+    };
+    let mut bad = Vec::new();
+    for id in &ids {
+        let (link, sent) = match (Paired::load(&f, id), Sent::load(&f, id)) {
+            (Ok(l), Ok(s)) => (l, s),
+            (Err(e), _) | (_, Err(e)) => {
+                bad.push(look(format!(
+                    "a link cannot be read: {}",
+                    tidy(&e.to_string())
+                )));
+                continue;
+            }
+        };
+        let since = sent.at.as_deref().unwrap_or(&link.paired_at);
+        let old = now() - parse_iso(since).unwrap_or(0) > QUIET;
+        match &sent.problem {
+            // these do not go away by themselves
+            Some(p) if old || p.stops() || *p == Problem::Answer(403) => {
+                let (what, hint) = told(&link.name, p);
+                bad.push((
+                    format!(
+                        "{} has had nothing since {}: {what}",
+                        link.name,
+                        minute(since)
+                    ),
+                    hint,
+                ));
+            }
+            None if old => bad.push((
+                format!("{} has had nothing since {}", link.name, minute(since)),
+                format!("sudo ca link send {} says why", link.name),
+            )),
+            _ => {}
+        }
+    }
+    (ids.len(), bad)
 }
 
 // ── status and rm ───────────────────────────────────────────────────────────
@@ -685,9 +881,24 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
         return Ok(exit::OK);
     }
     let _lock = lock(&f)?;
+    let timer = timer_here(&paths);
+    let on = timer && systemctl(&["is-active", TIMER]);
+    if timer {
+        // what the timer started must not write into a link that goes
+        systemctl(&["stop", TIMER, SERVICES[0], SERVICES[1]]);
+    }
     // the pairing first: whatever stops this in between, nothing more is sent
-    std::fs::remove_file(f.link_file(&id)).map_err(|e| cannot(&f.link_file(&id), &e))?;
-    f.sweep().map_err(|e| cannot(f.root(), &e))?;
+    let gone = std::fs::remove_file(f.link_file(&id))
+        .map_err(|e| cannot(&f.link_file(&id), &e))
+        .and_then(|()| f.sweep().map_err(|e| cannot(f.root(), &e)));
+    if timer {
+        match f.links() {
+            Ok(l) if l.is_empty() => systemctl(&["disable", TIMER]),
+            // for the others, unless somebody had turned it off
+            _ => on && systemctl(&["start", TIMER]),
+        };
+    }
+    gone?;
     gate::become_ca(ctx).map_err(Fail::quiet)?;
     if let Err(e) = Run::start(&paths).and_then(|mut r| r.forget(&paths, &id)) {
         ctx.out.warn(&e.msg);
@@ -707,6 +918,10 @@ pub(super) fn rm(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 /// Remove every link. For a host that becomes a standby: its export key goes too.
 pub(super) fn forget_all(ctx: &Ctx) {
     let f = folder(&ctx.paths);
+    if timer_here(&ctx.paths) {
+        systemctl(&["disable", "--now", TIMER]);
+        systemctl(&["stop", SERVICES[0], SERVICES[1]]);
+    }
     if let Err(e) = f.remove() {
         ctx.out.warn(&format!(
             "The links to platforms could not be removed ({}: {e}). A standby sends nothing, so this can wait",

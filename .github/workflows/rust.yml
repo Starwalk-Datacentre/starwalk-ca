@@ -115,6 +115,7 @@ jobs:
         run: |
           CA_AGENT_EMBED="$PWD/embed" cargo build --locked --release --target ${{ matrix.target }}
           cargo build --locked --release --target ${{ matrix.target }} -p ca-pki --example pkitool
+          cargo build --locked --release --target ${{ matrix.target }} -p ca-link --features standin --example standin-platform
           cp embed/${{ matrix.arch }}/ca-agent embed/${{ matrix.arch }}/ca-agent-priv target/${{ matrix.target }}/release/
       - name: size, start-up and static linking budgets
         run: bash tests/rust/budgets.sh target/${{ matrix.target }}/release
@@ -127,6 +128,7 @@ jobs:
             target/${{ matrix.target }}/release/ca-agent
             target/${{ matrix.target }}/release/ca-agent-priv
             target/${{ matrix.target }}/release/examples/pkitool
+            target/${{ matrix.target }}/release/examples/standin-platform
           retention-days: 14
 
   shellcheck:
@@ -205,7 +207,10 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           bash packaging/release-tarball.sh "$version" x86_64 rust-bin/ca dist
       - name: bats (docker lab)
-        run: CA_LAB_TARBALL="$(ls "$PWD"/dist/starwalk-ca-*-x86_64.tar.gz)" bats tests/integration
+        run: |
+          chmod +x rust-bin/examples/standin-platform
+          CA_LAB_STANDIN="$PWD/rust-bin/examples/standin-platform" \
+            CA_LAB_TARBALL="$(ls "$PWD"/dist/starwalk-ca-*-x86_64.tar.gz)" bats tests/integration
       - name: lab logs on failure
         if: failure()
         run: docker compose -f tests/lab/docker-compose.yml logs --no-color | tail -200

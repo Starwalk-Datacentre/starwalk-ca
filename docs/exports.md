@@ -112,7 +112,7 @@ One JSON object. Keys may be added; a reader ignores what it does not know.
 | `host`, `role`, `version`, `epoch` | The host that made it, `primary` or `standalone`, its release, and the HA epoch |
 | `seq` | The number of the file for this key and reader, from 1 |
 | `prev` | SHA-256 of the file before it, its newline included. 64 zeros for the first |
-| `made_at`, `next_due` | When it was made. `next_due` is null: no timer makes these files |
+| `made_at`, `next_due` | When it was made. `next_due`: the next one comes before that time. It is null for a file that somebody asked for, and set when the timer of a [link](link.md) made it |
 | `part`, `parts` | Its place in a snapshot of more than one file |
 | `heads` | `ledger`: `seq` and `sha256` of the last line, and `chain`, see below. Null if the ledger is not to be trusted, left out if there is none yet |
 | `body` | `pki`, `trust`, `lists`, `doctor`, and with `--all` also `certs`, `nodes`, `routes`, `ledger` |

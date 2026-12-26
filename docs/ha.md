@@ -97,6 +97,9 @@ changes from then on.
 The new primary renews with what it received: node keys, the CA, and the passphrase
 sealed at enrollment.
 
+If the old primary was [linked to a platform](link.md), link this one too: `sudo ca link add`. A link
+belongs to one host, and the platform asks you before it takes the new one.
+
 ### Automatic takeover (opt-in)
 
 With `HA_AUTO_PROMOTE=true`, the standby promotes itself, but only when **both** hold:
