@@ -53,7 +53,7 @@ impl Ctx {
 
 const NOUNS: &[&str] = &[
     "node", "service", "cert", "route", "template", "profile", "pki", "trust", "crl", "notify",
-    "ha", "ledger",
+    "ha", "ledger", "export",
 ];
 const TOPS: &[&str] = &[
     "renew",
@@ -124,8 +124,8 @@ fn run(ctx: &mut Ctx, args: &[String]) -> u8 {
     }
     // a primary hands every change to its standby right away (the timer is
     // only the safety net); renew (excluded from `audit`) does this itself,
-    // on every run, from its own housekeeping
-    if audit && code == exit::OK && !ctx.not_ported {
+    // on every run, from its own housekeeping, and an export changes nothing a standby holds
+    if audit && cmd != "export" && code == exit::OK && !ctx.not_ported {
         cmd::ha_push_after_change(ctx);
     }
     code
@@ -142,10 +142,11 @@ fn ha_guard(ctx: &Ctx, args: &[String]) -> Option<u8> {
     let verb = args.get(1).map_or("", String::as_str);
     const READ_VERBS: &[&str] = &[
         "ls", "show", "list", "status", "doctor", "audit", "metrics", "snippet", "inspect",
-        "check", "help", "version",
+        "check", "verify", "help", "version",
     ];
     match cmd {
-        "node" | "service" | "cert" | "route" | "trust" | "crl" | "pki" | "profile" | "ledger" => {
+        "node" | "service" | "cert" | "route" | "trust" | "crl" | "pki" | "profile" | "ledger"
+        | "export" => {
             if verb.is_empty()
                 || (READ_VERBS.contains(&verb) && !args.iter().any(|a| a == "--install"))
             {

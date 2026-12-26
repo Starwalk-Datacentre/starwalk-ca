@@ -134,6 +134,45 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        path: "export key",
+        desc: "Show the public key this host signs exports with, to hand to whoever reads them. It is made the first time.",
+        globals: "json",
+        args: &[],
+        opts: &[
+        ],
+        examples: &[
+            "ca export key",
+        ],
+    },
+    CommandSpec {
+        path: "export snapshot",
+        desc: "Write the state of this CA as a signed file for one reader, in a folder of its own.",
+        globals: "json",
+        args: &["READER", ],
+        opts: &[
+            OptSpec { flag: "--reader", kind: Kind::Name, required: true, var: "READER", help: "A name for who reads it. A new name makes a new reader, with an id and a count of its own", default: "" },
+            OptSpec { flag: "--out", kind: Kind::Str, required: true, var: "OUT", help: "Where to write: the file goes to <out>/<reader id>/<number>.json, with its signature beside it", default: "" },
+            OptSpec { flag: "--all", kind: Kind::Bool, required: false, var: "ALL", help: "Show this reader every node, route and certificate and the ledger, not only the CA. Fixed once the reader is made", default: "false" },
+            OptSpec { flag: "--restart", kind: Kind::Bool, required: false, var: "RESTART", help: "Start this reader over: a new id, number 1, and with --all the ledger from its first line", default: "false" },
+        ],
+        examples: &[
+            "sudo ca export snapshot auditor --out /srv/ca-exports --all",
+        ],
+    },
+    CommandSpec {
+        path: "export verify",
+        desc: "Check the files of an export: who signed them, that none was changed, and in a folder that none is missing. Works on any machine.",
+        globals: "json",
+        args: &["FILE", ],
+        opts: &[
+            OptSpec { flag: "--file", kind: Kind::Str, required: true, var: "FILE", help: "A file, or the folder of a reader", default: "" },
+            OptSpec { flag: "--key", kind: Kind::Str, required: true, var: "KEY", help: "What 'ca export key' prints on the CA: the ssh-ed25519 line or the SHA256 fingerprint, or a file that starts with one", default: "" },
+        ],
+        examples: &[
+            "ca export verify /srv/ca-exports/0f3c... --key SHA256:...",
+        ],
+    },
+    CommandSpec {
         path: "ledger show",
         desc: "Show the record of every signature and revocation: its head, its counts, and whether it is fit to sign with.",
         globals: "json",
@@ -1036,6 +1075,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
 pub(crate) static NOUN_USAGE: &[(&str, &str)] = &[
     ("cert", "\nUsage:\n  ca cert add <id> --node <node> --service <svc> --type <server|client|both> [--san <v>...] [--cn <name>] [--profile <p>] [--group <g>]\n  ca cert rm <id>\n  ca cert ls [--node <node>] [--service <svc>]\n  ca cert show <id>\n  ca cert enable <id> | ca cert disable <id>\n  ca cert revoke <id> [--serial <hex>] [--reason <text>] [--remove]\n\nProfiles: {tpl:profiles}   (details: ca template show profiles <p>)\n\n"),
     ("crl", "\nUsage:\n  ca crl show                            The revocation list: number, dates, revoked serials\n  ca crl build                           Make it now (ca renew keeps it current)\n\nRun 'ca crl <verb> --help' for flags.\n\n"),
+    ("export", "\nUsage:\n  ca export snapshot <reader> --out <dir> [--all] [--restart]   Write the state of this CA as a signed file\n  ca export verify <file|folder> --key <key>                    Check such files, on any machine\n  ca export key                                                 The public key this host signs exports with\n\nRun 'ca export <verb> --help' for flags.\n\n"),
     ("ha", "\nUsage:\n  ca ha standby add --host <host> [--port 22] [--user root] [--pass-file <f> | --identity <key>]\n                    [--host-key-fp <fp>] [--primary-addr <addr>] [--force]\n  ca ha standby rm\n  ca ha standby leave [--force]     (on the standby: give up the CA keys)\n  ca ha status [--live]\n  ca ha sync [--force]\n  ca ha promote [--force]\n  ca ha check | run\n\nInstall the same ca release on the standby first (do not run 'ca init' there).\nRun 'ca ha <verb> --help' for flags.\n\n"),
     ("ledger", "\nUsage:\n  ca ledger show [--json]              What the ledger holds, and whether it is fit to sign with\n  ca ledger accept-loss                The way out of a stopped ledger (the old file is kept)\n  ca ledger compact [--force]          Move what no longer matters to the archive (renew does it when worth it)\n  ca ledger salvage [--file <f>]       Write what a kept ledger holds and this one lacks\n\nRun 'ca ledger <verb> --help' for flags.\n\n"),
     ("node", "\nUsage:\n  ca node add <name> --ip <ip> --port <bootstrap-port> --user <bootstrap-user> [flags]\n  ca node rm <name> [--purge] [--with-routes]\n  ca node ls\n  ca node show <name>\n  ca node pin <name> [--reset] [--host-key-fp <SHA256:...>]\n  ca node pin --all\n  ca node set <name> [--ip <ip>] [--ssh-port <port>]   the node moved (new address or ssh port)\n  ca node upgrade <name> | --all\n  ca node bundle > agent.sh      the agent as one script, for nodes that refuse self-update\n\nRun 'ca node <verb> --help' for flags.\n\n"),

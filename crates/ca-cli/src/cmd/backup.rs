@@ -273,6 +273,8 @@ pub(super) fn backup(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             // the ledger's head belongs to the host that wrote it (a restored copy of it would
             // hide that the ledger was rolled back)
             "ledger.head",
+            // the export key is this host's own: a CA restored elsewhere signs with a new one
+            super::export::DIR,
         ],
         &mut tree,
         &mut skipped,

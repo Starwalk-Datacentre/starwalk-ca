@@ -132,6 +132,8 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
         cmd,
         "" | "help" | "--help" | "-h" | "version" | "--version" | "-v"
     ) || is_ca_user()
+        // reads the files it is given and a public key, and nothing of this host
+        || (cmd == "export" && args.get(1).is_some_and(|v| v == "verify"))
     {
         return Ok(());
     }

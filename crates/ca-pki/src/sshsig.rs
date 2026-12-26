@@ -215,6 +215,13 @@ impl PublicKey {
     }
 }
 
+impl PublicKey {
+    /// `SHA256:...`, as `ssh-keygen -l` shows the key.
+    pub fn fingerprint(&self) -> String {
+        format!("SHA256:{}", b64::encode(&sha256(&self.blob), false))
+    }
+}
+
 /// OpenSSH's one line form, without a comment.
 impl std::fmt::Display for PublicKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -344,6 +351,15 @@ pub fn verify<'k>(
         .check(parts.signature, &signed_data(namespace, message))
         .ok_or(Refusal::BadSignature)?;
     Ok(Signed { key, touch })
+}
+
+/// The key a signature file says it was made with. Nothing is checked by this: it is for a caller that
+/// knows a key by its fingerprint, and then hands it to [`verify`].
+pub fn claimed_key(file: &[u8]) -> Result<PublicKey, Refusal> {
+    let blob = unarmor(file)?;
+    read_blob(&blob)
+        .and_then(|b| PublicKey::from_blob(b.key.to_vec()))
+        .ok_or(Refusal::BadSignature)
 }
 
 /// Sign `message` for `namespace` with an Ed25519 key. Returns the signature file.

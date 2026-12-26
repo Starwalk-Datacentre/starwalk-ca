@@ -44,6 +44,8 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   [ "$(jq -r '[.role, .primary] | join(",")' <<< "$output")" = "standby,10.9.9.9" ]
 
   cmp "$CA_HOME/config/nodes.json" "$STB/config/nodes.json"
+  # the export key is this host's own
+  "$CA" export key -q; [ -s "$CA_HOME/export/key.pem" ]; "$CA" ha sync --force -q; [ ! -e "$STB/export" ]
   cmp "$CA_HOME/config/ca.conf" "$STB/config/ca.conf"
   cmp "$CA_HOME/keys/outreach-01_ed25519" "$STB/keys/outreach-01_ed25519"
   cmp "$CA_HOME/pki/certs/root_ca.crt" "$STB/pki/certs/root_ca.crt"
@@ -346,11 +348,14 @@ recv() {      # recv <epoch> <payload> [sha override] — what the standby's ssh
   enroll_standby -q
   hb_age 15; stb ha promote --yes -q
   old="$(cat "$CA_HOME/pki/ledger.jsonl")"
+  "$CA" export key -q; [ -s "$CA_HOME/export/key.pem" ]
   export STB="$CA_HOME" STB_AUTHKEYS="$BATS_TEST_TMPDIR/old_authorized_keys"
   run env CA_HOME="$BATS_TEST_TMPDIR/stb" "$CA" ha standby add --host standby.test --identity "$BATS_TEST_TMPDIR/bootstrap_key" --primary-addr 10.9.9.8 --yes --force
   [ "$status" -eq 0 ]
   [ ! -e "$CA_HOME/ledger.head" ]
   [ "$(cat "$CA_HOME"/ledger-archive/replaced-*.jsonl)" = "$old" ]
+  # nor an export key, and the copy that was made of the old CA has none either
+  [ ! -e "$CA_HOME/export" ]; ls -d "$CA_HOME".pre-adopt-*/pki; run ! ls -d "$CA_HOME".pre-adopt-*/export
 }
 
 @test "a ledger behind the standby's is refused, and a new chain the primary says it started is taken" {
