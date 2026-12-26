@@ -164,7 +164,8 @@ certificate (`ca renew --cert <id>`), or remove it again if you removed it after
   both the file and the record of its number were lost still outranks the ones before it.
 - A list is valid for the longest certificate lifetime among the profiles in use plus a week (14 days
   with only the default profile). It is made again when a revocation is added or removed, when it is
-  past half its life, when it is damaged, when another CA signs, and when the CA is restored.
+  past half its life, when it is damaged, when another CA signs, when the CA is restored, and when the
+  one on this host is not the newest, which is so after a takeover and back.
 
 `ca crl show` and `ca route check` only read, and are not in the audit log; `ca crl build` is.
 
