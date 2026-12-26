@@ -284,7 +284,7 @@ Please read the [known limits](#known-limits), the [security model](docs/securit
 | [High availability](docs/ha.md) | [Migrating between releases](docs/migration.md) |
 | [Exports for auditors and other systems](docs/exports.md), [linking a platform](docs/link.md) | [The ledger](docs/ledger.md) |
 
-The current stable release is [2.4.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.4.0).
+The current stable release is [2.5.0](https://github.com/Starwalk-Datacentre/starwalk-ca/releases/tag/v2.5.0).
 The [security policy](SECURITY.md#supported-versions) says which versions get security fixes, and
 [docs/migration.md](docs/migration.md) covers upgrading from an older one.
 

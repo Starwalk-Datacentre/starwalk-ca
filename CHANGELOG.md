@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.5.0: signed snapshots of the CA, for an auditor or a platform
+
+Somebody without an account on the CA host can now see the state of your CA: in a signed file that you hand over, or
+on a platform, such as a dashboard, that the CA sends it to. Both are off until you ask for them. Flags and exit codes
+are as they were, and `--json` only gains keys.
+
+**Upgrading.** Upgrade the control plane and its standby together. The nodes need nothing: they work on with the agent
+they have. The installer makes a second account, `ca-link`, which does nothing until you link a platform.
+
+**Before you go back to 2.4**, and if you used `ca export` or `ca link`, see
+[what to do first](docs/migration.md#from-24-to-25).
+
+**A signed snapshot** ([what is in it, and how to check it](docs/exports.md))
+- `ca export snapshot <reader> --out <dir>` writes it: the CA certificates, the revocation lists, the results of
+  `ca doctor --offline`, and the number and hash of the last line of the ledger. With `--all` also every node, route and
+  certificate, and the lines of the ledger. Keys, the passphrase and commands are never in it.
+- `ca export verify` checks such files on any machine, without a CA. `ssh-keygen` can check the signature too.
+- `ca export key` prints the public key to hand to the reader.
+
+**Sending it to a platform** ([how to link one](docs/link.md))
+- `ca link add <name>` pairs the CA with a platform that speaks [this protocol](docs/link.md#the-protocol). Snapshots
+  then go out by themselves, within five minutes of a change and at least once an hour. `ca link status` shows how that
+  goes, and `ca link rm` ends it.
+- The CA connects to the platform, never the other way round. The platform answers with a number and cannot ask the CA
+  for anything.
+- The network has a program and an account of its own, `ca-link`. It can read nothing of the CA.
+- `ca doctor` warns when a platform has had nothing for two hours.
+
+**Fixes**
+- After a takeover and back, the first host makes a new revocation list. It went on sending its older one, which the
+  nodes refused, and `ca renew` warned that they accept revoked certificates.
+- `ca doctor` and the metrics no longer report on a revocation list that a standby kept from when it was the primary.
+
 ## 2.4.0: a route can refuse a revoked certificate
 
 Until now a certificate you replaced with `ca cert revoke` was accepted until it expired. An mTLS route on nginx or
