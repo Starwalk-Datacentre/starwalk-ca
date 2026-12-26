@@ -40,6 +40,7 @@ done
 case "$first" in
   deb) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh || true ;;
   rpm) mkdir -p /var/lib/rpm-state && : > /var/lib/rpm-state/starwalk-ca.first-install || true ;;
+  *) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh upgrade || true ;;
 esac
 if [ ! -f /etc/ca/ca.conf ]; then
   echo "starwalk-ca installed. Create the CA with:  sudo ca init --name \"<your datacenter>\""

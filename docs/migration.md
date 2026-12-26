@@ -13,10 +13,10 @@ know that 2.4 sends nothing to a platform, and that its backups have the key in 
 - For good: end each link with `sudo ca link rm <name>` (`sudo ca link status` has the names). Then remove the
   folder `/var/lib/ca/export/`, and nothing else in `/var/lib/ca/`. Should you use snapshots again later, every
   reader gets a new key and a new id.
-- For a short time: leave both as they are, and they go on after the next upgrade. If you went back with the `.deb`
-  or `.rpm`, run `sudo ca doctor` after that upgrade: when `ca-link.timer` is not running, it has the command to
-  start it. The backups that 2.4 makes until then hold the key. Whoever gets it can sign a false snapshot of this CA.
-  It signs no certificate.
+- For a short time: leave both as they are, and they go on after the next upgrade. If that upgrade is the `.deb` or
+  `.rpm` of 2.5.0, run `sudo ca doctor` after it: when `ca-link.timer` is not running, it has the command to start
+  it. Later packages start it themselves. The backups that 2.4 makes until then hold the key. Whoever gets it can
+  sign a false snapshot of this CA. It signs no certificate.
 
 ## From 2.3 to 2.4
 

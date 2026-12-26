@@ -43,6 +43,7 @@ case "\$1" in
   start) echo active > "$SYS/timer" ;;
   stop) echo inactive > "$SYS/timer" ;;
   is-active) cat "$SYS/timer"; grep -qx active "$SYS/timer" ;;
+  is-enabled) [[ ! -e "$SYS/turned-off" ]] ;;
 esac
 EOF
   chmod 755 "$SYS/bin/systemctl"; PATH="$SYS/bin:$PATH"
@@ -182,6 +183,14 @@ who() { stat -c '%U:%G %a' "$1"; }
   package() { : > "$SYS/calls"; CA_CONF="$E/ca.conf" CA_DATA_DIR="$V" CA_LINK_DIR="$L" sh "$REPO_ROOT/packaging/restore-timers.sh" >/dev/null; }
   package; [ "$(asked "enable --now ca-renew.timer")" = 1 ]; [ "$(asked "enable --now ca-link.timer")" = 0 ]
   pair five; package; [ "$(asked "enable --now ca-link.timer")" = 1 ]
+
+  # and after an upgrade: only when it is turned on and does not run, as after a time on 2.4
+  upgraded() { : > "$SYS/calls"; CA_CONF="$E/ca.conf" CA_DATA_DIR="$V" CA_LINK_DIR="$L" sh "$REPO_ROOT/packaging/restore-timers.sh" upgrade; }
+  echo failed > "$SYS/timer"; run upgraded
+  [ "$status" -eq 0 ]; [[ "$output" == *"ca-link.timer started"* ]]; [ "$(cat "$SYS/timer")" = active ]
+  run upgraded; [ -z "$output" ]; [ "$(asked start)" = 0 ]; [ "$(asked enable)" = 0 ]
+  echo inactive > "$SYS/timer"; touch "$SYS/turned-off"; run upgraded
+  [ -z "$output" ]; [ "$(asked start)" = 0 ]; [ "$(cat "$SYS/timer")" = inactive ]; rm "$SYS/turned-off"
 
   # it cannot be turned on: the pairing stands, and that is said
   touch "$SYS/refuses"; run pair four
