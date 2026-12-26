@@ -91,7 +91,7 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     let o = &ctx.out;
     o.say("");
     o.say(&format!(
-        "  Will remove: {}, /usr/bin/ca, shell completions, ca-renew and ca-ha services/timers, sysusers/tmpfiles entries",
+        "  Will remove: {}, /usr/bin/ca, shell completions, ca-renew, ca-ha and ca-link services/timers, sysusers/tmpfiles entries",
         prefix.display()
     ));
     if purge {
@@ -139,7 +139,7 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
 
     if has_systemd() {
         let mut was = Vec::new();
-        for unit in ["ca-renew.timer", "ca-ha.timer"] {
+        for unit in ["ca-renew.timer", "ca-ha.timer", super::link::TIMER] {
             if std::process::Command::new("systemctl")
                 .args(["is-enabled", "--quiet", unit])
                 .status()
@@ -152,14 +152,24 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             let text: String = was.iter().map(|u| format!("{u}\n")).collect();
             let _ = std::fs::write(ctx.paths.data_dir.join(".timers-enabled"), text);
         }
-        systemctl(&["disable", "--now", "ca-renew.timer", "ca-ha.timer"]);
+        systemctl(&[
+            "disable",
+            "--now",
+            "ca-renew.timer",
+            "ca-ha.timer",
+            super::link::TIMER,
+        ]);
         systemctl(&["stop", "ca-renew.service", "ca-ha.service"]);
+        systemctl(&["stop", "ca-link.service", "ca-export.service"]);
     }
     for f in [
         "/etc/systemd/system/ca-renew.service",
         "/etc/systemd/system/ca-renew.timer",
         "/etc/systemd/system/ca-ha.service",
         "/etc/systemd/system/ca-ha.timer",
+        "/etc/systemd/system/ca-export.service",
+        "/etc/systemd/system/ca-link.service",
+        "/etc/systemd/system/ca-link.timer",
     ] {
         let _ = std::fs::remove_file(f);
     }
@@ -172,6 +182,7 @@ pub(super) fn uninstall(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     }
     for link in [
         "/usr/bin/ca",
+        "/usr/bin/ca-link",
         "/usr/local/bin/ca",
         "/usr/share/bash-completion/completions/ca",
         "/usr/local/share/zsh/site-functions/_ca",

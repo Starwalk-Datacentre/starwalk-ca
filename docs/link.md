@@ -7,6 +7,8 @@ The CA connects to the platform, never the other way round. The platform answers
 nothing else, and it cannot ask the CA for anything. A CA that is paired with no platform makes no
 connection and runs nothing new.
 
+Snapshots go out by themselves: within five minutes of a change, and at least once an hour.
+
 ## Pairing
 
 1. On the platform, have it make a pairing string. It begins with `swlink1:`, works once, and is
@@ -30,11 +32,8 @@ connection and runs nothing new.
 3. `ca` prints the fingerprint of the key it signs snapshots with, and the platform shows the one it was
    sent. Say yes on the platform only if they are the same. Then nobody has put another CA in the place
    of this one.
-4. Send the first snapshot:
-
-   ```bash
-   sudo ca link send
-   ```
+4. After the yes the platform gets the first snapshot within five minutes. `sudo ca link send` sends it
+   at once.
 
 The string holds the hash of the platform's key. `ca` compares it before it sends anything, so a string
 that was used on the wrong address gives nothing away and still works afterwards. The string is asked for
@@ -43,14 +42,31 @@ script can hand it in on standard input, together with `--own` or `--all`.
 
 ## Sending
 
-`sudo ca link send` first sends what still waits and then makes and sends a new snapshot. Files go in the
-order of their numbers, one at a time. A file counts as sent only when the platform has said that it has
-stored it. If the answer is lost, the same file goes out again with the same bytes.
+`ca link add` turns on `ca-link.timer`, and the last `ca link rm` turns it off. Every five minutes it looks
+whether anything in the snapshot is different from the last one. If so, or if the last one is nearly an
+hour old, a new one is made and sent. Each says until when it is good (`next_due`), so that the platform can
+tell when it hears nothing.
+
+`sudo ca link send` does it now. It first sends what still waits and then makes and sends a new snapshot,
+whether something changed or not.
+
+Files go in the order of their numbers, one at a time. A file counts as sent only when the platform has said
+that it has stored it. If the answer is lost, the same file goes out again with the same bytes, every five
+minutes until there is an answer.
 
 While something waits, no new snapshot is made. So a platform that is away for weeks costs no more room
 than one snapshot, and the next one has everything that is new since.
 
-`ca link status` shows what each platform has and what is in the way:
+Without systemd, let cron start it as root:
+
+```
+*/5 * * * * root /usr/bin/ca link run
+```
+
+The container's loop does this already.
+
+`ca link status` shows what each platform has and what is in the way. `ca doctor` warns when a platform has
+had nothing for two hours, and at once when only a person can help:
 
 | It says | What to do |
 |---|---|
@@ -59,7 +75,7 @@ than one snapshot, and the next one has everything that is new since.
 | Still waits for a yes | Answer on the platform |
 | Has stopped taking snapshots | The platform's page says why. Pair again when that is settled |
 | Closed the connection without an answer | The platform may not know this CA any more. Look at its page |
-| Does not take this file | The two releases may not fit together. Update the older one |
+| Does not take this file | The two releases may not fit together. Update the older one, then `sudo ca link send`. It is not tried again before that |
 
 ## Ending it
 
@@ -92,6 +108,10 @@ The program that has the network is not the one that has the CA:
 
 They have no other way to each other than these two folders and, during `ca link add` and `ca link send`,
 two pipes. The installer makes the account, and the folder appears with the first pairing.
+
+The timer starts two services, one after the other. `ca-export.service` makes the snapshot as `ca`, in a
+sandbox without any network. `ca-link.service` sends it as `ca-link`, in a sandbox where the folders of the
+CA cannot be opened.
 
 What somebody gets who takes over
 

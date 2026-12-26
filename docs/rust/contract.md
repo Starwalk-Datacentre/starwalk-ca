@@ -126,6 +126,7 @@ A monitoring probe, an appliance health check or a dashboard can rely on this fo
 | `Nodes` | `nodes`, `<node>.reach`, `<node>.clock`, `<node>.agent`, `<node>.crl`, `<node>.hostkey`, `<node>.epoch`, `<node>.version`, `<node>.templates`, `<node>.optins`, `<node>.rootpin`, `<node>.sshfiles` |
 | `Scheduling` | `timer`, `service`, `credential`, `cron` |
 | `HA` | `role`, `standby`, `sync`, `heartbeat`, `failover`, `data` |
+| `Links` | `timer`, `sending` |
 | `Host` | `time`, `disk`, `writable` |
 | `Notifications` | `none`, `webhooks`, `metrics` |
 

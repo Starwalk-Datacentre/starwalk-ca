@@ -49,7 +49,7 @@ docker compose cp ca:/opt/starwalk-ca/current/node/install.sh ca-node-install.sh
 | **Platforms** | `linux/amd64`, `linux/arm64` |
 | **Contents** | The `ca` binary from the signed release tarball, on Alpine, running as uid 1000 |
 | **Data** | `/data` (mount a volume there) |
-| **Default command** | The renewal loop. With arguments it runs that `ca` command instead |
+| **Default command** | The loop: renewals, HA, and a [link to a platform](link.md) if there is one. With arguments it runs that `ca` command instead |
 
 Without Compose:
 

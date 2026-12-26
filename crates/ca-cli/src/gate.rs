@@ -128,6 +128,10 @@ pub(crate) fn gate(ctx: &mut crate::Ctx, args: &[String]) -> Result<(), u8> {
         }
         return Ok(());
     }
+    // root sends too, and does its own dropping. As `ca` it only makes what is to be sent
+    if key == "link:run" && euid == 0 {
+        return Ok(());
+    }
     if matches!(
         cmd,
         "" | "help" | "--help" | "-h" | "version" | "--version" | "-v"

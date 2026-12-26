@@ -199,6 +199,16 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        path: "link run",
+        desc: "The timer's job: makes a snapshot if something changed or the last one is an hour old, and sends it.",
+        globals: "",
+        args: &[],
+        opts: &[
+        ],
+        examples: &[
+        ],
+    },
+    CommandSpec {
         path: "link send",
         desc: "Send the state of this CA to the paired platforms now: first what still waits, then a new snapshot.",
         globals: "json",

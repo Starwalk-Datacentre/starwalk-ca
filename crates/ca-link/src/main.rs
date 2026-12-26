@@ -3,9 +3,10 @@
 //!
 //!   ca-link pair <folder>    pair with one platform
 //!   ca-link send <folder>    send what waits, for each reader id it is given
+//!   ca-link run <folder>     send what waits for every platform. ca-link.service starts this
 //!
-//! It is told what to do on standard input and says what came of it on standard output, one line for
-//! each step. It has no key that signs anything of the CA.
+//! With `pair` and `send` it is told what to do on standard input and says what came of it on standard
+//! output, one line for each step. It has no key that signs anything of the CA.
 
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use std::time::Duration;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use ca_link::call::{Link, PAIR};
-use ca_link::folder::{self, Folder, Sent, is_id};
+use ca_link::folder::{self, Folder, Paired, Problem, Sent, is_id};
 use ca_link::tls::{LinkKey, Peer};
 use ca_link::{send, unhex};
 
@@ -125,12 +126,50 @@ fn send_each(f: &Folder, r: &mut dyn BufRead, w: &mut dyn Write) -> Done {
         if !is_id(&id) {
             return Err("not a reader id".into());
         }
-        match send::waiting(f, &id, Duration::from_secs(90)) {
+        match send::waiting(f, &id, PATIENCE) {
             Ok(_) => say(w, "done")?,
             Err(e) => say(w, &format!("failed here {e}"))?,
         }
     }
     Ok(())
+}
+
+/// How long to wait for another run that is sending.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// What the timer does. A platform that cannot be reached is no failure here: it is tried again in five
+/// minutes, and `ca doctor` says so when it goes on for long. What this host cannot do is one.
+fn run(f: &Folder, w: &mut dyn Write) -> Done {
+    let mut bad = Vec::new();
+    for id in f
+        .links()
+        .map_err(|e| format!("{}: {e}", f.out().display()))?
+    {
+        let (name, before) = match (Paired::load(f, &id), Sent::load(f, &id)) {
+            (Ok(p), Ok(s)) => (p.name, s),
+            (Err(e), _) | (_, Err(e)) => {
+                bad.push(e.to_string());
+                continue;
+            }
+        };
+        // the same file would get the same answer. A person looks, and `ca link send` tries it again
+        if before.problem.as_ref().is_some_and(Problem::stops) {
+            continue;
+        }
+        match send::waiting(f, &id, PATIENCE) {
+            Ok(s) if s == before => {}
+            Ok(s) => match &s.problem {
+                None => say(w, &format!("{name}: has snapshot {}", s.seq))?,
+                Some(p) => say(w, &format!("{name}: {p}"))?,
+            },
+            Err(e) => bad.push(format!("{name}: {e}")),
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad.join("; "))
+    }
 }
 
 fn main() -> ExitCode {
@@ -141,6 +180,7 @@ fn main() -> ExitCode {
     let done = match args.as_slice() {
         ["pair", dir] => pair(&Folder::new(*dir), &mut r, &mut w),
         ["send", dir] => send_each(&Folder::new(*dir), &mut r, &mut w),
+        ["run", dir] => run(&Folder::new(*dir), &mut w),
         ["version" | "--version"] => say(&mut w, &format!("ca-link v{}", ca_core::VERSION)),
         _ => {
             let _ = say(

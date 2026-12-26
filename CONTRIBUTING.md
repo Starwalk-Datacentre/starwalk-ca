@@ -145,7 +145,9 @@ CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
 
 # the Docker lab on a release build: real nginx, mTLS traffic, failover, HA, upgrade and rollback
 bash packaging/release-tarball.sh <version> x86_64 <path to ca> dist
-CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
+cargo build --locked --release --target "$target" -p ca-link --features standin --example standin-platform
+CA_LAB_STANDIN="$PWD/target/$target/release/examples/standin-platform" \
+  CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration
 
 # the PKI with the keys of a real 1.2.2 CA (tests/fixtures/ca-1.2.2), checked with openssl
 cargo build --locked -p ca-pki --example pkitool
@@ -171,7 +173,7 @@ A new parser of node input needs a fuzz target.
 ```sh
 shellcheck -x -S warning install.sh node/install.sh node/get.sh crates/ca-cli/scripts/install-agent.sh \
   crates/ca-cli/scripts/remote/*.sh packaging/*.sh packaging/scripts/*.sh
-CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration   # docker lab on a 2.0 release (packaging/release-tarball.sh): 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
+CA_LAB_STANDIN=<standin-platform> CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration   # docker lab on a 2.0 release (packaging/release-tarball.sh): 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
 ```
 
 Unit tests need `bats`, `jq`, `openssl`, `openssh-client`, util-linux and `zsh` (for the

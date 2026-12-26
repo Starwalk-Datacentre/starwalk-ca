@@ -20,6 +20,7 @@ set -euo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="/opt/starwalk-ca"
 BIN_LINK="/usr/bin/ca"
+SENDER_LINK="/usr/bin/ca-link"   # for ca-link.service
 LEGACY_LINK="/usr/local/bin/ca"
 
 INSTALL_DEPS=true
@@ -215,6 +216,7 @@ fi
 ln -sfn "releases/$VERSION" "$PREFIX/current.new"
 mv -T "$PREFIX/current.new" "$PREFIX/current"
 ln -sfn "$PREFIX/current/ca" "$BIN_LINK"
+ln -sfn "$PREFIX/current/ca-link" "$SENDER_LINK"
 # v0.1/0.2 put the CLI in /usr/local/bin (earlier in PATH, used by their cron line)
 if [[ -L "$LEGACY_LINK" || -e "$LEGACY_LINK" ]]; then
   ln -sfn "$PREFIX/current/ca" "$LEGACY_LINK"
@@ -242,6 +244,9 @@ install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.service" /etc/systemd/sys
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-renew.timer"   /etc/systemd/system/ca-renew.timer
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.service"    /etc/systemd/system/ca-ha.service
 install -D -m 644 "$SRC_DIR/packaging/systemd/ca-ha.timer"      /etc/systemd/system/ca-ha.timer
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-export.service" /etc/systemd/system/ca-export.service
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-link.service"   /etc/systemd/system/ca-link.service
+install -D -m 644 "$SRC_DIR/packaging/systemd/ca-link.timer"     /etc/systemd/system/ca-link.timer
 # an existing CA keeps its sealed passphrase, but `ca uninstall` removed the drop-in that hands it to the timer
 if ! repair_out="$(sh "$SRC_DIR/packaging/repair-credential.sh" 2>&1)"; then
   ui_warn "could not restore the passphrase drop-in for ca-renew.service: see packaging/repair-credential.sh"
@@ -279,7 +284,7 @@ if [[ "$SYSTEMD" == true ]]; then
   if [[ -f /var/lib/ca/.timers-enabled && -f /etc/ca/ca.conf ]]; then
     while IFS= read -r unit; do
       case "$unit" in
-        ca-renew.timer|ca-ha.timer)
+        ca-renew.timer|ca-ha.timer|ca-link.timer)
           if systemctl enable --now "$unit" >/dev/null 2>&1; then ui_note "Re-enabled $unit (it ran before the uninstall)"
           else ui_warn "Could not re-enable $unit: run systemctl enable --now $unit"; fi ;;
       esac
@@ -287,7 +292,7 @@ if [[ "$SYSTEMD" == true ]]; then
     rm -f /var/lib/ca/.timers-enabled
   fi
 fi
-stepdone "the 'ca' user, /etc/ca, /var/lib/ca, ca-renew.timer, ca-ha.timer"
+stepdone "the 'ca' and 'ca-link' users, /etc/ca, /var/lib/ca, ca-renew.timer, ca-ha.timer, ca-link.timer"
 
 # ── What next ───────────────────────────────────────────────────────────────
 echo ""

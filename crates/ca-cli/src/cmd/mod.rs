@@ -119,6 +119,7 @@ pub(crate) fn run(ctx: &mut Ctx, path: &str, spec: &CommandSpec, p: &Parsed) -> 
         "link add" => link::add(ctx, spec, p),
         "link status" => link::status(ctx),
         "link send" => link::send(ctx, p),
+        "link run" => link::run(ctx),
         "link rm" => link::rm(ctx, p),
         "crl show" => crl::show(ctx, p),
         "crl build" => crl::build(ctx, p),
