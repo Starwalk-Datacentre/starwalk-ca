@@ -9,6 +9,7 @@
 //! the first time it is needed and stays here. A backup and a standby do not get it, so a CA that was
 //! restored or promoted signs with a new one, and two hosts never sign with the same.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -171,23 +172,31 @@ fn iso(t: i64) -> Value {
     Value::from(Utc::from_unix(t).iso())
 }
 
-/// The state of the CA, for a reader that is shown `shows`. `checks` are the results of `ca doctor`.
+/// What a snapshot has besides the registry and the state.
+pub(super) struct Found<'a> {
+    /// the results of `ca doctor`
+    pub(super) checks: &'a [Value],
+    /// who signed what, as the ledger knows it: fingerprints by serial
+    pub(super) issuers: &'a BTreeMap<String, String>,
+}
+
+/// The state of the CA, for a reader that is shown `shows`.
 pub(super) fn state_of(
     paths: &Paths,
     conf: &Config,
     reg: &Registry,
     st: &State,
-    checks: &[Value],
+    found: &Found<'_>,
     shows: Shows,
     at: i64,
 ) -> Value {
     let mut body = Map::new();
     body.insert("pki".into(), pki(conf, st, shows, at));
     body.insert("trust".into(), trust(conf));
-    body.insert("lists".into(), lists(paths, shows));
-    body.insert("doctor".into(), doctor(checks, shows));
+    body.insert("lists".into(), lists(paths, conf, shows));
+    body.insert("doctor".into(), doctor(found.checks, shows));
     if shows == Shows::All {
-        body.insert("certs".into(), certs(paths, reg, st, at));
+        body.insert("certs".into(), certs(paths, reg, st, found.issuers, at));
         body.insert("nodes".into(), nodes(reg, st));
         body.insert("routes".into(), routes(reg));
     }
@@ -221,7 +230,7 @@ fn pki(conf: &Config, st: &State, shows: Shows, at: i64) -> Value {
     );
     // how many certificates there are is what a reader of `own` is not told
     if shows == Shows::All {
-        let mut by: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+        let mut by: BTreeMap<String, u64> = BTreeMap::new();
         for c in get(&st.doc, "certs")
             .and_then(Value::as_object)
             .into_iter()
@@ -251,7 +260,14 @@ fn trust(conf: &Config) -> Value {
 
 /// The revocation lists this host holds: the CA's own, and those kept for the other CAs of a chain.
 /// The serials on them stay behind; a reader of `all` is told how many there are.
-fn lists(paths: &Paths, shows: Shows) -> Value {
+fn lists(paths: &Paths, conf: &Config, shows: Shows) -> Value {
+    let bundle = std::fs::read(conf.get("CA_CHAIN")).unwrap_or_default();
+    let mut makers = super::pki::certs_in(&String::from_utf8_lossy(&bundle));
+    makers.extend(
+        ["CA_CERT", "CA_INTERMEDIATE_CERT"]
+            .iter()
+            .filter_map(|k| Cert::load(std::path::Path::new(conf.get(k)))),
+    );
     let mut files = vec![paths.data_dir.join("crl").join("ca.crl")];
     let mut kept: Vec<PathBuf> = std::fs::read_dir(paths.data_dir.join("pki").join("crl"))
         .into_iter()
@@ -267,6 +283,11 @@ fn lists(paths: &Paths, shows: Shows) -> Value {
         .map(|l| {
             let mut m = Map::new();
             m.insert("issuer".into(), l.issuer().into());
+            let maker = makers.iter().find(|c| l.signed_by(c));
+            m.insert(
+                "issuer_sha256".into(),
+                json!(maker.map(Cert::sha256_fingerprint)),
+            );
             m.insert("number".into(), json!(l.number()));
             m.insert("this_update".into(), iso(l.this_update()));
             m.insert("next_update".into(), json!(l.next_update().map(iso)));
@@ -290,7 +311,13 @@ fn doctor(checks: &[Value], shows: Shows) -> Value {
         .collect()
 }
 
-fn certs(paths: &Paths, reg: &Registry, st: &State, at: i64) -> Value {
+fn certs(
+    paths: &Paths,
+    reg: &Registry,
+    st: &State,
+    issuers: &BTreeMap<String, String>,
+    at: i64,
+) -> Value {
     let all = reg.all_certs();
     // the status and the failed step by the same rules as `ca status`
     let status = classify(&all, st, &Templates::new(paths), at);
@@ -305,10 +332,12 @@ fn certs(paths: &Paths, reg: &Registry, st: &State, at: i64) -> Value {
                 ],
             );
             let kept = st.cert(get(c, "id").unwrap_or(&Value::Null));
-            m.extend(pick(
-                &kept,
-                &["serial", "signed_by", "not_before", "not_after", "sha256"],
-            ));
+            m.extend(pick(&kept, &["serial", "signed_by"]));
+            let issuer = get(&kept, "serial")
+                .and_then(Value::as_str)
+                .and_then(|s| issuers.get(s));
+            m.insert("issuer_sha256".into(), json!(issuer));
+            m.extend(pick(&kept, &["not_before", "not_after", "sha256"]));
             m.extend(pick(
                 now,
                 &[
@@ -436,7 +465,19 @@ mod tests {
             json!({"section": "Nodes", "id": "app-01.reach", "status": "fail", "message": SECRET, "hint": SECRET}),
         ];
         let st = State::load(&h.1);
-        state_of(&h.1, &conf, &reg, &st, &checks, shows, 1_800_000_000)
+        let issuers = BTreeMap::from([("0A".to_owned(), "AA:BB".to_owned())]);
+        state_of(
+            &h.1,
+            &conf,
+            &reg,
+            &st,
+            &Found {
+                checks: &checks,
+                issuers: &issuers,
+            },
+            shows,
+            1_800_000_000,
+        )
     }
 
     #[test]
@@ -491,6 +532,10 @@ mod tests {
         assert_eq!(certs.len(), 3, "{certs:?}");
         let c1 = certs.iter().find(|c| c["id"] == "c1").unwrap();
         assert_eq!(c1["serial"], "0A");
+        assert_eq!(c1["issuer_sha256"], "AA:BB");
+        // one that was never signed has none
+        let o = certs.iter().find(|c| c["id"] != "c1").unwrap();
+        assert_eq!(o.get("issuer_sha256"), Some(&Value::Null));
         assert_eq!(c1["failed_step"], "reload");
         assert_eq!(c1["failures"], 2);
         assert_eq!(b["nodes"][0]["name"], "app-01");

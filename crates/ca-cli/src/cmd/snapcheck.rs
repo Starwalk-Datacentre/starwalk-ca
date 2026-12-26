@@ -137,6 +137,8 @@ struct Chain {
     /// number, hash and epoch of the line before
     last: Option<(u64, String, u64)>,
     lines: u64,
+    /// how often it was started again, by its lines
+    restarts: u64,
     /// a file is not here or not good, so what the next line follows is not known
     cut: bool,
 }
@@ -176,6 +178,7 @@ impl Chain {
             )),
             Some((n, h, _)) if prev == h && n.checked_add(1) == Some(seq) => {}
             Some((n, h, _)) if event == "restored" && seq == 1 && prev == ZERO => {
+                self.restarts += 1;
                 let head = named("previous_head");
                 if head.is_some_and(|(at, sha)| at == *n && sha != h) {
                     found.bad.push(format!(
@@ -213,6 +216,49 @@ impl Chain {
     }
 }
 
+/// What the files say about which ledger it is: `heads.ledger.chain`.
+#[derive(Default)]
+struct Told {
+    chain: Option<u64>,
+    /// how often the lines had started again by then
+    restarts: u64,
+    /// a file was missing since
+    gap: bool,
+}
+
+impl Told {
+    /// The number goes up when the CA host finds that a line the reader was told of is gone. With the
+    /// lines there, one of them has to say why.
+    fn add(&mut self, g: &Good, file: u64, restarts: u64, found: &mut Found) {
+        let Some(now) = get(&g.v, "heads")
+            .and_then(|h| get(h, "ledger"))
+            .and_then(|l| get(l, "chain"))
+            .and_then(Value::as_u64)
+        else {
+            return;
+        };
+        match self.chain {
+            Some(was) if now < was => found.bad.push(format!(
+                "{file}.json: it counts {now} ledgers, and one before it counts {was}"
+            )),
+            Some(was) if now > was && g.lines().is_none() => found.note.push(format!(
+                "with {file}.json another ledger begins: the last line named before is not in it"
+            )),
+            Some(was) if now > was && !self.gap && restarts == self.restarts => {
+                found.bad.push(format!(
+                    "{file}.json: it says that another ledger began, and no line of it says so"
+                ));
+            }
+            _ => {}
+        }
+        *self = Self {
+            chain: Some(now),
+            restarts,
+            gap: false,
+        };
+    }
+}
+
 pub(super) fn folder(dir: &Path, key: &Known) -> Result<(BTreeMap<u64, Good>, Found, u64), Fail> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| die(exit::PRECOND, format!("Cannot read {}: {e}", dir.display())))?;
@@ -234,6 +280,7 @@ pub(super) fn folder(dir: &Path, key: &Known) -> Result<(BTreeMap<u64, Good>, Fo
     let mut found = Found::default();
     let mut good: BTreeMap<u64, Good> = BTreeMap::new();
     let mut chain = Chain::default();
+    let mut told = Told::default();
     let mut before: Option<u64> = None;
     for n in numbers {
         let gap = before.map_or(n > 1, |b| n > b + 1);
@@ -249,6 +296,7 @@ pub(super) fn folder(dir: &Path, key: &Known) -> Result<(BTreeMap<u64, Good>, Fo
                 Some(_) => found.bad.push(format!("{what} missing")),
             }
             chain.cut();
+            told.gap = true;
         }
         let first = before.is_none() || gap;
         before = Some(n);
@@ -257,6 +305,7 @@ pub(super) fn folder(dir: &Path, key: &Known) -> Result<(BTreeMap<u64, Good>, Fo
             Err(why) => {
                 found.bad.push(format!("{n}.json: {why}"));
                 chain.cut();
+                told.gap = true;
                 continue;
             }
         };
@@ -314,6 +363,9 @@ pub(super) fn folder(dir: &Path, key: &Known) -> Result<(BTreeMap<u64, Good>, Fo
                     )),
                 }
             }
+        }
+        if g.n("part") == g.n("parts") {
+            told.add(&g, n, chain.restarts, &mut found);
         }
         // the body of an earlier file is not needed again
         if let Some(mut b) = before.and_then(|b| good.remove(&(b - 1))) {

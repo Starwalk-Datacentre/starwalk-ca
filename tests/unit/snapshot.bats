@@ -37,7 +37,7 @@ file_hash() { sha256sum "$1" | cut -d' ' -f1; }
   [ "$(jq -c '.body | keys' "$F")" = '["certs","doctor","ledger","lists","nodes","pki","routes","trust"]' ]
   # the ledger's lines byte for byte, and its head
   [ "$(jq -r '.body.ledger[]' "$F")" = "$(cat "$L")" ]
-  [ "$(jq -c .heads.ledger "$F")" = "$(jq -c '{seq, sha256}' "$CA_HOME/ledger.head")" ]
+  [ "$(jq -c .heads.ledger "$F")" = "$(jq -c '{seq, sha256, chain: 1}' "$CA_HOME/ledger.head")" ]
   "$CA" export key > "$BATS_TEST_TMPDIR/key"; echo "ca $(head -1 "$BATS_TEST_TMPDIR/key")" > "$BATS_TEST_TMPDIR/signers"
   ssh-keygen -Y verify -f "$BATS_TEST_TMPDIR/signers" -I ca -n starwalk-ca-snapshot -s "$F.sig" < "$F"
   # the key as a line, as a fingerprint and as a file
@@ -207,6 +207,50 @@ file_hash() { sha256sum "$1" | cut -d' ' -f1; }
   sleep 1; "$CA" ledger accept-loss -y -q; snap auditor -q
   [ "$(jq -r '.body.ledger[0]' "$D/3.json" | jq -c '[.seq, .event]')" = '[1,"restored"]' ]
   run check "$D"; [ "$status" -eq 0 ]; [[ "$output" == *"the ledger was started again"* ]]
+}
+
+@test "snapshot: a reader without the lines is told when another ledger began, and only then" {
+  chain() { jq -c .heads.ledger.chain "$(dir_of "$1")/$2.json"; }
+  snap horizon -q; [ "$(chain horizon 1)" = null ]   # no ledger yet
+  "$CA" renew --all --parallel 1 -q; snap horizon -q; snap auditor --all -q
+  # lines that were archived are still in it
+  "$CA" cert revoke app_web -y -q
+  CA_TEST_NOW=$(( $(date +%s) + 10 * 86400 )) "$CA" ledger compact --force -q; snap horizon -q
+  [ "$(chain horizon 2) $(chain horizon 3)" = "1 1" ]
+  echo garbage > "$L"; snap horizon -q
+  [ "$(jq -c .heads "$(dir_of horizon)/4.json")" = '{"ledger":null}' ]
+  sleep 1; "$CA" ledger accept-loss -y -q; snap horizon -q; snap auditor -q
+  # the new ledger is shorter, and that is no reason to think it was rewritten
+  [ "$(chain horizon 5) $(chain auditor 2)" = "2 2" ]
+  "$CA" cert revoke outreach_web.test -y -q; snap horizon -q; [ "$(chain horizon 6)" = 2 ]
+  run check "$(dir_of horizon)"; [ "$status" -eq 0 ]; [[ "$output" == *"with 5.json another ledger begins"* ]]
+  run check "$(dir_of auditor)"; [ "$status" -eq 0 ]; [[ "$output" == *"the ledger was started again"* ]]
+}
+
+@test "verify: a ledger that was swapped for another one is not passed over" {
+  "$CA" renew --all --parallel 1 -q; snap horizon -q; snap auditor --all -q
+  # somebody writes a ledger anew, with a head that fits it, and no line that says so
+  rm "$L" "$CA_HOME/ledger.head"; "$CA" renew --cert app_web -q; "$CA" renew --cert outreach_web.test -q
+  snap horizon -q; snap auditor -q
+  [ "$(jq -c .heads.ledger.chain "$(dir_of horizon)/2.json")" = 2 ]
+  run check "$(dir_of horizon)"; [[ "$output" == *"with 2.json another ledger begins"* ]]
+  run check "$(dir_of auditor)"; [ "$status" -ne 0 ]; [[ "$output" == *"no line of it says so"* ]]
+}
+
+@test "snapshot: each certificate and list names the CA certificate that signed it" {
+  "$CA" renew --all --parallel 1 -q; "$CA" cert revoke app_web -y -q; "$CA" crl build -q; snap auditor --all -q
+  F="$(dir_of auditor)/1.json"; I="$(jq -r .body.pki.intermediate.fingerprint "$F")"
+  [ "$(jq -c '.body.certs | map(.issuer_sha256) | unique' "$F")" = "[\"$I\"]" ]
+  [ "$(jq -c '.body.lists | map(.issuer_sha256)' "$F")" = "[\"$I\"]" ]
+  # another intermediate with the same name: only what is signed after that names it
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -pass "file:$PKI/pass" -out "$PKI/int2.key" 2>/dev/null
+  openssl req -new -key "$PKI/int2.key" -passin "file:$PKI/pass" -subj "/CN=Test Intermediate" |
+    openssl x509 -req -CA "$PKI/root.crt" -CAkey "$PKI/root.key" -set_serial 3 -days 1825 -extfile "$PKI/int.ext" -out "$PKI/int2.crt" 2>/dev/null
+  sed -i 's#/int\.\(crt\|key\)"#/int2.\1"#' "$CA_HOME/config/ca.conf"
+  "$CA" renew --cert outreach_web.test -q; "$CA" crl build -q; snap auditor -q
+  F="$(dir_of auditor)/2.json"; N="$(jq -r .body.pki.intermediate.fingerprint "$F")"; [ "$N" != "$I" ]
+  [ "$(jq -c '.body.certs | map({(.id): .issuer_sha256}) | add' "$F")" = "$(jq -nc --arg n "$N" --arg i "$I" '{"outreach_web.test": $n, "app_web": $i}')" ]
+  [ "$(jq -c '.body.lists | map([.issuer, .issuer_sha256])' "$F")" = "[[\"CN=Test Intermediate\",\"$N\"]]" ]
 }
 
 @test "snapshot: an archived file that does not fit is left out, and named on the CA host" {
