@@ -179,6 +179,7 @@ write_sudoers() {
 }
 
 BOOTSTRAP_DIR=/run/ca-bootstrap
+BOOTSTRAP_SHELL=/run/ca-bootstrap-shell   # a link to bash: not in the directory above, which only root may enter
 BOOTSTRAP_UNIT=ca-bootstrap-sshd
 
 # find_sshd — the sshd binary (sbin is not on a plain user's PATH)
@@ -206,7 +207,7 @@ cleanup_stale_bootstrap() {
     [[ -n "$u" ]] && sudo userdel -r "$u" 2>/dev/null || true
   done < <(awk -F: '$1 ~ /^bootstrap-[0-9a-f]{8}$/ {print $1}' /etc/passwd 2>/dev/null || true)
 
-  sudo rm -f /etc/sudoers.d/bootstrap-window
+  sudo rm -f /etc/sudoers.d/bootstrap-window "$BOOTSTRAP_SHELL"
 
   if sudo grep -q "# Bootstrap window - temporary" /etc/ssh/sshd_config 2>/dev/null; then
     sudo sed -i '/# Bootstrap window - temporary/,/PermitTTY yes/d' /etc/ssh/sshd_config
@@ -265,7 +266,7 @@ elif [[ -s "$dir/sshd.pid" ]]; then
 fi
 pkill -u "$user" 2>/dev/null
 userdel -r "$user" 2>/dev/null
-rm -rf "$dir"
+rm -rf "$dir" /run/ca-bootstrap-shell
 exit 0
 CLEANUP_EOF
   sudo sed -i "s/__USER__/$BOOTSTRAP_USER/" "$BOOTSTRAP_DIR/cleanup.sh"
@@ -370,14 +371,20 @@ stepdone "$CERTS_DIR, $_user_note"
 # the cert user may sudo (/etc/sudoers.d/ca-agent).
 
 step "Opening the bootstrap window"
-# the account also expires by itself (a reboot would lose the timer that deletes it)
+# What lets this account log in and become root is in /run, which every restart empties, a power cut
+# too: /etc only names a login shell and has a link to the sudo rule. After a restart both lead
+# nowhere, also when nothing had the time to clean up.
+sudo ln -sfn /bin/bash "$BOOTSTRAP_SHELL"
+# the account also expires by itself
 _exp="$(date -u -d "@$(( $(date +%s) + 172800 ))" +%F 2>/dev/null || true)"
-if [[ -n "$_exp" ]]; then quiet sudo useradd -m -s /bin/bash -e "$_exp" "$BOOTSTRAP_USER"
-else quiet sudo useradd -m -s /bin/bash "$BOOTSTRAP_USER"; fi
+if [[ -n "$_exp" ]]; then quiet sudo useradd -m -s "$BOOTSTRAP_SHELL" -e "$_exp" "$BOOTSTRAP_USER"
+else quiet sudo useradd -m -s "$BOOTSTRAP_SHELL" "$BOOTSTRAP_USER"; fi
 echo "$BOOTSTRAP_USER:$BOOTSTRAP_PASS" | sudo chpasswd
 
-write_sudoers /etc/sudoers.d/bootstrap-window \
+sudo install -d -m 700 -o root -g root "$BOOTSTRAP_DIR"
+write_sudoers "$BOOTSTRAP_DIR/sudoers" \
   "$BOOTSTRAP_USER ALL=(ALL) NOPASSWD: ALL"
+sudo ln -sfn "$BOOTSTRAP_DIR/sudoers" /etc/sudoers.d/bootstrap-window
 
 open_bootstrap_window
 stepdone "port $BOOTSTRAP_PORT, closes by itself in $BOOTSTRAP_TTL minutes; this host's own sshd is untouched"
