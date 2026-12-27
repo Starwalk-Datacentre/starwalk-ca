@@ -88,6 +88,10 @@ select ──▶ classify ──▶ plan ──▶ jobs (parallel) ──▶ per
 - After the run: alerts for new failures and recoveries, the metrics file, an audit entry
   with counts, and (on an HA primary) a sync to the standby.
 
+Signing is one function, `issue` in `crates/ca-cli/src/renew/issue.rs`. An order and a public key go
+in, and a certificate comes out only when the [ledger](ledger.md) has a line for it. It knows no node
+and no SSH, and no other code in `ca` may sign a certificate for a server: clippy refuses it.
+
 Signing uses the intermediate CA when one is configured (`ca pki use-intermediate`),
 so the root key can live offline (`ca pki root export --remove`). Nodes trust the bundle
 pushed by `ca trust push` (the root by default). The revocation list goes to the nodes the same

@@ -3,6 +3,7 @@
 //! state.json, notify, and report.
 //! Exit codes: 0 all renewed · 1 some failed · 2 all failed · 3 precondition.
 
+mod issue;
 mod plan;
 mod run;
 pub(crate) mod signer;

@@ -129,6 +129,17 @@ CNF
   [ "$(recorded)" = 0 ]; nothing_sent
 }
 
+@test "a name that no certificate can carry: the signing itself fails" {
+  # commands refuse such a name; here it was edited into the registry by hand
+  jq '.certs |= map(.sans = ["1.2.3.999"])' "$CA_HOME/config/nodes.json" > "$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$CA_HOME/config/nodes.json"
+  run "$CA" renew --all; echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"failed to sign new.test: '1.2.3.999' is not an IP address"* ]]
+  [[ "$output" == *"failed to issue old.test: '1.2.3.999' is not an IP address"* ]]
+  for c in new.test old.test; do [ "$(failed "$c")" = '[1,"sign",null]' ]; done
+  [ "$(recorded)" = 0 ]; nothing_sent
+}
+
 @test "a new certificate that fails the CA's own check is not recorded, written or sent" {
   make_pki root
   # nodes would get the trust bundle of another root: nothing this CA signs validates against it

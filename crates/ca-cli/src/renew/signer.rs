@@ -216,6 +216,7 @@ pub(crate) fn setup(paths: &Paths, conf: &Config, out: &ca_core::out::Out) -> Re
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests sign for themselves")]
 mod tests {
     use super::*;
     use ca_pki::issue::{self, CaSpec, Eku, LeafSpec};
