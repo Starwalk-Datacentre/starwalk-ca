@@ -93,6 +93,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   expires by itself. The next run of the node installer removes it. To do that by hand:
   `sudo rm -f /etc/sudoers.d/bootstrap-window`, then `sudo userdel -r bootstrap-xxxxxxxx`. Until
   then `sudo` may print a warning about that file on Ubuntu 26.04.
+  Where SELinux is on (RHEL, Rocky, Alma, Fedora), this second sshd runs with the rights of an
+  administrator's own shell (`unconfined_t`), because the policy allows the regular sshd neither the
+  extra port nor settings in `/run`. The policy itself is not changed, and the node's own sshd stays
+  confined.
 
 ### If a node is compromised
 
