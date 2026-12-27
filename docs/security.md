@@ -88,7 +88,11 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   second, temporary sshd on an extra port, with its own config in `/run`: the node's own
   sshd is never reconfigured, so enrolling cannot lock anyone out of the node. The window
   exists for at most 15 minutes and is closed by the control plane as soon as enrollment
-  succeeds. A reboot ends it too (the sshd is gone), and the account expires by itself.
+  succeeds. A restart ends it too, also after a power cut: the account's login shell and its
+  sudo rule are in `/run`, so what is left of it can neither log in nor become root, and it
+  expires by itself. The next run of the node installer removes it. To do that by hand:
+  `sudo rm -f /etc/sudoers.d/bootstrap-window`, then `sudo userdel -r bootstrap-xxxxxxxx`. Until
+  then `sudo` may print a warning about that file on Ubuntu 26.04.
 
 ### If a node is compromised
 

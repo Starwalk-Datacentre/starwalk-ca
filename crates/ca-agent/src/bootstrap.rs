@@ -31,7 +31,11 @@ const CERTS_DIR: &str = "/etc/certs";
 const CERT_USER: &str = "cert";
 const PORT: u16 = 2222;
 const DIR: &str = "/run/ca-bootstrap";
+/// The account's login shell, a link to bash: not in `DIR`, which only root may enter.
+const SHELL: &str = "/run/ca-bootstrap-shell";
 const UNIT: &str = "ca-bootstrap-sshd";
+/// The sudo rule itself, and the link to it that sudo reads.
+const RULE: &str = "/run/ca-bootstrap/sudoers";
 const SUDOERS: &str = "/etc/sudoers.d/bootstrap-window";
 
 const HELP: &str = "\
@@ -358,6 +362,7 @@ fn cleanup_stale(d: &Distro) {
         }
     }
     let _ = std::fs::remove_file(SUDOERS);
+    let _ = std::fs::remove_file(SHELL);
 
     let conf = Path::new("/etc/ssh/sshd_config");
     let Some(new) = std::fs::read_to_string(conf)
@@ -383,6 +388,14 @@ fn cleanup_stale(d: &Distro) {
         say("[*] Removed the bootstrap block an older installer left in /etc/ssh/sshd_config");
     } else {
         warn("[!] sshd_config does not validate after removing the old bootstrap block — check it");
+    }
+}
+
+/// `ln -sfn <to> <at>`
+fn link(to: &str, at: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => std::os::unix::fs::symlink(to, at),
     }
 }
 
@@ -442,7 +455,7 @@ elif [[ -s "$dir/sshd.pid" ]]; then
 fi
 pkill -u "$user" 2>/dev/null
 userdel -r "$user" 2>/dev/null
-rm -rf "$dir"
+rm -rf "$dir" /run/ca-bootstrap-shell
 exit 0
 "#
     )
@@ -687,13 +700,20 @@ fn run() -> Result<(), Stop> {
     // through the bootstrap window, and the agent's root helper is the only thing
     // the cert user may sudo (/etc/sudoers.d/ca-agent).
 
-    // the account also expires by itself (a reboot would lose the timer that deletes it)
+    // What lets this account log in and become root is in /run, which every restart empties, a
+    // power cut too: /etc only names a login shell and has a link to the sudo rule. After a restart
+    // both lead nowhere, also when nothing had the time to clean up.
+    if let Err(e) = link("/bin/bash", SHELL) {
+        return stop(format!("cannot make {SHELL}: {e}"));
+    }
+    // the account also expires by itself
     let expires = ca_core::time::Utc::from_unix(ca_core::time::now() + 172_800);
     let exp = format!(
         "{:04}-{:02}-{:02}",
         expires.year, expires.month, expires.day
     );
-    if !sh(cmd("useradd").args(["-m", "-s", "/bin/bash", "-e", &exp, &user])) {
+    if !sh(cmd("useradd").args(["-m", "-s", SHELL, "-e", &exp, &user])) {
+        let _ = std::fs::remove_file(SHELL);
         return stop(format!("useradd {user} failed"));
     }
     let set_pass = (|| {
@@ -708,17 +728,20 @@ fn run() -> Result<(), Stop> {
     })();
     if set_pass.is_none() {
         let _ = quiet(cmd("userdel").args(["-r", &user]));
+        let _ = std::fs::remove_file(SHELL);
         return stop(format!("setting the password of {user} failed"));
     }
     say(&format!("[*] Created bootstrap user: {user}"));
 
     let rule = format!("{user} ALL=(ALL) NOPASSWD: ALL\n");
-    let staged = PathBuf::from(format!("{SUDOERS}.ca-bootstrap"));
-    let rule_ok = write_mode(&staged, rule.as_bytes(), 0o440).is_ok()
-        && visudo_check(&staged)
-        && std::fs::rename(&staged, SUDOERS).is_ok();
+    let _ = std::fs::create_dir_all(DIR);
+    let _ = std::fs::set_permissions(DIR, std::fs::Permissions::from_mode(0o700));
+    let rule_ok = write_mode(Path::new(RULE), rule.as_bytes(), 0o440).is_ok()
+        && visudo_check(Path::new(RULE))
+        && link(RULE, SUDOERS).is_ok();
     if !rule_ok {
-        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(RULE);
+        let _ = std::fs::remove_file(SHELL);
         let _ = quiet(cmd("userdel").args(["-r", &user]));
         return stop(format!("sudoers syntax error in {SUDOERS} — aborted"));
     }
@@ -778,6 +801,17 @@ mod tests {
             without_old_block("a\n# Bootstrap window - temporary\nb\n").as_deref(),
             Some("a\n")
         );
+    }
+
+    /// Either installer opens a window that any control plane closes with this script.
+    #[test]
+    fn both_installers_write_the_same_cleanup() {
+        let sh = include_str!("../../../node/install.sh");
+        let (_, rest) = sh.split_once("<<'CLEANUP_EOF'\n").unwrap();
+        let (theirs, _) = rest.split_once("CLEANUP_EOF\n").unwrap();
+        let user = "bootstrap-0a1b2c3d";
+        assert_eq!(cleanup_script(user), theirs.replace("__USER__", user));
+        assert!(theirs.contains(SHELL) && theirs.contains(SUDOERS));
     }
 
     #[test]
