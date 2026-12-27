@@ -41,7 +41,7 @@ before or beside the binary: the installers and the scripts the control plane se
 | `fuzz/` | Fuzz targets for everything that parses what a node sends |
 | `crates/ca-cli/scripts/` | The shell `ca` sends to nodes over ssh (enrolment, activation, status), compiled into the binary |
 | `install.sh`, `node/` | The installers: the control plane's, and the node's enrolment window and one-liner |
-| `tests/` | `unit` (bats on the fake nodes), `integration` (the docker lab), `rust` (suites that need a real host), `fixtures` (a CA made by 1.2.2), `package` |
+| `tests/` | `unit` (bats on the fake nodes), `integration` (the docker lab), `rust` (suites that need a real host), `vm` (a real machine with SELinux), `fixtures` (a CA made by 1.2.2), `package` |
 | `packaging/` | Systemd units, the release tarball and package builds, the container image |
 | `docs/` | User documentation; `docs/rust/contract.md` is the compatibility contract |
 
@@ -154,6 +154,14 @@ cargo build --locked -p ca-pki --example pkitool
 PKITOOL="$PWD/target/debug/examples/pkitool" bash tests/rust/pki-fixtures.sh
 ```
 
+A container never has SELinux. If your change touches how a node is enrolled, also run this one. It starts
+a Rocky Linux machine with [Lima](https://lima-vm.io), on Linux or macOS, and needs a release tarball for
+your architecture:
+
+```sh
+bash tests/vm/selinux.sh dist/starwalk-ca-<version>-<arch>.tar.gz
+```
+
 2.x keeps reading what a 1.2.2 user has and keeps writing formats 1.2.x can read, so a rollback
 stays possible ([contract](docs/rust/contract.md#how-it-is-checked)).
 
@@ -217,9 +225,10 @@ bash packaging/build-packages.sh starwalk-ca-<version>-x86_64.tar.gz dist/
 - One topic per PR; describe what changes for an operator.
 - Add a line to the top section of `CHANGELOG.md` for anything user-visible.
 - CI must be green: `rust` (format, lints, tests, supply chain, shellcheck, the unit suites, the
-  Docker lab, the release tarball and the packages). Two more run only when they can matter:
-  `fuzz` (every night, and when the code the fuzz targets use changes) and `docker` (when
-  `packaging/docker` or a compose file changes).
+  Docker lab, the release tarball and the packages). Three more run only when they can matter:
+  `fuzz` (every night, and when the code the fuzz targets use changes), `docker` (when
+  `packaging/docker` or a compose file changes) and `selinux` (every week, when the enrollment
+  window changes, and before a release).
 - Commit messages: a short summary line, then the why.
 - Signed commits are welcome, and required for maintainers.
 

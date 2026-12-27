@@ -140,7 +140,7 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
           shellcheck -x -S warning install.sh node/install.sh node/get.sh crates/ca-cli/scripts/install-agent.sh crates/ca-cli/scripts/remote/*.sh \
-            packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/rust/*.sh
+            packaging/*.sh packaging/scripts/*.sh tests/package/*.sh tests/rust/*.sh tests/vm/*.sh
 
   unit:
     # the unit suites (tests/unit) against the Rust ca and the Rust agent: a test build takes
