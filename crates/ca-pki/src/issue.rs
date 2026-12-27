@@ -396,6 +396,7 @@ pub fn cert_pem(der_bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests sign for themselves")]
 mod tests {
     use super::*;
 

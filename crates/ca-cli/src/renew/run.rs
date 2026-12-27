@@ -20,10 +20,11 @@ use ca_core::paths::Paths;
 use ca_core::registry::Registry;
 use ca_core::templates::Templates;
 use ca_core::time::{Utc, now};
-use ca_pki::issue::{self, Eku, LeafSpec};
+use ca_pki::issue::{self as pki, Eku, LeafSpec};
 use ca_pki::keys::{KeyType, PrivateKey};
 use ca_ssh::client::{Options, shell_quote};
 
+use super::issue::{Book, Order, Refused, issue};
 use super::plan::{Batch, Job, s};
 use super::signer::Signer;
 use crate::notifier::{Notifier, state_write};
@@ -412,20 +413,25 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
             Utc::from_unix(t.saturating_add(life)).iso()
         ));
     }
-    let spec = LeafSpec {
-        cn: cn.clone(),
-        sans: sans.clone(),
-        eku: eku_v,
-        not_before: t,
-        not_after,
-        serial: None,
+    let order = Order {
+        id: &id,
+        node: &node,
+        service: &s(cert, "service"),
+        profile: &profile,
+        spec: LeafSpec {
+            cn: cn.clone(),
+            sans,
+            eku: eku_v,
+            not_before: t,
+            not_after,
+            serial: None,
+        },
     };
 
+    // the key: made on the node, or here for a node without an agent
     let mut legacy_key: Option<zeroize::Zeroizing<String>> = None;
-    // the key the certificate is for, as it was asked for: the new certificate must carry it
-    let want_spki: Vec<u8>;
-    let der = if agent {
-        // the key is made on the node; only the CSR comes here, only the cert goes back
+    let (spki, spki_type) = if agent {
+        // only the CSR comes here, only the cert goes back
         log.at("request");
         let reply = agent_call(log, link, &["csr", &id, &key_type, &cn], b"")?;
         let Some(pem) = ca_proto::csr_pem(&reply) else {
@@ -440,19 +446,10 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
                 ));
                 1
             })?;
-        want_spki = csr.spki.clone();
         log.at("sign");
-        issue::issue_leaf(&env.signer.issuer, &csr.spki, csr.key_type, &spec).map_err(|e| {
-            log.err(&format!("failed to sign {id}: {e}"));
-            1
-        })?
+        (csr.spki, csr.key_type)
     } else {
         let key = PrivateKey::generate(kt).map_err(|e| {
-            log.err(&format!("failed to issue {id}: {e}"));
-            1
-        })?;
-        want_spki = key.spki_der();
-        let der = issue::issue_leaf(&env.signer.issuer, &want_spki, kt, &spec).map_err(|e| {
             log.err(&format!("failed to issue {id}: {e}"));
             1
         })?;
@@ -460,41 +457,34 @@ fn stage(env: &Env, tpl: &Templates, log: &Log, link: &Link, cert: &Value) -> Re
             "PRIVATE KEY",
             key.pkcs8_der(),
         )));
-        der
+        (key.spki_der(), kt)
     };
-    // held against the CA before anything is written or sent
-    let c = env.signer.check_leaf(&der, &want_spki, now()).map_err(|why| {
-        let msg = format!("failed to issue {id}: the new certificate was refused and nothing was written: {why}");
-        log.err(&msg);
+    let book = Book {
+        paths: env.paths,
+        out: env.out,
+        epoch: env.epoch.parse().unwrap_or(0),
+        known: &env.known,
+    };
+    let issued = issue(env.signer, &order, &spki, spki_type, &book).map_err(|why| {
+        log.at(why.step());
+        log.err(&match why {
+            Refused::Signing(e) if agent => format!("failed to sign {id}: {e}"),
+            Refused::Signing(e) => format!("failed to issue {id}: {e}"),
+            Refused::Check(e) => format!(
+                "failed to issue {id}: the new certificate was refused and nothing was written: {e}"
+            ),
+            Refused::Record(e) => format!(
+                "failed to issue {id}: the ledger could not record it, so nothing was written: {e}"
+            ),
+        });
         1
     })?;
-    // written down before the certificate is written anywhere or sent: if that fails, nothing is issued
-    let record = json!({
-        "id": id, "serial": c.serial_hex(), "node": node, "service": s(cert, "service"),
-        "profile": profile, "cn": cn, "sans": sans, "issuer": env.signer.fingerprint(),
-        "not_before": Utc::from_unix(c.not_before()).iso(),
-        "not_after": Utc::from_unix(c.not_after()).iso(),
-        "sha256": c.sha256_fingerprint(),
-    });
-    log.at("record");
-    ca_pki::ledger::Writer::open(
-        env.paths,
-        env.out,
-        env.epoch.parse().unwrap_or(0),
-        &env.known,
-    )
-    .and_then(|mut w| w.append("issued", record))
-    .map_err(|e| {
-        log.err(&format!(
-            "failed to issue {id}: the ledger could not record it, so nothing was written: {e}"
-        ));
-        1
-    })?;
+    let c = issued.cert();
     log.at("send");
-    let mut pem = issue::cert_pem(&der);
+    let mut pem = pki::cert_pem(issued.der());
     if mode == "intermediate" {
         // the intermediate-signed leaf travels with its intermediate
-        pem.push_str(&issue::cert_pem(&env.signer.issuer.cert_der));
+        pem.push_str(&pki::cert_pem(&env.signer.issuer.cert_der));
     }
     if let Err(e) = write_atomic(&cert_file, pem.as_bytes(), None) {
         log.err(&format!("{id}: cannot write {}: {e}", cert_file.display()));

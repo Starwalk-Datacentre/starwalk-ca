@@ -101,6 +101,7 @@ fn run(a: &[String]) -> Result<(), String> {
                 not_after: num(arg(10)?)?,
                 serial: a.get(11).and_then(|s| hex(s)),
             };
+            #[expect(clippy::disallowed_methods, reason = "a tool for tests, never shipped")]
             let der = issue::issue_leaf(&issuer, &c.spki, c.key_type, &spec)
                 .map_err(|e| e.to_string())?;
             print!(
