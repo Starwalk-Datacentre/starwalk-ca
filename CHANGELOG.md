@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.5.1: servers with SELinux can be enrolled, and renewal comes back after a new install
+
+Fixes only. Commands, flags, exit codes and `--json` are as they were, and the nodes need no upgrade. If you run a
+standby, upgrade it too.
+
+**Did a server lose power while you were enrolling it?** Look there for an account whose name starts with `bootstrap-`:
+`getent passwd | grep '^bootstrap-'`. If there is one, remove it with
+[these two commands](docs/security.md#control-plane--node), or run the new node installer, which removes it first.
+
+**Enrolling a server**
+- Servers with SELinux switched on can be enrolled. Until now the node installer stopped with "The bootstrap sshd did
+  not start on port 2222". Tested on Rocky 9, Rocky 10 and Fedora 45. The SELinux policy of the server is not changed
+  ([what is different there](docs/security.md#control-plane--node)).
+- After a power cut while the enrollment window was open, its temporary account stayed on the server. Where the
+  server's own SSH takes passwords, somebody with the password of that account could still log in and become root, for
+  up to two days. Now it can do neither after a restart.
+- If the temporary sshd does not start, the installer shows the reason.
+
+**The packages**
+- On Debian and Ubuntu, installing the package again after `apt remove` turns renewal back on. Until now
+  `ca-renew.timer` stayed off, so nothing was renewed, and only `ca doctor` said so. **If it is off on your host
+  already, an upgrade leaves it off:** `sudo systemctl enable --now ca-renew.timer` turns it on.
+- A CA that is linked to a platform, went back to 2.4 and is upgraded again goes on sending by itself. After an upgrade
+  with the 2.5.0 packages, `ca-link.timer` had to be started by hand.
+
 ## 2.5.0: signed snapshots of the CA, for an auditor or a platform
 
 Somebody without an account on the CA host can now see the state of your CA: in a signed file that you hand over, or
