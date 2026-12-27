@@ -2,3 +2,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+# One place signs certificates for servers, and it writes the ledger line: crates/ca-cli/src/renew/issue.rs
+disallowed-methods = [
+  { path = "ca_pki::issue::issue_leaf", reason = "call renew::issue::issue, which also writes the ledger line" },
+]
