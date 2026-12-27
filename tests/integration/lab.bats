@@ -430,6 +430,25 @@ nginx -t -q && nginx -s reload'
   [ "$(on cp 'curl -sk -o /dev/null -w "%{http_code}" https://172.30.0.12:9555/')" = 400 ]
 }
 
+@test "a power cut in the enrollment window leaves an account that can neither log in nor become root" {
+  local out user pass
+  out="$(on node2 'bash /src/node/install.sh' 2>&1)" || { echo "$out"; false; }
+  user="$(grep -o 'bootstrap-[0-9a-f]\{8\}' <<< "$out" | head -1)"; [ -n "$user" ]
+  # in the window: the account has its shell and is root when it asks
+  [ "$(on node2 "readlink /etc/sudoers.d/bootstrap-window")" = /run/ca-bootstrap/sudoers ]
+  [ "$(on node2 "su - $user -c 'sudo -n id -u'")" = 0 ]
+  # the power goes: no cleanup runs, and /run is empty afterwards
+  on node2 'pkill -9 -f "/run/ca-bootstrap/[r]un.sh"; pkill -9 -f "/run/ca-bootstrap/[s]shd_config"; rm -rf /run/ca-bootstrap /run/ca-bootstrap-shell'
+  on node2 "id $user"                                                  # the account is still there
+  run on node2 "su - $user -c true"; [ "$status" -ne 0 ]               # and has no shell
+  run on node2 "su -s /bin/bash $user -c 'sudo -n id -u'"; [ "$status" -ne 0 ]; [[ "$output" != 0 ]]   # and no right
+  [ "$(on node2 'sudo -n id -u')" = 0 ]                                # sudo works for everyone else
+  # the next run of the installer clears it away and opens a window as usual
+  on node2 'bash /src/node/install.sh' >/dev/null 2>&1
+  run on node2 "id $user"; [ "$status" -ne 0 ]
+  on node2 'bash /run/ca-bootstrap/cleanup.sh; ! test -e /run/ca-bootstrap && ! test -L /run/ca-bootstrap-shell && ! test -L /etc/sudoers.d/bootstrap-window && ! grep -q "^bootstrap-" /etc/passwd'
+}
+
 # ── 1.1 ─────────────────────────────────────────────────────────────────────
 
 @test "nodes on Rocky 9 and Arch enroll with the real installer and get working certs" {

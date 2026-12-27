@@ -11,6 +11,16 @@
   ! grep -nE '(^|[ ;&|(])/run/ca-bootstrap/cleanup\.sh' crates/ca-cli/scripts/remote/close-bootstrap.sh | grep -vE 'bash |test -f|# '
 }
 
+@test "bootstrap window: nothing that gives the account its power is left in /etc after a power cut" {
+  # /run is empty after every restart; the login shell and the sudo rule are there, /etc only points to them
+  grep -q '^BOOTSTRAP_SHELL=/run/' node/install.sh
+  [ "$(grep -c 'useradd .*"$BOOTSTRAP_USER"' node/install.sh)" = 2 ]
+  [ "$(grep -c 'useradd .*-s "$BOOTSTRAP_SHELL" .*"$BOOTSTRAP_USER"' node/install.sh)" = 2 ]
+  grep -qF 'write_sudoers "$BOOTSTRAP_DIR/sudoers"' node/install.sh
+  [ "$(grep -cE 'write_sudoers /etc|tee /etc/sudoers' node/install.sh)" = 0 ]
+  grep -qF 'ln -sfn "$BOOTSTRAP_DIR/sudoers" /etc/sudoers.d/bootstrap-window' node/install.sh
+}
+
 @test "close-bootstrap: starts the cleanup outside the window sshd's cgroup under systemd" {
   grep -q 'systemd-run .*--on-active=2 .*/bin/bash /run/ca-bootstrap/cleanup.sh' crates/ca-cli/scripts/remote/close-bootstrap.sh
   grep -q 'setsid bash /run/ca-bootstrap/cleanup.sh --delay 2' crates/ca-cli/scripts/remote/close-bootstrap.sh
