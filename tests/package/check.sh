@@ -16,11 +16,15 @@ case "$id" in
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg/*.deb curl ca-certificates >/dev/null
     zsh_file=/usr/share/zsh/vendor-completions/_ca
-    remove() { apt-get remove -y -qq starwalk-ca >/dev/null; } ;;
+    remove() { apt-get remove -y -qq starwalk-ca >/dev/null; }
+    install() { DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" /pkg/*.deb >/dev/null; }
+    over() { install --reinstall; } ;;
   rocky|rhel|almalinux|fedora|centos)
     dnf install -y -q /pkg/*.rpm tar >/dev/null
     zsh_file=/usr/share/zsh/site-functions/_ca
-    remove() { dnf remove -y -q starwalk-ca >/dev/null; } ;;
+    remove() { dnf remove -y -q starwalk-ca >/dev/null; }
+    install() { dnf install -y -q /pkg/*.rpm >/dev/null; }
+    over() { rpm -U --replacepkgs /pkg/*.rpm >/dev/null; } ;;
   *) fail "no package type for $id" ;;
 esac
 say "installed on $id"
@@ -74,4 +78,25 @@ remove
 [[ ! -e /usr/bin/ca ]] || fail "/usr/bin/ca is still there after removing the package"
 [[ -f /etc/ca/ca.conf && -d /var/lib/ca/pki ]] || fail "the CA did not survive package removal"
 say "removed; the CA is kept"
+
+# Removing it turned the timers off. Installed again, the CA renews again; and installing over it
+# leaves the timers alone, because somebody may have turned one off. (This container runs no systemd: a
+# stand-in for systemctl writes down what the package asks for.)
+[[ ! -d /run/systemd/system ]] || fail "this check needs a container without systemd"
+mkdir -p /run/systemd/system
+[[ ! -e /usr/bin/systemctl ]] || mv /usr/bin/systemctl /usr/bin/systemctl.real
+printf '#!/bin/sh\necho "$*" >> /tmp/systemctl.calls\ncase "$1" in is-enabled|is-active) exit 1 ;; esac\nexit 0\n' > /usr/bin/systemctl
+chmod 755 /usr/bin/systemctl
+: > /tmp/systemctl.calls
+install || fail "installing it again"
+grep -qx 'enable --now ca-renew.timer' /tmp/systemctl.calls || fail "installed again after it was removed: ca-renew.timer stays off"
+! grep -qE 'enable .*(ca-ha|ca-link)' /tmp/systemctl.calls || fail "a timer this CA does not use was turned on"
+: > /tmp/systemctl.calls
+over || fail "installing it over itself"
+! grep -q '^enable' /tmp/systemctl.calls || fail "installing over it turned a timer on: $(cat /tmp/systemctl.calls)"
+remove
+: > /tmp/systemctl.calls
+install || fail "installing it a third time"
+grep -qx 'enable --now ca-renew.timer' /tmp/systemctl.calls || fail "removed and installed a second time: ca-renew.timer stays off"
+say "installed again: the timer is back on, and an install over it leaves it alone"
 echo PACKAGE-OK

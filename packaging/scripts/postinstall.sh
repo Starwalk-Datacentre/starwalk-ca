@@ -1,10 +1,12 @@
 #!/bin/sh
 # Package postinstall (deb + rpm): accounts, directories, unit reload.
 set -e
-# first install of starwalk-ca?  deb: "configure" with no previous version   rpm: 1
+# first install of starwalk-ca, or one after it was removed?
+#   deb: "configure" with no previous version, or a note from preinstall     rpm: 1
 first=""
+again=/var/lib/misc/starwalk-ca.installed-again
 case "${1:-}" in
-  configure) [ -n "${2:-}" ] || first=deb ;;
+  configure) if [ -z "${2:-}" ] || [ -f "$again" ]; then first=deb; fi ;;
   1) first=rpm ;;
 esac
 if command -v systemd-sysusers >/dev/null 2>&1; then
@@ -38,7 +40,7 @@ done
 # an existing CA keeps renewing (see restore-timers.sh); on rpm a replaced package is only removed
 # later, so there it happens in posttrans
 case "$first" in
-  deb) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh || true ;;
+  deb) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh || true; rm -f "$again" ;;
   rpm) mkdir -p /var/lib/rpm-state && : > /var/lib/rpm-state/starwalk-ca.first-install || true ;;
   *) sh /usr/lib/starwalk-ca/packaging/restore-timers.sh upgrade || true ;;
 esac

@@ -1,9 +1,10 @@
 #!/bin/sh
-# packaging/restore-timers.sh — run by the package on its first install, and with `upgrade` on each later one.
+# packaging/restore-timers.sh — run by the package on its first install, and on the first one after
+# it was removed; with `upgrade` on every other.
 #
-# A host that already has a CA must keep renewing. starwalk-ca replaces the ca-control-plane
-# package, and that package's own removal scripts disable the timers on the way out; without this
-# nothing would renew and nothing would say so until certificates expired.
+# A host that already has a CA must keep renewing. Removing starwalk-ca, or the ca-control-plane
+# package that it replaces, disables the timers on the way out; without this nothing would renew
+# and nothing would say so until certificates expired.
 conf="${CA_CONF:-/etc/ca/ca.conf}"
 data="${CA_DATA_DIR:-/var/lib/ca}"
 run="${CA_SYSTEMD_RUN_DIR:-/run/systemd/system}"
