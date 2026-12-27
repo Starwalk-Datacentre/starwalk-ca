@@ -21,6 +21,39 @@
   grep -qF 'ln -sfn "$BOOTSTRAP_DIR/sudoers" /etc/sudoers.d/bootstrap-window' node/install.sh
 }
 
+@test "bootstrap window: systemd starts the sshd directly, and through bash in an admin's context where SELinux is on" {
+  # (a unit test of ca-agent checks that `ca-agent bootstrap` passes the same)
+  sed -n '/^BOOTSTRAP_DIR=/,/^$/p;/^window_unit()/,/^}/p' node/install.sh > "$BATS_TEST_TMPDIR/unit.sh"
+  unit() { run bash -c 'set -euo pipefail; BOOTSTRAP_TTL=2; . "$1"; on="$2"; selinux_on() { "$on"; }; window_unit /usr/sbin/sshd /run/ca-bootstrap/sshd_config' _ "$BATS_TEST_TMPDIR/unit.sh" "$1"; }
+  unit false
+  [ "$status" -eq 0 ]; [ "${#lines[@]}" -eq 13 ]
+  [ "${lines[5]}" = "RuntimeMaxSec=120" ]
+  [ "${lines[*]:8}" = "/usr/sbin/sshd -D -e -f /run/ca-bootstrap/sshd_config" ]
+  [[ "$output" != *SELinux* ]]
+  unit true
+  [ "$status" -eq 0 ]; [ "${#lines[@]}" -eq 13 ]
+  [ "${lines[9]}" = "SELinuxContext=unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023" ]
+  [ "${lines[10]} ${lines[11]}" = "/bin/bash -c" ]
+  [ "${lines[12]}" = "exec /usr/sbin/sshd -D -e -f /run/ca-bootstrap/sshd_config" ]
+}
+
+@test "bootstrap window: an sshd that does not start is explained from the journal, without the clean-up's own lines" {
+  sed -n '/^BOOTSTRAP_DIR=/,/^$/p;/^window_log()/,/^}/p' node/install.sh > "$BATS_TEST_TMPDIR/log.sh"
+  bin="$BATS_TEST_TMPDIR/bin"; mkdir -p "$bin"
+  printf '#!/bin/bash\nexec "$@"\n' > "$bin/sudo"
+  printf '#!/bin/bash\necho "$*" > "%s"\nprintf "%%s\\n" "sshd_config: Permission denied" "delete user \x27bootstrap-0a1b2c3d\x27" "removed shadow group \x27x\x27 owned by \x27x\x27" "Failed with result exit-code."\n' "$BATS_TEST_TMPDIR/asked" > "$bin/journalctl"
+  chmod +x "$bin/sudo" "$bin/journalctl"
+  run env PATH="$bin:$PATH" bash -c 'set -euo pipefail; . "$1"; window_log 1798360000' _ "$BATS_TEST_TMPDIR/log.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "    sshd_config: Permission denied
+    Failed with result exit-code." ]
+  [[ "$(cat "$BATS_TEST_TMPDIR/asked")" == *"-u ca-bootstrap-sshd.service --since @1798360000"* ]]
+  # a host whose journal cannot be read: nothing, and no stop
+  printf '#!/bin/bash\nexit 1\n' > "$bin/journalctl"
+  run env PATH="$bin:$PATH" bash -c 'set -euo pipefail; . "$1"; window_log 1; echo on' _ "$BATS_TEST_TMPDIR/log.sh"
+  [ "$status" -eq 0 ]; [ "$output" = on ]
+}
+
 @test "close-bootstrap: starts the cleanup outside the window sshd's cgroup under systemd" {
   grep -q 'systemd-run .*--on-active=2 .*/bin/bash /run/ca-bootstrap/cleanup.sh' crates/ca-cli/scripts/remote/close-bootstrap.sh
   grep -q 'setsid bash /run/ca-bootstrap/cleanup.sh --delay 2' crates/ca-cli/scripts/remote/close-bootstrap.sh

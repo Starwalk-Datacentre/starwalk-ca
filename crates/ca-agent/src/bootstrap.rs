@@ -34,6 +34,8 @@ const DIR: &str = "/run/ca-bootstrap";
 /// The account's login shell, a link to bash: not in `DIR`, which only root may enter.
 const SHELL: &str = "/run/ca-bootstrap-shell";
 const UNIT: &str = "ca-bootstrap-sshd";
+/// What an administrator's own shell has on RHEL, Rocky, Alma and Fedora.
+const SELINUX: &str = "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023";
 /// The sudo rule itself, and the link to it that sudo reads.
 const RULE: &str = "/run/ca-bootstrap/sudoers";
 const SUDOERS: &str = "/etc/sudoers.d/bootstrap-window";
@@ -478,6 +480,53 @@ fn run_cleanup() {
     let _ = quiet(cmd("bash").arg(Path::new(DIR).join("cleanup.sh")));
 }
 
+/// What `systemd-run` gets for the window's sshd; `node/install.sh` passes the same.
+fn window_unit(selinux: bool, ttl: u64, sshd: &str, cfg: &str) -> Vec<String> {
+    let mut args = vec![
+        "--quiet".into(),
+        "--collect".into(),
+        format!("--unit={UNIT}"),
+        "--description=CA node bootstrap sshd (temporary)".into(),
+        "-p".into(),
+        format!("RuntimeMaxSec={}", ttl.saturating_mul(60)),
+        "-p".into(),
+        format!("ExecStopPost=-/bin/bash {DIR}/cleanup.sh"),
+    ];
+    if selinux {
+        // Started by systemd, an sshd gets the SELinux domain of the host's own one, which may use
+        // neither this port nor settings in /run. Through bash it runs as if an administrator had
+        // started it.
+        let run = format!("exec {} -D -e -f {}", shell_quote(sshd), shell_quote(cfg));
+        args.extend(["-p".into(), format!("SELinuxContext={SELINUX}")]);
+        args.extend(["/bin/bash".into(), "-c".into(), run]);
+    } else {
+        args.extend([sshd, "-D", "-e", "-f", cfg].map(String::from));
+    }
+    args
+}
+
+/// Why the window's sshd ended, from the journal.
+fn window_log(since: i64) {
+    let Ok(out) = cmd("journalctl")
+        .args(["-q", "--no-pager", "-o", "cat", "-u"])
+        .arg(format!("{UNIT}.service"))
+        .arg(format!("--since=@{since}"))
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let userdel = ["delete user ", "removed group ", "removed shadow group "];
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !userdel.iter().any(|u| l.starts_with(u)))
+        .collect();
+    for line in lines.iter().skip(lines.len().saturating_sub(5)) {
+        let _ = writeln!(std::io::stderr(), "    {line}");
+    }
+}
+
 fn open_window(user: &str, ttl: u64) -> Result<(), Stop> {
     let Some(sshd) = find_sshd() else {
         return stop("sshd not found");
@@ -516,23 +565,11 @@ fn open_window(user: &str, ttl: u64) -> Result<(), Stop> {
         return stop("bootstrap window not opened");
     }
 
+    let since = ca_core::time::now();
     let systemd = Path::new("/run/systemd/system").is_dir() && which("systemd-run").is_some();
     let started = if systemd {
-        sh(cmd("systemd-run").args([
-            "--quiet",
-            "--collect",
-            &format!("--unit={UNIT}"),
-            "--description=CA node bootstrap sshd (temporary)",
-            "-p",
-            &format!("RuntimeMaxSec={}", ttl.saturating_mul(60)),
-            "-p",
-            &format!("ExecStopPost=-/bin/bash {DIR}/cleanup.sh"),
-            &sshd_s,
-            "-D",
-            "-e",
-            "-f",
-            &cfg_s,
-        ]))
+        let selinux = Path::new("/sys/fs/selinux/enforce").exists();
+        sh(cmd("systemd-run").args(window_unit(selinux, ttl, &sshd_s, &cfg_s)))
     } else {
         // no systemd (a container, Alpine/OpenRC): a detached sshd with a timeout;
         // its cleanup runs when it ends
@@ -561,6 +598,7 @@ fn open_window(user: &str, ttl: u64) -> Result<(), Stop> {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+    window_log(since);
     warn(&format!(
         "[✗] The bootstrap sshd did not start on port {PORT}. This host's own sshd was not touched."
     ));
@@ -812,6 +850,35 @@ mod tests {
         let user = "bootstrap-0a1b2c3d";
         assert_eq!(cleanup_script(user), theirs.replace("__USER__", user));
         assert!(theirs.contains(SHELL) && theirs.contains(SUDOERS));
+    }
+
+    /// With and without SELinux, `node/install.sh` starts the window's sshd with the same command.
+    #[test]
+    fn both_installers_start_the_window_the_same_way() {
+        let sh = include_str!("../../../node/install.sh");
+        let (sshd, cfg) = ("/usr/sbin/sshd", "/run/ca-bootstrap/sshd_config");
+        let theirs = |selinux: bool| {
+            let part = |from: &str, to: &str| {
+                let at = sh.find(from).unwrap();
+                sh[at..at + sh[at..].find(to).unwrap() + to.len()].to_owned()
+            };
+            let script = format!(
+                "set -euo pipefail\nBOOTSTRAP_TTL=15\n{}{}selinux_on() {{ {selinux}; }}\nwindow_unit {sshd} {cfg}\n",
+                part("BOOTSTRAP_DIR=", "\n\n"),
+                part("window_unit() {\n", "\n}\n"),
+            );
+            let out = Command::new("bash").args(["-c", &script]).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            text.lines().map(String::from).collect::<Vec<_>>()
+        };
+        for selinux in [false, true] {
+            assert_eq!(window_unit(selinux, 15, sshd, cfg), theirs(selinux));
+        }
+        // without SELinux nothing about it is in the command
+        let plain = window_unit(false, 15, sshd, cfg);
+        assert_eq!(plain[8..], [sshd, "-D", "-e", "-f", cfg]);
+        assert!(!plain.iter().any(|a| a.contains("SELinux") || a == "-c"));
     }
 
     #[test]

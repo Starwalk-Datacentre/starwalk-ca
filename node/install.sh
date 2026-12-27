@@ -181,6 +181,32 @@ write_sudoers() {
 BOOTSTRAP_DIR=/run/ca-bootstrap
 BOOTSTRAP_SHELL=/run/ca-bootstrap-shell   # a link to bash: not in the directory above, which only root may enter
 BOOTSTRAP_UNIT=ca-bootstrap-sshd
+# what an administrator's own shell has on RHEL, Rocky, Alma and Fedora
+BOOTSTRAP_SELINUX=unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+
+# selinux_on: SELinux is loaded here, enforcing or only logging
+selinux_on() { [[ -e /sys/fs/selinux/enforce ]]; }
+
+# window_unit <sshd> <sshd_config>: what systemd-run gets, one argument per line. `ca-agent bootstrap`
+# passes the same (a unit test compares the two).
+window_unit() {
+  printf '%s\n' --quiet --collect "--unit=$BOOTSTRAP_UNIT" "--description=CA node bootstrap sshd (temporary)" \
+    -p "RuntimeMaxSec=$((BOOTSTRAP_TTL * 60))" -p "ExecStopPost=-/bin/bash $BOOTSTRAP_DIR/cleanup.sh"
+  if selinux_on; then
+    # started by systemd, an sshd gets the SELinux domain of the host's own one, which may use neither
+    # this port nor settings in /run. Through bash it runs as if an administrator had started it.
+    printf '%s\n' -p "SELinuxContext=$BOOTSTRAP_SELINUX" /bin/bash -c "exec $(printf '%q -D -e -f %q' "$1" "$2")"
+  else
+    printf '%s\n' "$1" -D -e -f "$2"
+  fi
+}
+
+# window_log <since, unix time>: why the window's sshd ended, from the journal
+window_log() {
+  command -v journalctl >/dev/null 2>&1 || return 0
+  sudo journalctl -q --no-pager -o cat -u "$BOOTSTRAP_UNIT.service" --since "@$1" 2>/dev/null \
+    | grep -vE '^(delete user|removed (shadow )?group) ' | tail -n 5 | sed 's/^/    /' >&2 || true
+}
 
 # find_sshd — the sshd binary (sbin is not on a plain user's PATH)
 find_sshd() {
@@ -279,10 +305,11 @@ CLEANUP_EOF
     fail "The bootstrap sshd config does not validate: nothing was changed on this host's sshd."
   fi
 
+  local since; since="$(date +%s)"
   if [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1; then
-    quiet sudo systemd-run --quiet --collect --unit="$BOOTSTRAP_UNIT" --description="CA node bootstrap sshd (temporary)" \
-      -p "RuntimeMaxSec=$((BOOTSTRAP_TTL * 60))" -p "ExecStopPost=-/bin/bash $BOOTSTRAP_DIR/cleanup.sh" \
-      "$sshd_bin" -D -e -f "$cfg"
+    local unit=()
+    mapfile -t unit < <(window_unit "$sshd_bin" "$cfg")
+    quiet sudo systemd-run "${unit[@]}"
   else
     # no systemd (a container, Alpine/OpenRC): a detached sshd with a timeout; its cleanup runs when it ends
     printf '#!/bin/bash\ntimeout %sm %q -D -e -f %q >/dev/null 2>&1\nexec bash %q\n' "$BOOTSTRAP_TTL" "$sshd_bin" "$cfg" "$BOOTSTRAP_DIR/cleanup.sh" \
@@ -296,7 +323,8 @@ CLEANUP_EOF
     (exec 3<>"/dev/tcp/127.0.0.1/$BOOTSTRAP_PORT") 2>/dev/null && return 0
     sleep 1
   done
-  sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true
+  if sudo test -f "$BOOTSTRAP_DIR/cleanup.sh"; then sudo bash "$BOOTSTRAP_DIR/cleanup.sh" || true; fi
+  ui_spin_stop; window_log "$since"
   fail "The bootstrap sshd did not start on port $BOOTSTRAP_PORT. This host's own sshd was not touched."
 }
 
