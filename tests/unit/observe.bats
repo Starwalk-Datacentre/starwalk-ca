@@ -343,6 +343,18 @@ conf() { printf '%s\n' "$@" >> "$CA_HOME/config/ca.conf"; }
   [ "$(check "outreach-01.reach")" = fail ]; [ "$(check "app-01.clock")" = warn ]
 }
 
+@test "doctor: a signing key without a passphrase is a warning that names the command that says how to encrypt it" {
+  openssl pkey -in "$PKI/int.key" -passin "file:$PKI/pass" -out "$PKI/plain.key" 2>/dev/null
+  sed -i "s#int.key#plain.key#" "$CA_HOME/config/ca.conf"
+  out="$(doctor --offline || true)"; [ "$(check signing_key)" = warn ]
+  [[ "$(jq -r '.checks[] | select(.id == "signing_key") | .hint' <<< "$out")" == *"ca pki use-intermediate --cert $PKI/int.crt --key $PKI/plain.key" ]]
+  # it takes no passphrase to see that
+  mv "$PKI/pass" "$PKI/away"; out="$(doctor --offline || true)"; [ "$(check signing_key)" = warn ]; mv "$PKI/away" "$PKI/pass"
+  # a plain key of some other certificate cannot sign at all
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$PKI/plain.key" 2>/dev/null
+  out="$(doctor --offline || true)"; [ "$(check signing_key)" = fail ]
+}
+
 @test "doctor: a stale timer tick, a legacy node and a root-signed setup are flagged" {
   renewed
   jq '.last_tick = "2020-01-01T00:00:00Z"' "$CA_HOME/config/state.json" > "$BATS_TEST_TMPDIR/s" && mv "$BATS_TEST_TMPDIR/s" "$CA_HOME/config/state.json"

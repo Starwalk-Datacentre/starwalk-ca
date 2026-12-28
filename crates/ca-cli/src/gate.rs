@@ -215,30 +215,51 @@ pub(crate) fn become_ca(ctx: &mut crate::Ctx) -> Result<(), u8> {
     drop_to(ctx, &user, &account)
 }
 
-fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8> {
+/// Can the `ca` user read this file, through every folder above it? Asked by opening it with that
+/// user's rights, in a thread of its own: on Linux a thread has a user of its own, so the rest of the
+/// program stays root. Yes, too, where there is only one account.
+pub(crate) fn ca_can_read(paths: &ca_core::paths::Paths, file: &std::path::Path) -> bool {
+    if paths.layout != Layout::Fhs || !rustix::process::geteuid().is_root() {
+        return true;
+    }
+    let user = &paths.ca_user;
+    let Some((_, account)) = passwd_lookup(&|n, _| n == user) else {
+        return true;
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| take_ids(user, &account).is_err() || File::open(file).is_ok())
+            .join()
+            .unwrap_or(true)
+    })
+}
+
+/// Make the calling thread this account: its groups, its gid and its uid. Gives the gid, or what failed.
+fn take_ids(user: &str, account: &Account) -> Result<u32, &'static str> {
     let (named_gid, mut supplementary) = groups(user, user);
     let gid = named_gid.unwrap_or(account.gid);
     if !supplementary.contains(&account.gid) {
         supplementary.push(account.gid);
     }
     let supplementary: Vec<Gid> = supplementary.into_iter().map(Gid::from_raw).collect();
+    // order matters: groups and gid while still root, the uid last
+    rustix::thread::set_thread_groups(&supplementary).map_err(|_| "groups")?;
+    let g = Gid::from_raw(gid);
+    rustix::thread::set_thread_res_gid(g, g, g).map_err(|_| "gid")?;
+    let u = Uid::from_raw(account.uid);
+    rustix::thread::set_thread_res_uid(u, u, u).map_err(|_| "uid")?;
+    Ok(gid)
+}
+
+fn drop_to(ctx: &mut crate::Ctx, user: &str, account: &Account) -> Result<(), u8> {
     let fail = |ctx: &crate::Ctx, what: &str| {
         ctx.out
             .err(&format!("Could not switch to the '{user}' user ({what})"));
         Err(exit::PRECOND)
     };
-    // order matters: groups and gid while still root, the uid last
-    if rustix::thread::set_thread_groups(&supplementary).is_err() {
-        return fail(ctx, "groups");
-    }
-    let g = Gid::from_raw(gid);
-    if rustix::thread::set_thread_res_gid(g, g, g).is_err() {
-        return fail(ctx, "gid");
-    }
-    let u = Uid::from_raw(account.uid);
-    if rustix::thread::set_thread_res_uid(u, u, u).is_err() {
-        return fail(ctx, "uid");
-    }
+    let gid = match take_ids(user, account) {
+        Ok(gid) => gid,
+        Err(what) => return fail(ctx, what),
+    };
     // setuid away from root empties the permitted and effective capability
     // sets; the inheritable set must be cleared by hand (setpriv --inh-caps=-all)
     let none = rustix::thread::CapabilitySet::empty();

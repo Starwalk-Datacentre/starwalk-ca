@@ -33,6 +33,35 @@ setup() { setup_ca_home; seed_nodes outreach-01 app-01; }
   [ "$status" -eq 3 ]; [[ "$output" == *"does not chain"* ]]
 }
 
+@test "pki use-intermediate refuses a key without a passphrase, and the command it prints encrypts it" {
+  make_pki root
+  mkdir -p "$CA_HOME/pki/secrets"; cp "$CA_HOME/config/ca.conf" "$BATS_TEST_TMPDIR/before"
+  local form cmd new="$CA_HOME/pki/secrets/plain.key.enc"
+  for form in pkey ec; do   # PRIVATE KEY, and EC PRIVATE KEY
+    openssl "$form" -in "$PKI/int.key" -passin "file:$PKI/pass" -out "$PKI/plain.key" 2>/dev/null
+    ! grep -q ENCRYPTED "$PKI/plain.key"
+    run "$CA" pki use-intermediate --yes --cert "$PKI/int.crt" --key "$PKI/plain.key"; echo "$output"
+    [ "$status" -eq 3 ]; [[ "$output" == *"has no passphrase"* ]]
+    run "$CA" pki use-intermediate --dry-run --cert "$PKI/int.crt" --key "$PKI/plain.key"; [ "$status" -eq 3 ]
+    cmp "$CA_HOME/config/ca.conf" "$BATS_TEST_TMPDIR/before"
+  done
+  # an empty passphrase protects nothing either
+  openssl pkcs8 -topk8 -v2 aes-256-cbc -in "$PKI/plain.key" -out "$PKI/empty.key" -passout pass:
+  run "$CA" pki use-intermediate --yes --cert "$PKI/int.crt" --key "$PKI/empty.key"; echo "$output"
+  [ "$status" -eq 3 ]; [[ "$output" == *"has no passphrase"* ]]
+  # the command as it is printed
+  run "$CA" pki use-intermediate --yes --cert "$PKI/int.crt" --key "$PKI/plain.key"
+  cmd="$(grep -o 'openssl pkcs8 .*' <<< "$output")"; [[ "$cmd" == *" -out $new" ]]
+  [[ "$output" == *"ca pki use-intermediate --cert $PKI/int.crt --key $new" ]]
+  $cmd -passout "file:$PKI/pass"
+  [ "$(stat -c %a "$new")" = 600 ]; grep -q 'BEGIN ENCRYPTED PRIVATE KEY' "$new"
+  run "$CA" pki use-intermediate --yes --cert "$PKI/int.crt" --key "$new"; echo "$output"; [ "$status" -eq 0 ]
+  grep -q "^CA_INTERMEDIATE_KEY=\"$new\"" "$CA_HOME/config/ca.conf"
+  # a file that is there already is not written over
+  run "$CA" pki use-intermediate --yes --cert "$PKI/int.crt" --key "$PKI/plain.key"
+  [ "$status" -eq 3 ]; [[ "$output" == *" -out $new.2"$'\n'* ]]
+}
+
 @test "pki root export: verified copy, never inside the CA dirs, --remove needs the intermediate" {
   make_pki root
   run "$CA" pki root export --output "$BATS_TEST_TMPDIR/offline.enc"

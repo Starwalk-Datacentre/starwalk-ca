@@ -102,3 +102,26 @@ teardown() {
   run "${FHS[@]}" "$CA" crl build
   [ "$status" -eq 0 ]
 }
+
+@test "root: use-intermediate refuses files the ca user cannot read, and the commands it prints put it right" {
+  local cmd why key="$V/pki/secrets/company.key"
+  signing_key() { "${FHS[@]}" "$CA" doctor --offline --json | jq -r '.checks[] | select(.id == "signing_key") | "\(.status) \(.message)"'; }
+  mkdir -p "$V/pki/certs" "$V/pki/secrets"; chown -R ca: "$V/pki"
+  mkdir -m 700 "$T/private"; cp "$PKI/int.key" "$T/private/company.key"; cp "$PKI/int.crt" "$T/private/company.crt"
+  cp "$E/ca.conf" "$T/before"
+  run "${FHS[@]}" "$CA" pki use-intermediate --yes --cert "$T/private/company.crt" --key "$T/private/company.key"; echo "$output"
+  [ "$status" -eq 3 ]; [[ "$output" == *"cannot read $T/private/company.crt and $T/private/company.key"* ]]; cmp "$E/ca.conf" "$T/before"
+  # the commands as they are printed
+  why="$output"; [ "$(grep -c 'sudo install ' <<< "$why")" = 2 ]
+  while read -r cmd; do $cmd; done < <(grep -o 'install -o .*' <<< "$why")
+  cmd="$(grep -o 'pki use-intermediate .*' <<< "$why")"; [[ "$cmd" == *" --key $key" ]]
+  run "${FHS[@]}" "$CA" $cmd --yes; echo "$output"; [ "$status" -eq 0 ]
+  [[ "$(signing_key)" == "ok "* ]]
+  run "${FHS[@]}" "$CA" renew --cert c1 -q; [ "$status" -eq 0 ]
+  # a file in the CA's own folder only needs its owner
+  chown root: "$key"
+  [[ "$(signing_key)" == "fail cannot read the signing key $key: permission denied" ]]
+  run "${FHS[@]}" "$CA" $cmd --yes; echo "$output"; [ "$status" -eq 3 ]
+  [[ "$output" == *"sudo chown ca:ca $key"* && "$output" != *"install "* ]]
+  chown ca:ca "$key"; run "${FHS[@]}" "$CA" $cmd --yes; [ "$status" -eq 0 ]
+}
