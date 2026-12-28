@@ -44,6 +44,8 @@ See what would happen first with `sudo ca renew --cert <id> --dry-run`.
 | Nothing renews by itself | `systemctl status ca-renew.timer`, and `journalctl -u ca-renew` for the reason |
 | `the bundle does not hold the root this node pins` or `…does not chain to the pinned root` | The node pins a different root than this CA's, so it refused the bundle and kept the trust it had. If you rebuilt the CA with a new root on purpose: on the control plane `ca trust show --pin`, put those lines in `/etc/ca-agent/root.pin` on the node, then `sudo ca trust push --node <node>`. If you did not, find out why before anything is pushed. `ca doctor` names the nodes ([the root pin](agent-protocol.md#the-root-pin)) |
 | `CA passphrase unavailable` | `sudo ca doctor` gives the exact command to restore it |
+| `The key … has no passphrase`, or `ca doctor` says that of the signing key | The CA signs only with a key encrypted with its own passphrase. `ca pki use-intermediate` prints the commands for it; `openssl` asks for a passphrase, and that has to be the one of this CA. When the switch has worked, remove the plain file: `sudo shred -u <file>` |
+| `The ca user cannot read …` | Renewals run as the `ca` user, so it must be able to read the intermediate certificate and its key. `ca pki use-intermediate` prints the commands that put them where it can, in a folder that backups and the standby include |
 | `--reload` is ignored, with a warning | The server decides what runs. Put a template in `/etc/ca-agent/services/<service>.conf` **on the server**: see [Templates](templates.md#where-the-commands-come-from-on-agent-nodes) |
 
 ## Connections fail

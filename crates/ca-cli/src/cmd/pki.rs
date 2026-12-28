@@ -1,10 +1,11 @@
 //! `ca pki status`, `ca trust show` (commands/pki.sh, trust.sh).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ca_core::conf::{self, Config};
 use ca_core::json::{Value, get, json, tostring, truthy};
+use ca_core::paths::Layout;
 use ca_core::state::State;
 use ca_core::time::{Utc, now};
 use ca_core::{Fail, exit};
@@ -344,17 +345,23 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
             ),
         ));
     }
+    let key_file = zeroize::Zeroizing::new(std::fs::read(&key).unwrap_or_default());
+    let key_text = String::from_utf8_lossy(&key_file);
+    // the loader takes a plain key too and does not look at the passphrase then: ask it without one
+    if ca_pki::keys::load_pem(&key_text, b"").is_ok() {
+        return Err(die(
+            exit::PRECOND,
+            no_passphrase(ctx, &cert, &key, &pki.join("secrets")),
+        ));
+    }
     let Some(pass) = ca_core::secret::ca_passphrase(&ctx.paths, &conf, o) else {
         return Err(die(
             exit::PRECOND,
             "CA passphrase unavailable — cannot check the intermediate key",
         ));
     };
-    let belongs = std::fs::read(&key).ok().is_some_and(|b| {
-        let b = zeroize::Zeroizing::new(b);
-        ca_pki::keys::load_pem(&String::from_utf8_lossy(&b), pass.as_bytes())
-            .is_ok_and(|k| Some(k.spki_der()) == c.spki_der())
-    });
+    let belongs = ca_pki::keys::load_pem(&key_text, pass.as_bytes())
+        .is_ok_and(|k| Some(k.spki_der()) == c.spki_der());
     drop(pass);
     if !belongs {
         return Err(die(
@@ -363,6 +370,9 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
                 "The key {key} does not decrypt with the CA passphrase or does not belong to {cert}"
             ),
         ));
+    }
+    if let Some(why) = unreadable(ctx, &cert, &key, &pki.join("certs"), &pki.join("secrets")) {
+        return Err(die(exit::PRECOND, why));
     }
 
     o.say("");
@@ -399,6 +409,66 @@ pub(super) fn use_intermediate(ctx: &mut Ctx, p: &Parsed) -> Result<u8, Fail> {
     o.ok("Signing with the intermediate CA");
     o.say("    Reissue now:  ca renew --all        Then take the root key offline:  sudo ca pki root export --output <file> --remove");
     Ok(exit::OK)
+}
+
+/// A name for a copy in one of the CA's own folders, which backups and the standby include. A file
+/// that is there already is not written over.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let mut to = dir.join(name);
+    let mut n = 1;
+    while to.exists() {
+        n += 1;
+        to = dir.join(format!("{name}.{n}"));
+    }
+    to
+}
+
+/// Why a signing key without a passphrase is refused, and the commands that put it right.
+fn no_passphrase(ctx: &Ctx, cert: &str, key: &str, secrets: &Path) -> String {
+    let name = Path::new(key).file_name().unwrap_or_default();
+    let new = free_name(secrets, &format!("{}.enc", name.to_string_lossy()));
+    let new = new.display();
+    let (sudo, owner) = if ctx.paths.layout == Layout::Fhs {
+        let user = &ctx.paths.ca_user;
+        ("sudo ", format!("    sudo chown {user}:{user} {new}\n"))
+    } else {
+        ("", String::new())
+    };
+    format!(
+        "The key {key} has no passphrase: whoever can read the file can sign certificates. Encrypt it with the CA passphrase and switch to the new file:\n    {sudo}openssl pkcs8 -topk8 -v2 aes-256-cbc -iter 600000 -in {key} -out {new}\n{owner}    {sudo}ca pki use-intermediate --cert {cert} --key {new}"
+    )
+}
+
+/// Renewals run as the `ca` user, so it has to be able to read both files. If it cannot: why they are
+/// refused, and the commands that put it right.
+fn unreadable(ctx: &Ctx, cert: &str, key: &str, certs: &Path, secrets: &Path) -> Option<String> {
+    let user = &ctx.paths.ca_user;
+    let (mut files, mut commands) = (Vec::new(), String::new());
+    let mut readable = |file: &str, dir: &Path, mode: &str| {
+        let path = Path::new(file);
+        if crate::gate::ca_can_read(&ctx.paths, path) {
+            return file.to_owned();
+        }
+        files.push(file.to_owned());
+        if path.starts_with(&ctx.paths.data_dir) {
+            commands.push_str(&format!("    sudo chown {user}:{user} {file}\n"));
+            return file.to_owned();
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let new = free_name(dir, &name).display().to_string();
+        commands.push_str(&format!(
+            "    sudo install -o {user} -g {user} -m {mode} {file} {new}\n"
+        ));
+        new
+    };
+    let cert = readable(cert, certs, "644");
+    let key = readable(key, secrets, "600");
+    (!files.is_empty()).then(|| {
+        format!(
+            "The {user} user cannot read {}, and renewals run as that user. These commands put that right:\n{commands}    sudo ca pki use-intermediate --cert {cert} --key {key}",
+            files.join(" and ")
+        )
+    })
 }
 
 /// `shred -u`: overwrite a file's bytes, flush, then unlink it. (On journalling

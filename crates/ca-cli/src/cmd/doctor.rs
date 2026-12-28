@@ -777,10 +777,35 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
     }
 
     // does the signing key decrypt, and does it belong to the signing cert?
+    let (key, cert) = if inter.is_empty() {
+        ("", conf.get("CA_CERT"))
+    } else {
+        (conf.get("CA_INTERMEDIATE_KEY"), inter)
+    };
+    let key_file = std::fs::read(key).map(zeroize::Zeroizing::new);
+    let cert_text = std::fs::read(cert).unwrap_or_default();
+    let fits = |k| ca_pki::issue::Issuer::new(&String::from_utf8_lossy(&cert_text), k).is_ok();
+    // `use-intermediate` refuses such a key and prints the commands that put it right
+    let fix = format!("sudo ca pki use-intermediate --cert {cert} --key {key}");
+    let plain = key_file.as_ref().is_ok_and(|data| {
+        ca_pki::keys::load_pem(&String::from_utf8_lossy(data), b"").is_ok_and(fits)
+    });
     let muted = ctx.out.muted();
-    let Some(pass) =
-        ca_core::secret::ca_passphrase(&ctx.paths, conf, &muted).filter(|p| !p.is_empty())
-    else {
+    let pass = ca_core::secret::ca_passphrase(&ctx.paths, conf, &muted).filter(|p| !p.is_empty());
+    if plain {
+        c.add(
+            checks::PKI_SIGNING_KEY,
+            "warn",
+            &format!(
+                "the signing key has no passphrase: whoever can read {key} can sign certificates"
+            ),
+            &format!("how to encrypt it: {fix}"),
+        );
+    }
+    let Some(pass) = pass else {
+        if plain {
+            return;
+        }
         c.add(
             checks::PKI_SIGNING_KEY,
             "info",
@@ -789,21 +814,20 @@ fn pki(ctx: &Ctx, conf: &Config, c: &mut Checks) {
         );
         return;
     };
-    let (key, cert) = if inter.is_empty() {
-        ("", conf.get("CA_CERT"))
-    } else {
-        (conf.get("CA_INTERMEDIATE_KEY"), inter)
-    };
     let broken = "renewals will fail until this is fixed";
-    if is_file(key) {
-        let data = zeroize::Zeroizing::new(std::fs::read(key).unwrap_or_default());
-        let cert_text = std::fs::read(cert).unwrap_or_default();
-        let matches = ca_pki::keys::load_file_bytes(&data, pass.as_bytes())
-            .ok()
-            .is_some_and(|k| {
-                ca_pki::issue::Issuer::new(&String::from_utf8_lossy(&cert_text), k).is_ok()
-            });
-        if matches {
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    if plain {
+        // said above
+    } else if !key.is_empty() && key_file.as_ref().is_err_and(denied) {
+        c.add(
+            checks::PKI_SIGNING_KEY,
+            "fail",
+            &format!("cannot read the signing key {key}: permission denied"),
+            &format!("{broken}: {fix}"),
+        );
+    } else if is_file(key) {
+        let data = key_file.unwrap_or_default();
+        if ca_pki::keys::load_file_bytes(&data, pass.as_bytes()).is_ok_and(fits) {
             c.add(
                 checks::PKI_SIGNING_KEY,
                 "ok",
