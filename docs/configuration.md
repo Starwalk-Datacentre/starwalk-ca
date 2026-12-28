@@ -31,9 +31,9 @@ backslashes.
 | `NOTIFY_REPEAT_HOURS` | `6` | How often a problem that persists is repeated |
 
 A problem is reported when it starts, repeated while it lasts, and followed by a recovery
-notice. A dead webhook is a warning; it never fails a renewal. Webhook URLs are passed to
-curl through a file descriptor, never on its command line (tokens in URLs would show in
-`ps`), and are masked in logs. Try it with `ca notify test`.
+notice. A dead webhook is a warning; it never fails a renewal. `ca` sends webhooks itself and
+checks the server's certificate against the system's trust store. The URLs, which often hold
+a token, are never on a command line and are masked in logs. Try it with `ca notify test`.
 
 ### Metrics
 
@@ -48,7 +48,10 @@ curl through a file descriptor, never on its command line (tokens in URLs would 
 `ca_node_clock_skew_seconds` (label `node`), `ca_ca_expiry_timestamp_seconds{role}` for
 the root and intermediate, `ca_renew_last_run_timestamp_seconds`,
 `ca_renew_last_success_timestamp_seconds`, `ca_renew_last_tick_timestamp_seconds`,
-`ca_renew_last_run_certs`, and `ca_info{version,signing}`. Alert on
+`ca_renew_last_run_certs`, and `ca_info{version,signing}`. For the
+[revocation list](ledger.md#the-revocation-list) there are `ca_crl_number`, `ca_crl_entries`,
+`ca_crl_next_update_timestamp_seconds` and, with an intermediate,
+`ca_crl_root_next_update_timestamp_seconds`. Alert on
 `time() - ca_renew_last_tick_timestamp_seconds > 3600` to catch a timer that stopped.
 
 ### High availability
@@ -84,15 +87,18 @@ See [templates.md](templates.md) for the profile keys and the full `ca profile` 
 
 ## Environment
 
-Mostly for tests and unusual setups:
+Mostly for containers, tests and unusual setups. Every key of `ca.conf` also works as a variable of
+the same name; where both are set, the file wins.
 
 | Variable | |
 |---|---|
 | `CA_HOME` | Run from one directory instead of `/etc/ca` + `/var/lib/ca` (no privilege drop) |
 | `CA_ETC_DIR`, `CA_STATE_DIR`, `CA_USER` | Relocate the FHS layout, or use another system user |
-| `CA_SSH_TIMEOUT` | ssh connect timeout in seconds (default 10) |
+| `CA_SSH_TIMEOUT` | Seconds to connect and log in to a node (default 10) |
+| `CA_SSH_COMMAND_TIMEOUT`, `CA_SSH_MAX_OUTPUT` | How long one request to a node may take (default 300 seconds) and how much of its reply is read (default 1 MiB, in bytes) |
 | `CA_RETRIES`, `CA_RETRY_DELAY` | Retries of a failed ssh connection during renew (default 2, starting at 2s, ×3 each time) |
-| `NO_COLOR` | No colors (as `--no-color`) |
+| `https_proxy`, `http_proxy`, `no_proxy` | The proxy for webhooks |
+| `NO_COLOR`, `CLICOLOR_FORCE` | No colors (as `--no-color`), or colors in a pipe too |
 | `SSHPASS` | The bootstrap password for `ca node add`, instead of a prompt or `--pass-file` |
 | `CA_AUDIT_MAX_BYTES`, `CA_AUDIT_KEEP` | Rotate the audit log at this size (default 5 MiB) and keep this many old files (default 5) |
 

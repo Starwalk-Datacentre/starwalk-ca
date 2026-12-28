@@ -28,13 +28,13 @@ you would rather not be named.
 
 | Version | Supported |
 |---|---|
-| 2.5.x | yes, the newest release: every fix lands here, [docs/rust/contract.md](docs/rust/contract.md) |
+| 2.5.x | yes: every fix lands in the newest 2.5 release |
 | 2.4.x and older | no: upgrade (`sudo ca upgrade`, see [docs/migration.md](docs/migration.md)) |
 
 ## Scope
 
 In scope: this repository's code, including the CLI, the node agent and its root helper,
-the installers, the systemd units and packaging, and the release workflow. Particularly
+`ca-link`, the installers, the systemd units and packaging, and the release workflow. Particularly
 interesting:
 
 - running code on a node beyond the agent's verbs, or on the control plane, through
@@ -65,12 +65,12 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 Use cosign 3.1.3 or later, or 2.6.5 or later in version 2: older ones
 [can be fooled](docs/verifying-releases.md#the-cosign-version) by a swapped signature file.
 
-`packaging/get.sh` and `ca upgrade` do both before running anything.
+`ca upgrade` does both before running anything, and refuses a release it cannot verify. `get.sh`
+checks the checksum, and the signature when `cosign` is installed.
 
 Releases up to 1.1.2 were signed while the repository was called `CA-Control-Plane`: use that name
 in the identity above to check one of them.
 
-2.0.0 and later (the Rust rewrite) ship one tarball per architecture —
-`starwalk-ca-<version>-x86_64.tar.gz` / `-aarch64.tar.gz` — since `ca` there is a compiled
-static binary, not interpreted Bash; `SHA256SUMS` lists both, signed the same way as any
-other release.
+Since 2.0.0 each release has one tarball per architecture,
+`starwalk-ca-<version>-x86_64.tar.gz` and `starwalk-ca-<version>-aarch64.tar.gz`. `SHA256SUMS`
+lists both.

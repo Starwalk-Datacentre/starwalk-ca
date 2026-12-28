@@ -37,7 +37,7 @@ version="$(sed -n 's/^CA_VERSION="\(.*\)"$/\1/p' "$src/lib/core.sh")"
 bash "$src/install.sh" --yes
 pass "install.sh with dependencies"
 
-command -v curl >/dev/null 2>&1 || fail "curl is not installed (ca upgrade and mail notifications need it)"
+command -v curl >/dev/null 2>&1 || fail "curl is not installed (ca upgrade needs it)"
 pass "curl present"
 for t in "${not_wanted[@]}"; do
   command -v "$t" >/dev/null 2>&1 && fail "the installer installed $t, which 2.0 never runs"

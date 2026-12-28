@@ -14,7 +14,7 @@ The crates are listed in [CONTRIBUTING.md](../CONTRIBUTING.md#how-the-repository
 | `ca-link.timer` | control plane | Every 5 minutes, only with a [link to a platform](link.md): a snapshot is made if one is due, and sent |
 | `ca-agent` | each node | The only program the control plane can run there (an ssh forced command). See [agent-protocol.md](agent-protocol.md) |
 | `ca-agent-priv` | each node | The agent's root half: validate/reload a service, change key ownership. The only sudo rule |
-| `step` | control plane | Signs CSRs (`step certificate sign`). The CA's root and intermediate are created by `ca init` |
+| `ca-link` | control plane | Sends snapshots to a [linked platform](link.md), as an account of its own that can read nothing of the CA |
 
 Nothing runs permanently on a node. The control plane holds everything: what should
 exist, what was issued, every node's ssh key and pinned host key.
@@ -65,7 +65,7 @@ one client cert per outreach member (`outreach_<domain>`, further members get
 ```
 select ──▶ classify ──▶ plan ──▶ jobs (parallel) ──▶ per node, per service:
                                                          csr  (key made on the node)
-                                                         sign (step, on the control plane)
+                                                         sign (on the control plane)
                                                          stage (cert pushed, checked)
                                                          activate (install → validate → reload → health)
                                                             └─ any failure: previous files back, reload
@@ -81,8 +81,8 @@ select ──▶ classify ──▶ plan ──▶ jobs (parallel) ──▶ per
   in registry order; **the first failure halts the rest of the group**, so a bad
   rollout stops at one node. Nodes that are the same machine and login (equal
   ip:port:user) are serialized too, since they share one agent and one service.
-- **Jobs** run up to `--parallel` (default 4) at a time. ssh connection failures (exit
-  255) are retried with backoff; a failed *activate* is never retried, it rolled back.
+- **Jobs** run up to `--parallel` (default 4) at a time. A failed SSH connection is retried
+  with backoff; a failed *activate* is never retried, it rolled back.
 - **Record**: each cert's result lands in state.json on its own. One failing cert does not
   fail its neighbours. Exit code `1` if some failed, `2` if all did.
 - After the run: alerts for new failures and recoveries, the metrics file, an audit entry
@@ -103,17 +103,18 @@ way: with each renewal, and with `ca trust push`.
 |---|---|---|
 | `/opt/starwalk-ca/releases/<v>/`, `current`, `previous` | root | the code; `ca upgrade --rollback` flips `current` back |
 | `/etc/ca/` (`ca.conf`, `ca.local.conf`, `templates/`, `credstore/`) | root:ca, 750 | configuration; root edits, `ca` reads |
-| `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `issued/`, `audit.jsonl`, `ledger.head`, `ledger-archive/`, `export/`, `ha/`) | ca, 700 | data |
+| `/var/lib/ca/` (`registry.json`, `state.json`, `known_hosts`, `keys/`, `pki/`, `crl/`, `issued/`, `audit.jsonl`, `ledger.head`, `ledger-archive/`, `export/`, `ha/`) | ca, 700 | data |
 | `/var/lib/ca-link/` (`out/`, `state/`) | `out/` ca, `state/` ca-link | only with a [link to a platform](link.md): what is to be sent, and how far it has come |
 | `/run/ca/` | ca | locks |
 
-Root runs `ca`, and `ca` immediately re-executes itself as the unprivileged `ca` user
-(`setpriv`, all capabilities dropped). Root opens what only root may read first, such as
-a `--pass-file` or the `systemd-creds`-sealed passphrase, and hands it down as an
-inherited file descriptor. A few commands stay root because they change root-owned
-things: `init`, `upgrade`, `migrate`, `backup`, `restore`, `uninstall`,
-`pki use-intermediate`, `pki root`, `ha standby`, `ha adopt`, `ha recv`. `ca tui` does
-not drop; every command it starts goes through the same gate.
+Root runs `ca`, and `ca` becomes the unprivileged `ca` user at once, in the same process: no
+capability is left, and `no_new_privs` keeps it from getting one back. What only root may read, such
+as a `--pass-file` or the passphrase sealed with `systemd-creds`, is opened just before. The
+passphrase stays in memory. A second `ca` that a command starts (`cert revoke`, say) gets it on a
+pipe, never in an argument or a file. A few commands stay root because they change root-owned
+things: `init`, `upgrade`, `update`, `migrate`, `backup`, `restore`, `uninstall`,
+`pki use-intermediate`, `pki root`, `profile new|set|rm|reset`, `ha standby`, `ha adopt`,
+`ha recv`. `ca tui` does not drop; every command it starts goes through the same gate.
 
 `link add`, `link send` and `link rm` start as root too, because only root can start a program as
 another account: `ca-link`, which has the network and nothing of the CA. They do that first and are
@@ -125,17 +126,16 @@ The systemd units run as `ca` with `ProtectSystem=strict`, `NoNewPrivileges`, a 
 
 ## Concurrency and consistency
 
-- `registry.json` and `state.json` are only written through `registry_write` /
-  `state_write`: a jq filter applied under `flock`, written to a temp file and renamed.
-  A half-written file is never visible.
+- `registry.json` and `state.json` are read, changed and written under a lock (`flock`), to a
+  temporary file that is then renamed. A half-written file is never visible.
 - One `ca renew` at a time (`/run/ca/renew.lock`). A timer tick that finds a run still
   going exits 0 quietly.
-- Every ssh connection to a node uses its own ControlMaster socket, keyed by node, so
-  parallel jobs never share a session.
+- Each job has an SSH connection of its own to each of its nodes, from the client built into
+  `ca` (`crates/ca-ssh`). Parallel jobs never share one.
 
 ## Development layout
 
-A checkout runs as-is with `CA_HOME=<dir>` (the "single" layout: config and data in one
-directory, no privilege drop); that is what the unit tests use. Without `CA_HOME`, `ca`
+A `ca` built from a checkout runs with `CA_HOME=<dir>` (the "single" layout: config and data in
+one directory, no privilege drop); that is what the unit tests and the container image use. Without `CA_HOME`, `ca`
 uses `/etc/ca` + `/var/lib/ca` when they exist, then a v0.1/0.2 tree in `/opt/ca`, then
 the FHS layout for a fresh install.

@@ -1,6 +1,14 @@
 # Design: bring your own CA
 
-Status: **proposed** · 2026-12-03 · written against v1.1.2 (`666e3ae`)
+Status: **proposed, in no release** · 2026-12-03 · written against v1.1.2 (`666e3ae`)
+
+> [!NOTE]
+> This is a proposal, not documentation. No release has `ca init --external-root`, `ca pki csr` or
+> `ca pki import`. The text is from before the Rust version, so the files, the `step` program and the
+> release numbers in it are those of 1.1.2. Since then, 2.0 restores a backup without a root key,
+> the nginx snippet compares the client's name exactly (2.2), a certificate never outlives its CA
+> (2.3), and there is a revocation list (2.3 and 2.4). For what `ca` does today, see
+> [the commands](../cli.md).
 
 ## Summary
 

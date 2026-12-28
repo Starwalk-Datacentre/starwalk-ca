@@ -49,9 +49,10 @@ before or beside the binary: the installers and the scripts the control plane se
 
 ## Design rules
 
-- **2.0 behaves like 1.2.2.** The command line, output, `--json`, exit codes, files, key formats,
-  node protocol and HA protocol are frozen by [the compatibility contract](docs/rust/contract.md).
-  A change to any of them changes the contract first, in the same pull request.
+- **2.x stays compatible.** The command line, `--json`, exit codes, files, key formats, node
+  protocol and HA protocol may gain something, but nothing in them is removed or renamed within 2.x:
+  [the compatibility contract](docs/rust/contract.md). A change that touches it changes the contract
+  in the same pull request.
 - **Nothing runs on nodes between renewals.** No daemon, no new port or protocol. The agent runs
   only when the control plane calls it over SSH.
 - **Nodes decide what runs on nodes.** The agent takes no command from the request.
@@ -65,7 +66,7 @@ before or beside the binary: the installers and the scripts the control plane se
   before they reach a path or a remote command, and keep secrets off argv.
 
 The Rust code also follows the contract's [security rules](docs/rust/contract.md#security-rules):
-no `unsafe` outside the one reviewed privilege module, secrets zeroized and never logged, no shell,
+no `unsafe` at all (the compiler refuses it), secrets zeroized and never logged, no shell,
 everything from a node treated as hostile and fuzzed, few and deliberate dependencies, and no
 `unwrap`, `expect` or `panic` outside tests (enforced by `[workspace.lints]` in `Cargo.toml`).
 
@@ -108,7 +109,7 @@ Releases are built by [`release-build.yml`](.github/workflows/release-build.yml)
 export CA_HOME=$PWD/.dev
 mkdir -p "$CA_HOME/config"
 echo '{"schema":2,"nodes":[],"routes":[],"certs":[]}' > "$CA_HOME/config/nodes.json"
-./target/debug/ca help
+./target/debug/ca status
 ```
 
 The tests need Linux. On macOS, use a VM or a container.
@@ -143,7 +144,8 @@ cargo build --locked -p ca-cli --features test-backend && cargo build --locked -
 cargo build --locked -p ca-link --features standin --bins --examples
 CA_BIN="$PWD/target/debug/ca" bash tests/rust/bats-with-rust.sh
 
-# the Docker lab on a release build: real nginx, mTLS traffic, failover, HA, upgrade and rollback
+# the Docker lab on a release build: control planes and Debian, Rocky and Arch nodes with real sshd
+# and nginx, mTLS traffic, failover, HA, upgrade and rollback (about 15 minutes)
 bash packaging/release-tarball.sh <version> x86_64 <path to ca> dist
 cargo build --locked --release --target "$target" -p ca-link --features standin --example standin-platform
 CA_LAB_STANDIN="$PWD/target/$target/release/examples/standin-platform" \
@@ -162,8 +164,8 @@ your architecture:
 bash tests/vm/selinux.sh dist/starwalk-ca-<version>-<arch>.tar.gz
 ```
 
-2.x keeps reading what a 1.2.2 user has and keeps writing formats 1.2.x can read, so a rollback
-stays possible ([contract](docs/rust/contract.md#how-it-is-checked)).
+2.x keeps reading what a 1.2.2 user has, and what it writes stays readable for 1.2.x, so going back
+stays possible ([how that is checked](docs/rust/contract.md#how-it-is-checked)).
 
 ### Fuzzing
 
@@ -181,7 +183,6 @@ A new parser of node input needs a fuzz target.
 ```sh
 shellcheck -x -S warning install.sh node/install.sh node/get.sh crates/ca-cli/scripts/install-agent.sh \
   crates/ca-cli/scripts/remote/*.sh packaging/*.sh packaging/scripts/*.sh
-CA_LAB_STANDIN=<standin-platform> CA_LAB_TARBALL=dist/starwalk-ca-<version>-x86_64.tar.gz bats tests/integration   # docker lab on a 2.0 release (packaging/release-tarball.sh): 2 control planes, Debian/Rocky/Arch nodes, real sshd and nginx (~15 min)
 ```
 
 Unit tests need `bats`, `jq`, `openssl`, `openssh-client`, util-linux and `zsh` (for the
@@ -238,7 +239,8 @@ Maintainers cut releases ([GOVERNANCE.md](GOVERNANCE.md#releases)).
 
 1. Set the workspace `version` in `Cargo.toml` (and `Cargo.lock`), move the changelog
    section under the new version, and point the `image:` tag in `docker-compose.yml`
-   at the new version.
+   at the new version. Then search the documents for the old version number: `README.md`,
+   `SECURITY.md` and several pages in `docs/` name the current release.
 2. Merge to `main`, then push a tag `v<version>` that matches it. Sign the tag
    (`git tag -s v<version>`), so the tag itself shows as verified on GitHub.
 3. `.github/workflows/release.yml` checks the tag against `Cargo.toml` and calls
@@ -256,8 +258,8 @@ Maintainers cut releases ([GOVERNANCE.md](GOVERNANCE.md#releases)).
    release that is already out, run the `image` workflow by hand on `main` with that tag.
 
 Every 2.x install upgrades by downloading these files, so their names and the tarball's layout
-(`starwalk-ca-<v>/` with `ca`, `install.sh` and `lib/core.sh`, whose one `CA_VERSION` line names the release) must not change
-while 2.x installs exist. The comment at the top of `crates/ca-cli/src/cmd/upgrade.rs` lists them.
+(`starwalk-ca-<v>/` with `ca`, `install.sh` and `lib/core.sh`, whose one `CA_VERSION` line names the
+release) must not change while 2.x installs exist. The comment at the top of `crates/ca-cli/src/cmd/upgrade.rs` lists them.
 
 ## Licence
 

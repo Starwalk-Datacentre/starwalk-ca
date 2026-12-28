@@ -17,10 +17,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 
 ### The control plane host
 
-- **Least privilege.** `ca` runs as the unprivileged `ca` user. Root only opens what
-  needs root (a passphrase file, the sealed credential) and passes it down as a file
-  descriptor, then drops privileges with `setpriv` and no capabilities. Only commands that
-  change root-owned things stay root.
+- **Least privilege.** `ca` runs as the unprivileged `ca` user. Started by root, it first
+  opens what needs root (a passphrase file, the sealed credential), then becomes `ca` in the
+  same process, with no capability left and no way to get one back (`no_new_privs`). Only
+  commands that change root-owned things stay root.
 - **Hardened timers.** `ca-renew` and `ca-ha` run as `ca` with `ProtectSystem=strict`,
   `NoNewPrivileges`, an empty capability set, a system-call filter, and write access only
   to `/var/lib/ca` and `/run/ca`.
@@ -28,7 +28,8 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   host through `ca-link`, a program and an account of its own that can read no file of the CA. The
   platform can answer with a number and ask for nothing. Without a link none of this runs.
 - **Passphrase at rest.** Sealed with `systemd-creds` (bound to this host's credential
-  key, so a copied file is useless elsewhere) where available; otherwise a root-only file.
+  key, so a copied file is useless elsewhere) where available; otherwise a plain file that only
+  the `ca` user and root can read. `ca doctor` warns about the plain file.
   An HA standby seals its own copy.
 - **Root key offline.** `ca pki use-intermediate` signs with an intermediate;
   `ca pki root export --output … --remove` then moves the root key to offline media.
@@ -39,8 +40,8 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   command, and snippet values cannot contain characters that would end a directive.
 - **Secrets stay off command lines.** Passwords and passphrases go through files,
   descriptors or the environment (`SSHPASS`), never argv (`ps` shows argv to every user).
-  Webhook URLs, which often contain tokens, reach curl through a descriptor and are masked
-  in logs. The audit log redacts secret-bearing flags.
+  `ca` sends webhooks itself, so their URLs, which often contain tokens, are on no command line
+  either, and they are masked in logs. The audit log redacts secret-bearing flags.
 - **Audit.** Every changing command is appended to `/var/lib/ca/audit.jsonl` (mode 600):
   who (the sudo user, the login, or systemd), the arguments, and the result.
 - **Ledger.** Every signature and every revocation is recorded in an append only, hash chained
@@ -53,7 +54,8 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   installed (`CA_REQUIRE_SIGNATURE=1` makes it insist on it). Both stop at a `cosign` that
   [can be fooled](verifying-releases.md#the-cosign-version) by a swapped signature file.
   Each tarball also has its own signature, SLSA build provenance and an SBOM; see
-  [verifying releases](verifying-releases.md). The 2.0 installer downloads nothing else: `ca` is one static binary.
+  [verifying releases](verifying-releases.md). `ca` is one static binary, so the installer fetches
+  nothing else, except `curl` from your distribution if it is missing.
 
 ### Control plane → node
 
@@ -103,17 +105,16 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 Assume an attacker has root on a node and controls everything it sends back. The control plane
 treats every reply as hostile input:
 
-- **The connection lends the node nothing.** No ssh agent, X11, port or tunnel forwarding, no
-  local commands, and no login method but the one key made for that node — set on every
-  connection, so an `ssh_config` on the control plane cannot switch any of it back on.
-- **Nothing from a node is executed.** Replies are read as text, never `eval`ed, sourced or used
-  in shell arithmetic. `ca` only ever copies files *to* a node, never from it.
+- **The connection lends the node nothing.** The SSH client is built into `ca` and has no code for
+  forwarding an ssh agent, X11, a port or a tunnel, or for running a local command. It logs in with
+  the one key made for that node, and reads no `ssh_config` that could change any of this.
+- **Nothing from a node is executed.** Replies are parsed as text and never reach a shell. `ca` only
+  ever copies files *to* a node, never from it.
 - **The node does not choose what is signed.** Only the public key is taken from its CSR; the
   name, SANs, key usage and lifetime come from the registry and the profile on the control plane.
-- **Bounded.** A reply must finish within 5 minutes, only its first 1 MiB is read, and long
-  lines are cut
-  (`CA_SSH_COMMAND_TIMEOUT`, `CA_SSH_MAX_OUTPUT`). A node that hangs or floods fails on its own,
-  counts as unreachable, and the other nodes are still renewed.
+- **Bounded.** A reply must finish within 5 minutes (`CA_SSH_COMMAND_TIMEOUT`), only its first 1 MiB
+  is read (`CA_SSH_MAX_OUTPUT`), and long lines are cut. A node that hangs or floods fails on its
+  own, counts as unreachable, and the other nodes are still renewed.
 - **No terminal tricks.** Control characters are removed from replies before they are printed,
   logged or sent in a notification, so a node cannot rewrite what you see.
 
@@ -186,9 +187,9 @@ soon, and `ca cert revoke <id>` replaces one at once with a new key and records 
 old certificate itself stays valid until it expires, except where a service checks the CA's
 [revocation list](ledger.md#the-revocation-list): the two ends of an mTLS route on nginx or HAProxy can
 ([`--check-revocation`](mtls.md#refusing-a-revoked-certificate)). It is off unless you ask for it,
-because a service that checks refuses every client when its list has ended. There is no OCSP. To cut a node off: `ca node rm`, then rotate the certs that peered with it. If an
-intermediate is compromised, create a new one, push the new bundle with
-`ca trust push --all`, and `ca renew --all`.
+because a service that checks refuses every client when its list has ended. There is no OCSP. To cut
+a node off: `ca node rm`, then rotate the certs that peered with it. If an intermediate is
+compromised, create a new one, push the new bundle with `ca trust push --all`, and `ca renew --all`.
 
 ## What is out of scope
 
@@ -202,7 +203,7 @@ intermediate is compromised, create a new one, push the new bundle with
 
 ## Hardening checklist
 
-- [ ] `sudo ca backup`, kept offline **before** the next step: in 1.x a backup made after the root key is removed [cannot be restored](troubleshooting.md#backups)
+- [ ] `sudo ca backup --output <file>`, kept offline, **before** the next step: later backups do not have the root key in them
 - [ ] `sudo ca pki use-intermediate`, then `sudo ca pki root export --output <offline> --remove`
 - [ ] `CA_PASS_STORE=systemd-creds` (`ca doctor` shows which store is used)
 - [ ] `san_patterns` in your profiles, so the CA cannot be made to sign names outside your domains

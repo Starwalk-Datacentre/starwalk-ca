@@ -89,10 +89,12 @@ starts a new chain that the standby takes (it keeps its own in `ledger-archive/`
 
 ## Backups
 
-**Backups made after `ca pki root export --remove` cannot be restored by 1.x** (every release up to
-1.2.x): `ca restore` stops with `Backup has no CA key at`. StarWalk CA 2.0 restores them, including
-the ones 1.x made. Until you run 2.0, make a backup **before** taking the root key offline, keep it,
-and check every backup with `ca restore --verify-only`.
+Check every backup you mean to keep: `sudo ca restore --input <file> --verify-only` decrypts it and
+changes nothing.
+
+**`Backup has no CA key at`** comes from 1.x only. It could not restore a backup made after
+`ca pki root export --remove`. 2.x restores those, also the ones 1.x made. A backup made after that
+command has no root key in it, so keep the exported key file and its passphrase as well.
 
 ## Still stuck?
 

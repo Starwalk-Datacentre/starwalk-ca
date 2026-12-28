@@ -70,8 +70,7 @@ sudo ca init --name "My CA"
 
 `init` asks for a passphrase of at least 12 characters. Keep a copy somewhere safe and offline.
 Before it runs anything, `get.sh` checks what it downloaded against the release's `SHA256SUMS`, and
-against its signature if you have `cosign` installed. On Rocky or Alma, run
-`sudo dnf install epel-release` first.
+against its signature if you have `cosign` installed.
 
 Just want to look around? You can try it in [Docker](docs/docker.md). It's only for trying things
 out, because the container keeps your CA passphrase in a plain file next to the keys.
@@ -208,7 +207,7 @@ The dashboard in your terminal shows the same, and lets you renew from a menu:
 | `sudo ca doctor` | Checks everything and tells you how to fix what it finds |
 | `sudo ca tui` | A dashboard and menus in your terminal |
 | `sudo ca notify test` | Sends a test alert to your webhook or mail |
-| `sudo ca backup` | Makes an encrypted backup of the whole CA |
+| `sudo ca backup --output <file>` | Makes an encrypted backup of the whole CA |
 
 `ca help` lists the rest. Commands that report something take `--json`, and the
 [exit codes](docs/cli.md#exit-codes) are stable if you script against them. If you want mTLS
@@ -255,8 +254,9 @@ is written for people who don't, and the quick start works either way.
 (`root_ca.crt`) on them, yes. It's public, so it's fine to share.
 [Trusting your CA](docs/getting-started.md#6-trust-your-ca-on-your-devices) shows you how.
 
-**Does it send any data to you?** No, there's no telemetry. `ca` only talks to your nodes over
-SSH, to the webhooks and mail server you set up yourself, and to GitHub when you run `ca upgrade`.
+**Does it send any data to you?** No, there's no telemetry. `ca` only talks to your nodes and your
+standby over SSH, to the webhooks and mail server you set up yourself, to a
+[platform you link it to](docs/link.md), and to GitHub when you run `ca upgrade` or `ca update`.
 
 **What if a renewal breaks a service?** The node puts the old certificate and key back and
 reloads again. `ca status` shows what happened, and so do [alerts](docs/configuration.md#notifications)

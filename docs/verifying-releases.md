@@ -173,7 +173,7 @@ gh attestation verify "starwalk-ca-$v-$arch.tar.gz" \
 ```
 
 Feed it to your scanner (for example `grype sbom:sbom.spdx.json` or Dependency-Track). On an
-installed system, `cargo audit bin /usr/local/bin/ca` checks the binary against the RustSec
+installed system, `cargo audit bin /usr/bin/ca` checks the binary against the RustSec
 advisory database directly.
 
 ## Refusing unsigned installs

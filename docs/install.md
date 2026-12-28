@@ -19,12 +19,12 @@ sudo ca init --name "My CA"       # create your CA and turn on the renewal timer
 `cosign` is installed, before anything runs. Set `CA_REQUIRE_SIGNATURE=1` to refuse to install when
 `cosign` is not there to check it. It stops if your `cosign` is one that
 [can be fooled](verifying-releases.md#the-cosign-version): 3.1.3 or later is fine, and so is 2.6.5 or
-later. On Rocky or Alma, run `sudo dnf install epel-release` first.
+later in version 2.
 
 The installer sets up the `ca` user, the `ca-link` user (it does nothing until you
 [link the CA to a platform](link.md)), the directories and the systemd units. It never creates or
-changes a CA, and is safe to run again. `ca` is one static binary, so the installer only adds `curl`
-if it is missing (`ca upgrade` and mail notifications use it) and copies the files 2.0 uses.
+changes a CA, and is safe to run again. `ca` is one static binary, so the only thing the installer
+adds from your distribution is `curl`, if it is missing: `ca upgrade` uses it.
 
 For an unattended `ca init`, add `--passphrase-file <file> --yes`. See
 [unattended setup](cli.md#unattended-setup).
@@ -58,7 +58,7 @@ The full walkthrough is in [Your first certificate](getting-started.md#1-prepare
 | Method | How |
 |---|---|
 | **A specific version** | `sudo bash get.sh <version>` |
-| **A `.deb` or `.rpm`** | From 2.0.1, each release has both for `amd64`/`x86_64` and `arm64`/`aarch64`: `sudo apt install ./starwalk-ca_<version>_amd64.deb` or `sudo dnf install ./starwalk-ca-<version>-1.x86_64.rpm`. 2.0.0 has tarballs only |
+| **A `.deb` or `.rpm`** | Each release has both, for `amd64`/`x86_64` and `arm64`/`aarch64`: `sudo apt install ./starwalk-ca_<version>_amd64.deb` or `sudo dnf install ./starwalk-ca-<version>-1.x86_64.rpm` |
 | **A tarball you downloaded** | `sudo bash <unpacked folder>/install.sh`, see [run the binary directly](#run-the-binary-directly) |
 | **No internet on the control plane** | Copy the release tarball over and run `sudo bash <unpacked folder>/install.sh --no-deps`. Nothing else is downloaded |
 | **A private fork** | Set `GITHUB_TOKEN` (or `GH_TOKEN`) and `CA_RELEASE_REPO=<owner>/<repo>` before running `get.sh` |
@@ -137,8 +137,8 @@ sudo ca restore --input /root/ca.cabackup --verify-only             # check that
 sudo ca doctor                                                      # fix anything it reports
 ```
 
-The backup contains your CA passphrase, so protect it like the passphrase itself. 2.0 writes an
-authenticated backup format by default; `--format legacy` writes one that 1.2.x can read, for a
-rollback.
+The backup contains your CA passphrase, so protect it like the passphrase itself. Its format is
+authenticated: a changed byte is noticed before anything is unpacked. `--format legacy` writes the
+older format that 1.2.x reads, for going back to it.
 
 Then work through the [hardening checklist](security.md#hardening-checklist).

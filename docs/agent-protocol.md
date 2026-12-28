@@ -18,9 +18,9 @@ add`, `pin`, `set` and `ha standby add` ever pins a key. A node that only moved 
 new address keeps its pin: `ca node set <name> --ip <new>` checks the new address presents
 the pinned key.
 
-2.0's agent speaks this protocol unchanged, so a 1.2.x control plane drives a 2.0 agent
-(and 2.0's control plane keeps driving 1.2.x agents). It is a static binary that makes
-keys and CSRs itself, so a node needs no openssl (docs/rust/contract.md).
+The agent is a static binary that makes keys and CSRs itself, so a node needs no openssl. What
+was in this protocol in 1.2 still works the same way, so a node with a 1.2.x agent goes on being
+renewed ([the contract](rust/contract.md)).
 
 ## Files on a node
 
@@ -74,14 +74,15 @@ Line-oriented, `|`-separated fields, then a terminator:
 | `remove <id>` | | `OK` | Deletes a cert's files (live, `.prev`, staged) |
 | `inventory [<svc>…]` | | `SVC\|<svc>\|<state>`, `CERT\|<id>\|<hours-left>\|<not-after>\|<serial>`, `TIME\|<unix>`, `END` | What is on disk and whether the services run, for `status --live` |
 | `config <svc> <tpl> <name>` | a config file | `CONFIG\|<name>\|new/replaced/unchanged\|<path>`, `OK` | Only when `allow_config = yes`. Writes `<name>` into the service template's `include_dir` (chosen by the node), then validate → reload → health, restoring the previous file on any failure |
-| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node. A 1.x agent reads at most 256 KiB here, the 2.0 agent 64 MiB (a 2.0 bundle carries the native agent): a 1.x node takes the step to 2.0 by hand, once |
+| `self-update` | an agent bundle | `OK` | Only when `allow_self_update = yes`; otherwise use `ca node bundle` and run it on the node. Takes up to 64 MiB. A 1.x agent takes 256 KiB, less than a bundle of today, so a 1.x node takes the step to 2.x by hand, once |
 
 ## Capabilities
 
 `AGENT|caps|` in the `hello` reply lists, separated by commas, what this agent can do: every verb
 it answers (`hello`, `csr`, `stage`, `trust`, `crl`, `activate`, `rollback`, `remove`, `inventory`,
-`config`, `self-update`), and from now on a name for each new behaviour a control plane may rely
-on. A name is a lowercase word, possibly with dashes, and is never reused for something else.
+`config`, `self-update`), and a name for each behaviour added later that a control plane may rely
+on. So far that is `root-pin`, on a node that has a usable [root pin](#the-root-pin). A name is a
+lowercase word, possibly with dashes, and is never reused for something else.
 
 The rule for a control plane: use a verb or behaviour added after this line existed only when the
 node lists it. An agent that sends no `caps` line is older than the line, so it has the verbs of
@@ -178,10 +179,11 @@ reload the services you registered, and nothing else, on the nodes.
 
 ## Enrollment
 
-1. `node/install.sh` (2.0: `sudo ca-agent bootstrap`, the same window) on the node creates the cert user and `/etc/certs`, and opens a
+1. `node/install.sh` on the node creates the cert user and `/etc/certs`, and opens a
    **bootstrap window**: a second, temporary sshd on port 2222 (its own config under
    `/run/ca-bootstrap`; the node's own sshd, its config and its ports are never touched) for
-   one random user with a random password, closed automatically after 15 minutes.
+   one random user with a random password, closed automatically after 15 minutes. On a node that
+   already has the agent, `sudo /usr/local/lib/ca-agent/ca-agent bootstrap` opens the same window.
 2. `ca node add <name> --ip … --port 2222 --user bootstrap-… [--pass-file …]` connects,
    shows the host key fingerprint for you to confirm (or checks `--host-key-fp`) and pins
    it *before* sending the password (the window's sshd uses the node's own host keys, so one
@@ -201,9 +203,10 @@ installer made is touched: if the home holds anything beyond what `useradd` puts
 `~/.ssh` holds anything but `authorized_keys`, the files stay as they are and `ca doctor` notes it.
 Running the node installer again on such a node is fine: it leaves the root-owned files alone.
 
-**Versions.** The agent's version is its own (`node/AGENT_VERSION`), followed by a hash of
-everything in the bundle, e.g. `1.1.0+3fa2c1d9`. A node is "outdated" only when that
-differs, which includes a control-plane service template override that has not reached it.
+**Versions.** The agent's version is the release it came with, followed by a hash of
+everything in the bundle, e.g. `2.5.1+3fa2c1d9`. A node is "outdated" when that differs from what
+this control plane carries: after an upgrade of `ca`, or when a service template override has not
+reached the node. That is a note, not a fault: an older agent goes on working.
 `ca node upgrade` pushes it where `allow_self_update = yes`; elsewhere,
 `ca node bundle > agent.sh`, copy it over and run `sudo bash agent.sh` on the node (keys and
 configuration stay), then `ca node upgrade <node>` records the new version.

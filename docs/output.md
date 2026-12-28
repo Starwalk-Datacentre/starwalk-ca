@@ -125,15 +125,15 @@ shell (between `# >>> installer output` and `# <<< installer output`; a test che
 copies match, because the two `get.sh` files are downloaded on their own and cannot source a file).
 
 ```
-[1/7] ✔ Finding the release  v2.1.0 for x86_64
-[2/7] ✔ Downloading v2.1.0  starwalk-ca-2.1.0-x86_64.tar.gz
+[1/7] ✔ Finding the release  v2.5.1 for x86_64
+[2/7] ✔ Downloading v2.5.1  starwalk-ca-2.5.1-x86_64.tar.gz
 [3/7] ✔ Verifying the download  checksum and sigstore signature
 [4/7] ✔ Checking this host  Debian GNU/Linux 13 (trixie), systemd 257
-[5/7] ✔ Checking tools  ca is one static binary; curl is there for ca upgrade and mail
-[6/7] ✔ Installing v2.1.0  /opt/starwalk-ca/releases/2.1.0
-[7/7] ✔ Setting up the account, directories and timers
+[5/7] ✔ Checking tools  ca is one static binary; curl is there for ca upgrade
+[6/7] ✔ Installing v2.5.1  /opt/starwalk-ca/releases/2.5.1
+[7/7] ✔ Setting up the accounts, directories and timers  the 'ca' and 'ca-link' users, …
 
-✔ StarWalk CA v2.1.0 is installed
+✔ StarWalk CA v2.5.1 is installed
 
 Next
   sudo ca init
@@ -200,5 +200,5 @@ Warnings
 
 ## Where it is used
 
-Listings, `ca status`, messages and `ca doctor` use the renderer. The TUI is the one place still to
-move.
+Listings, `ca status`, messages and `ca doctor` use the renderer. `ca tui` draws its own screen, with
+the renderer's words, marks and colours.

@@ -1,5 +1,12 @@
 # Migrating between releases
 
+Within 2.x, `sudo ca upgrade` goes from any release to the newest one in a single step. The sections
+for 2.4 and 2.5 say what else is worth knowing. Coming from 2.3.1 or earlier, update `cosign` first
+([why](verifying-releases.md#the-cosign-version)).
+
+From an older release, find yours below and work upwards. A tarball install of 1.1 or older goes to
+1.2.2 first, because the 2.x installer does not move its folders.
+
 ## From 2.4 to 2.5
 
 Upgrade the control plane, and its standby at the same time. Nothing has to happen on the nodes: the agent
@@ -41,13 +48,12 @@ revocation, and put the new config on both ends. The 2.4 agents can stay.
 
 ## From 1.2 to 2.0 (the Rust rewrite)
 
-2.0 replaces the Bash `ca` with one static binary. Your CA does not change: configuration and data
-stay in `/etc/ca` and `/var/lib/ca`, the units are still `ca-renew.*` and `ca-ha.*`, and the commands,
-`--json` output and exit codes are the same. [What 2.0 keeps and changes](rust/contract.md) has the
-details. From 2.0.1 each release also has a `.deb` and an `.rpm` for each architecture
-([installing](install.md)).
+2.x replaces the Bash `ca` with one static binary. Your CA does not change: configuration and data
+stay in `/etc/ca` and `/var/lib/ca`, the units are still `ca-renew.*` and `ca-ha.*`, and the commands
+and `--json` keys you use are still there. What a script may notice is in
+[what is different from 1.2.2](rust/contract.md#deliberate-differences).
 
-**Control plane.** Install 2.0 over the existing install. Either run the installer:
+**Control plane.** Install 2.x over the existing install. Either run the installer:
 
 ```sh
 curl -fsSL --connect-timeout 10 --retry 3 https://getca.starwalk.tech -o get.sh
@@ -61,17 +67,17 @@ or download the tarball for your architecture with `SHA256SUMS` from the
 sudo ca upgrade --file ./starwalk-ca-2.5.1-$(uname -m).tar.gz --checksums ./SHA256SUMS
 ```
 
-`sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.0 release: it looks
-for `starwalk-ca-<version>.tar.gz`, and 2.0 releases name each tarball by architecture. Use one of
+`sudo ca upgrade` run by 1.2.2 (with or without a version) cannot fetch a 2.x release: it looks
+for `starwalk-ca-<version>.tar.gz`, and 2.x releases name each tarball by architecture. Use one of
 the two ways above. Then run `sudo ca doctor`. `sudo ca upgrade --rollback` goes back to 1.2.2.
-From 2.0 on, `ca upgrade` and `get.sh` install 2.0.0 and later only.
+The `ca upgrade` and `get.sh` of 2.x install 2.0.0 and later only.
 
-**Backups.** 2.0 writes a new, authenticated backup format by default. 1.2.x cannot read it, so if
+**Backups.** 2.x writes a new, authenticated backup format by default. 1.2.x cannot read it, so if
 you may roll back, also keep a backup made with `sudo ca backup --output <file> --format legacy`.
 
 **Nodes.** Nodes keep working with their 1.x agent, and nothing needs to happen on them at once. The
-2.0 agent does not need openssl on the node. A 1.x agent cannot update itself to 2.0, so move each
-node by hand:
+2.x agent does not need openssl on the node, pins the root it trusts and takes the revocation list. A
+1.x agent cannot update itself to 2.x, so move each node by hand:
 
 ```sh
 sudo ca node bundle > agent.sh       # on the control plane
@@ -79,10 +85,11 @@ sudo bash agent.sh                   # on the node, after copying agent.sh there
 sudo ca node upgrade <node>          # on the control plane, records the new version
 ```
 
-`sudo ca status` then shows the 2.0 agent version for that node.
+`sudo ca node show <node>` then shows the new agent version.
 
-**High availability.** Upgrade both control planes. A mixed 2.0 and 1.2.x pair is still being
-verified on real nodes.
+**High availability.** Upgrade both control planes, one right after the other. Do not leave a standby
+on 1.2.x: it cannot refuse a damaged [ledger](ledger.md), and if it takes over it signs without
+writing one.
 
 ## From 1.1 to 1.2 (the rename to StarWalk CA)
 
@@ -101,7 +108,7 @@ the units are still `ca-renew.*` and `ca-ha.*`, and node agents do not need an u
 **Tarball installs:** upgrade as usual.
 
 ```sh
-sudo ca upgrade 1.2.0
+sudo ca upgrade 1.2.2
 sudo ca doctor
 ```
 
@@ -109,20 +116,20 @@ The installer moves the two directories and leaves links at the old paths, so yo
 and scripts keep working. `sudo ca upgrade --rollback` to 1.1.x moves them back. Go back with
 `ca upgrade`, not by running an old `install.sh` by hand: only `ca upgrade` restores the old layout.
 
-If `cosign` is installed on the host, `ca upgrade 1.2.0` **run from 1.1.x** refuses the release:
-1.1.x expects the signature to name the repository's old name. Download `starwalk-ca-1.2.0.tar.gz`,
+If `cosign` is installed on the host, `ca upgrade 1.2.2` **run from 1.1.x** refuses the release:
+1.1.x expects the signature to name the repository's old name. Download `starwalk-ca-1.2.2.tar.gz`,
 `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the release, verify the signature as in
 [SECURITY.md](../SECURITY.md#verifying-releases), then:
 
 ```sh
-sudo ca upgrade --file ./starwalk-ca-1.2.0.tar.gz --checksums ./SHA256SUMS
+sudo ca upgrade --file ./starwalk-ca-1.2.2.tar.gz --checksums ./SHA256SUMS
 ```
 
 **Package installs:** install the new package; it replaces the old one.
 
 ```sh
-sudo apt install ./starwalk-ca_1.2.0_all.deb        # Debian, Ubuntu
-sudo dnf install ./starwalk-ca-1.2.0-1.noarch.rpm   # RHEL, Rocky, Alma, Fedora
+sudo apt install ./starwalk-ca_1.2.2_all.deb        # Debian, Ubuntu
+sudo dnf install ./starwalk-ca-1.2.2-1.noarch.rpm   # RHEL, Rocky, Alma, Fedora
 ```
 
 Removing the old package disables the renewal timer, so the new one enables it again on a host that
@@ -161,7 +168,7 @@ user's. See "Enrollment" in the [agent protocol](agent-protocol.md#enrollment).
 
 ## From a 0.3–0.9 install
 
-Upgrade in place; nothing else is needed:
+Upgrade in place to 1.1.2, then go on with the sections above:
 
 ```sh
 sudo ca upgrade 1.1.2          # tarball installs (verified, snapshot first; --rollback to go back)
@@ -198,7 +205,7 @@ Update scripts and cron lines that still use them. Flags kept their names.
 Those versions kept code, config, secrets and state together in `/opt/ca`, ran
 everything as root from cron, and gave the cert user broad sudo rights on the nodes.
 
-1. **Install 1.0** (`get.sh`, a package, or `install.sh` from a checkout). The old CA keeps
+1. **Install the current release** with [`get.sh`](install.md#the-installer). The old CA keeps
    working: its cron job now runs the new release against `/opt/ca`.
 
 2. **Move to the new layout** (a dry run shows every step first):

@@ -6,7 +6,7 @@
 #   accounts   'ca', and 'ca-link', which only sends what 'ca link' gives it (sysusers.d)
 #   dirs       /etc/ca, /var/lib/ca, /run/ca (tmpfiles.d)
 #   units      ca-renew.service + ca-renew.timer, ca-ha.service + ca-ha.timer (hardened, run as 'ca')
-#   deps       curl (for `ca upgrade` and mail notifications), nothing else
+#   deps       curl (for `ca upgrade`), nothing else
 #
 # A release tarball holds the compiled `ca` and `ca-link`, which need no other tools.
 #
@@ -161,7 +161,7 @@ stepdone "$HOST_DETAIL"
 step "Checking tools"
 
 # The binary signs, talks SSH, draws `ca tui` and parses JSON itself. It runs curl
-# only to download a release (`ca upgrade`) and to send mail notifications.
+# only to download a release (`ca upgrade`).
 if [[ "$INSTALL_DEPS" == true ]] && ! command -v curl >/dev/null 2>&1; then
   case "$PKG" in
     apt)    DEBIAN_FRONTEND=noninteractive quiet apt-get update -q
@@ -170,10 +170,10 @@ if [[ "$INSTALL_DEPS" == true ]] && ! command -v curl >/dev/null 2>&1; then
     pacman) quiet pacman -S --noconfirm --needed curl ca-certificates ;;
   esac
 fi
-if command -v curl >/dev/null 2>&1; then TOOLS_DETAIL="ca is one static binary; curl is there for ca upgrade and mail"
+if command -v curl >/dev/null 2>&1; then TOOLS_DETAIL="ca is one static binary; curl is there for ca upgrade"
 else
   TOOLS_DETAIL="ca is one static binary"
-  ui_warn "curl is not installed: 'ca upgrade' and mail notifications need it, nothing else does"
+  ui_warn "curl is not installed: 'ca upgrade' needs it, nothing else does"
 fi
 # 1.2.x put step and gum in /usr/local/bin. They are left alone because something else may
 # use them; ca never runs them.

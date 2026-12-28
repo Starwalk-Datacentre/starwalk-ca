@@ -97,11 +97,11 @@ eku          = auto
 |---|---|
 | `lifetime` | Validity of each issued cert: a number with `s`, `m`, `h` or `d`. Never longer than the signing CA has left: a cert is cut short, with a warning, rather than outlive its CA |
 | `renew_before` | `ca renew --due` renews once less than this is left. The gap between this and the timer interval (15 min) is how long the control plane may be down before anything expires: 56h for `default` |
-| `key_type` | `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `ed25519` (the key is made on the node) |
+| `key_type` | `ec-p256`, `ec-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096`, `ed25519` (the key is made on the node) |
 | `eku` | `server`, `client`, `both`, or `auto` (from the cert's `--type`) |
 | `san_patterns` | Optional: the only names this profile may sign, comma separated. `*.example.com` (any name below it, not the domain itself), an exact name, an IPv4 address or block (`10.0.0.0/8`), an IPv6 address. Checked when a cert or route is added **and again when signing**. Empty: anything |
 
-Shipped: `default` (7d / 56h), `mtls-short` (24h / 8h), `long` (see `ca template show profiles long`).
+Shipped: `default` (7d / 56h), `mtls-short` (24h / 8h) and `long` (30d / 10d).
 Choose one per cert (`ca cert add … --profile mtls-short`) or per route (`ca route add … --profile …`).
 
 ### Editing profiles with `ca profile`
@@ -112,7 +112,7 @@ through the engine's own validation, atomically, and under a lock, so a running
 `ca renew --due` can never see a half-written or invalid profile:
 
 ```sh
-ca profile ls                          # shipped + overrides, local ones marked *
+ca profile ls                          # all of them; SOURCE says shipped or local
 ca profile show default                # one profile, as the engine reads it
 ca profile set default --lifetime 14d --renew-before 48h
 ca profile new app-standard --from default --lifetime 30d --renew-before 10d
@@ -122,6 +122,8 @@ ca profile apply long --all --dry-run  # what would change
 ca profile apply long --all --renew    # re-point everything and re-issue now
 ```
 
+- Every key has a flag: `--lifetime`, `--renew-before`, `--key-type`, `--eku`, `--description` and
+  `--san-patterns` (give it once per name; `--clear-san-patterns` removes them all).
 - `set` on a profile that only ships creates the override first, so it can never shadow
   the shipped one accidentally. The profile is validated exactly as the renewal engine
   validates it, and a bad change is refused with the old file left in place.

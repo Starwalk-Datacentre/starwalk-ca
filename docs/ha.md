@@ -12,11 +12,11 @@ primary ──ssh (HA key, pinned host key)──▶ standby: command="ca ha rec
          every 2 min (ca-ha.timer), and right after every change
 ```
 
-- **Transport**: ssh with bash and tar only, no rsync and no daemon. On the standby the
-  primary's key is a **forced command** in root's `authorized_keys`, so only the HA
+- **Transport**: ssh, with the client built into `ca`. No rsync and no daemon. On the standby
+  the primary's key is a **forced command** in root's `authorized_keys`, so only the HA
   protocol runs there: `hello`, `status`, `heartbeat`, `sync`, `release`.
 - **What is copied**: `registry.json`, `state.json`, the pinned `known_hosts`, `ca.conf`,
-  the node keys (`keys/`), the PKI (`pki/`) and template overrides.
+  the node keys (`keys/`), the PKI with the [ledger](ledger.md) (`pki/`) and template overrides.
 - **What never is**: `ca.local.conf`, the sealed passphrase, the audit log, the HA link's
   own key (`keys/ha_*`) and the `ha/` directory (roles, heartbeats). Each host keeps those
   for itself.
@@ -52,7 +52,7 @@ sudo ca ha standby add --host standby.example.com
 #   --pass-file FILE       its password (or SSHPASS, or a prompt), or:
 #   --identity KEY         a private key for that login instead
 #   --host-key-fp SHA256:… expected host key, skips the prompt
-#   --primary-addr ADDR    how the standby reaches this host (default: its first address)
+#   --primary-addr ADDR    how the standby reaches this host (default: the one it leaves from)
 ```
 
 This pins the standby's host key, creates the HA key, installs the forced command on the
