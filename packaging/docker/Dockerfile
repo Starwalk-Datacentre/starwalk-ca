@@ -34,7 +34,7 @@ ARG CA_BINARY=source
 # Pinned by digest, so the build stage cannot change under us. The runtime image
 # below is pinned the same way. Dependabot (.github/dependabot.yml, docker)
 # updates both digests.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS agent-builder
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS agent-builder
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
       ca-certificates curl build-essential musl-tools cmake perl pkg-config \
     && rm -rf /var/lib/apt/lists/*
@@ -88,7 +88,7 @@ COPY --from=release-dist ${TARGETARCH}/ /
 FROM ${CA_BINARY} AS dist
 
 # ---- runtime ----
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # ca-certificates for HTTPS, and curl, which ca uses to send webhook
 # notifications (NOTIFY_*). Nothing else: ca itself is a static binary.
